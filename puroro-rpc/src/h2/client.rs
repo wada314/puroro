@@ -53,7 +53,7 @@ impl Channel {
         // Wait until the connection can accept a new stream.
         poll_fn(|cx| sender.poll_ready(cx)).await?;
 
-        let request = {
+        let http_request = {
             let mut builder = Request::builder()
                 .method(Method::POST)
                 .uri(path)
@@ -65,15 +65,15 @@ impl Channel {
             builder.body(()).map_err(H2Error::from)?
         };
 
-        let (response_fut, mut send_stream) = sender.send_request(request, false)?;
+        let (response_fut, mut send_stream) = sender.send_request(http_request, false)?;
         send_stream.send_data(framed_request, true)?;
 
-        let response = response_fut.await?;
-        let mut headers = Metadata::from(response.headers().clone());
+        let http_response = response_fut.await?;
+        let mut headers = Metadata::from(http_response.headers().clone());
         // Drop hop-by-hop content-type from the initial-header bag callers see as gRPC metadata.
         headers.as_mut_header_map().remove(header::CONTENT_TYPE);
 
-        let mut body = response.into_body();
+        let mut body = http_response.into_body();
         let mut buf = BytesMut::new();
         while let Some(chunk) = body.data().await {
             let chunk = chunk?;
