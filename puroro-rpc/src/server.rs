@@ -135,6 +135,11 @@ where
 ///
 /// Hand-written stand-in for generated `{service}_rpc` traits until codegen
 /// lands. Request and response allocator types stay independent.
+///
+/// TODO: Replace this single-method trait with a multi-method *service* trait
+/// (codegen `Greeter`-style: several RPCs, path dispatch inside the service).
+/// [`Server`] should then take that service (and later multiple services via
+/// repeated `add_service`), not one method at a time.
 pub trait UnaryService<AReq>
 where
     AReq: Allocator + Clone,
