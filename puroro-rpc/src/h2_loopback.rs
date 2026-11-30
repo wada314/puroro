@@ -114,10 +114,7 @@ async fn loopback_global_unary() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        server
-            .serve_connection(tcp)
-            .await
-            .expect("serve conn");
+        server.serve_connection(tcp).await.expect("serve conn");
     };
 
     let client_task = async move {
@@ -154,10 +151,7 @@ async fn loopback_bump_server_global_client() {
             .request_allocator(&bump)
             .add_service(PointEchoBumpToGlobal)
             .build();
-        server
-            .serve_connection(tcp)
-            .await
-            .expect("serve conn");
+        server.serve_connection(tcp).await.expect("serve conn");
         bump.reset();
     };
 
