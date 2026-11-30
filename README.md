@@ -135,6 +135,14 @@ client and server modules next to the message types. Message bytes go through
 which uses the `Global` allocator). The same overview is on
 [`puroro::tonic`](https://docs.rs/puroro/latest/puroro/tonic/index.html) rustdoc.
 
+This tonic integration is the **easy path** for ordinary multi-thread servers:
+request/response types are eager messages with `A = Global` (for example
+`HelloRequest`, not `HelloRequest<&Bump>`). It is not the allocator-first RPC
+API. Generated stubs call `PuroroCodec::default()` on each RPC; there is no
+stub hook to inject a custom decode allocator. tonic’s `Codec` also requires
+decoded messages to be `Send + 'static`, so request-scoped arena patterns such
+as `&Bump` cannot ride this path even with hand-rolled wiring.
+
 ### Generate
 
 ```protobuf
@@ -226,9 +234,14 @@ let reply = client.say_hello(Request::new(req)).await?.into_inner();
 assert_eq!(reply.message(), "Hello world");
 ```
 
-Custom decode allocators are available on `PuroroCodec` / `PuroroDecoder` for
-hand-rolled tonic wiring; they are not threaded through the generated stub
-APIs yet.
+`PuroroCodec::with_alloc` / `PuroroDecoder::with_alloc` exist for **hand-rolled**
+tonic `Grpc` / client calls when you need a custom `U::Alloc` that is still
+`Clone + Send + 'static` (for example a pool handle). They are not wired into
+generated stubs, and they do not make `&Bump`-backed messages work under tonic.
+
+Message-level custom allocators (`new_in`, `merge_from`, `encode_in`, …) remain
+first-class outside gRPC. An allocator-first / arena-friendly RPC companion, if
+added later, would be separate from these tonic stubs.
 
 Avoid naming a message so its companion module collides with a stub module
 (for example `message GreeterClient` next to `service Greeter` both want
@@ -248,7 +261,7 @@ protoc --plugin=protoc-gen-puroro=$PWD/target/debug/protoc-gen-puroro --puroro_o
 
 Open items (not permanent refusals). The full list is [DESIGN.md §8](https://github.com/wada314/puroro/blob/master/DESIGN.md#8-future-work).
 
-- gRPC stub custom allocator. Stub codegen is shipped (v1); see [gRPC stubs (tonic)](#grpc-stubs-tonic). Per-request / stub-side custom allocators remain deferred.
+- Allocator-first gRPC companion (optional). Tonic stubs stay the easy `Global` path; see [gRPC stubs (tonic)](#grpc-stubs-tonic). A separate arena-friendly RPC layer is not started.
 - Richer packing for `Any` on well-known types. `Timestamp` ↔ `SystemTime` and `Duration` ↔ `std::time::Duration` helpers already live in [`puroro-types`](puroro-types/).
 - Full runtime reflection / `DynamicMessage` and parsed descriptor object graphs. Light identity (`Message::FULL_NAME`) is always on; encoded `FileDescriptorSet` bytes are an opt-in `descriptors` feature on generated crates (see `DESIGN.md` §3.1). A reflect layer would sit above `puroro-types`, not in this crate.
 - Extensions (`extend` / proto2 extension fields). Deferred; see [DESIGN.md §6.5](https://github.com/wada314/puroro/blob/master/DESIGN.md#65-extensions-not-yet-implemented).

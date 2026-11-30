@@ -12,6 +12,11 @@
 //! crate's `tonic` feature, implement the service trait, then serve or
 //! connect with `tonic`.
 //!
+//! This is the **easy path** for ordinary tonic apps (`Global` messages). It is
+//! not an allocator-first RPC API: stubs call [`PuroroCodec::default`] on each
+//! RPC, and tonic’s [`Codec`] requires `Encode` / `Decode: Send + 'static`, so
+//! request-scoped arenas such as `&Bump` do not fit.
+//!
 //! Full walkthrough (generate, depend, implement, call):
 //! [puroro README — gRPC stubs (tonic)](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic).
 //!
@@ -19,10 +24,11 @@
 //!
 //! Decode uses [`Message::new_in`] with a caller-supplied allocator (or
 //! [`Default`] for the usual [`allocator_api2::alloc::Global`] allocator).
-//! Generated stubs construct the codec via [`Default`]. Pass
+//! Generated stubs construct the codec via [`Default`] only. Pass
 //! [`PuroroCodec::with_alloc`] / [`PuroroDecoder::with_alloc`] when wiring
-//! tonic by hand with a custom allocator; stub APIs do not take a
-//! per-request allocator yet.
+//! tonic by hand with a custom `U::Alloc` that is still `Clone + Send +
+//! 'static` (for example a pool handle). That does not extend to `&Bump`, and
+//! stub APIs will not gain a per-request allocator hook.
 //!
 //! [`tonic::codec::Codec`]: https://docs.rs/tonic/latest/tonic/codec/trait.Codec.html
 //! [`allocator_api2::alloc::Global`]: https://docs.rs/allocator-api2/latest/allocator_api2/alloc/struct.Global.html
@@ -42,12 +48,15 @@ use crate::message::Message;
 /// unary RPC those are usually the response and request types respectively on
 /// the server side (tonic wires encode/decode that way around the handler).
 ///
-/// Generated `protoc-gen-puroro` stubs use this type through [`Default`]. For
-/// the generate → feature → trait → `Server` / `Client` path, see the
-/// [gRPC stubs walkthrough](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic).
+/// Generated `protoc-gen-puroro` stubs use this type through [`Default`] (the
+/// easy `Global` path). For the generate → feature → trait → `Server` /
+/// `Client` walkthrough, see the
+/// [gRPC stubs section](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic).
 ///
 /// The decode allocator is cloned for each inbound message. [`Default`]
 /// requires `U::Alloc: Default` (typically [`allocator_api2::alloc::Global`]).
+/// Hand-rolled [`with_alloc`](Self::with_alloc) still needs
+/// `U::Alloc: Clone + Send + 'static` under tonic’s [`Codec`] bounds.
 ///
 /// [`tonic::codec::Codec`]: https://docs.rs/tonic/latest/tonic/codec/trait.Codec.html
 /// [`allocator_api2::alloc::Global`]: https://docs.rs/allocator-api2/latest/allocator_api2/alloc/struct.Global.html
