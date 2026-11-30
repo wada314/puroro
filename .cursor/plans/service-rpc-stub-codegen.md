@@ -72,16 +72,17 @@ are Global-centric; arena APIs are absent or internal-only).
    tonic transport or speak h2 directly, without making generated tonic stubs
    carry `A`.
 
-Out of scope for this plan’s remaining work: designing that companion’s public
-API. This decision only stops treating “stub-side custom allocator on tonic”
-as the next mandatory milestone.
+Companion public API / layering / Global+bumpalo test matrix: see
+[`puroro-rpc.md`](puroro-rpc.md). This decision only stops treating
+“stub-side custom allocator on tonic” as the next mandatory milestone.
 
 ## Future work (deferred from this slice)
 
 - ~~**Stub-side / per-request custom allocator on tonic stubs.**~~ **Declined as
   a tonic-stub milestone** (see decision above). Easy path stays `Global`.
   Codec-level `with_alloc` remains for manual tonic wiring. Allocator-first
-  RPC, if pursued, is a separate companion — not stub generics / AST rewrites.
+  RPC is the separate companion in [`puroro-rpc.md`](puroro-rpc.md) — not stub
+  generics / AST rewrites.
 
 - **Stub vs message companion module-name clash.** tonic-build emits
   `{snake(Service)}_client` / `{snake(Service)}_server` beside package message
