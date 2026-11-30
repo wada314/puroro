@@ -1,5 +1,5 @@
-//! Compile checks and in-process tonic unary / server-streaming round-trips
-//! (opt-in via `--features tonic`).
+//! Compile checks, optional tonic loopback (`--features tonic`), and optional
+//! puroro-rpc companion stubs (`--features rpc`; fixture passes `rpc=true`).
 
 use crate::grpc_helloworld::helloworld::{HelloReply, HelloRequest};
 use puroro::{Message, StringMut};
@@ -16,6 +16,75 @@ fn hello_messages_round_trip_without_tonic_feature() {
     let mut reply = HelloReply::new();
     reply.message_mut().push_str("hello");
     assert_eq!(reply.message(), "hello");
+}
+
+#[cfg(feature = "rpc")]
+mod rpc_stubs {
+    use super::*;
+    use crate::grpc_helloworld::helloworld::greeter_rpc::{Greeter, GreeterServer};
+    use crate::grpc_helloworld::helloworld::greeter_rpc_client::GreeterClient;
+    use ::allocator_api2::alloc::Global;
+    use ::puroro_rpc::{
+        Code, Metadata, Request, Response, Server, Status, decode_frame, encode_frame,
+    };
+    use ::std::vec::Vec;
+
+    struct TestGreeter;
+
+    impl Greeter<Global> for TestGreeter {
+        fn say_hello(
+            &self,
+            request: Request<HelloRequest<Global>>,
+        ) -> Result<Response<HelloReply<Global>>, Status> {
+            let name = request.into_inner().name().to_owned();
+            let mut reply = HelloReply::new();
+            reply
+                .message_mut()
+                .push_str(&format!("Hello {name}"));
+            Ok(Response::new(reply))
+        }
+    }
+
+    #[test]
+    fn rpc_stub_types_are_public() {
+        let _ = ::std::any::type_name::<GreeterClient>();
+        let _ = ::std::any::type_name::<GreeterServer<TestGreeter>>();
+        fn _trait_bound<T: Greeter<Global>>() {}
+        let _ = <HelloRequest<Global> as Message>::FULL_NAME;
+    }
+
+    #[test]
+    fn unary_say_hello_over_routed_server() {
+        let server = Server::builder()
+            .request_allocator(Global)
+            .add_service(GreeterServer::new(TestGreeter))
+            .build();
+
+        let mut req = HelloRequest::new();
+        req.name_mut().push_str("world");
+        let payload = Message::encode_to_vec(&req);
+        let mut framed = Vec::new();
+        encode_frame(&payload, &mut framed);
+        let outcome =
+            server.handle_unary("/helloworld.Greeter/SayHello", Metadata::new(), &framed);
+        assert_eq!(outcome.grpc_status_code(), Code::Ok);
+        let body = decode_frame(&outcome.body).expect("decode frame");
+        let reply = HelloReply::<Global>::decode(body).expect("decode reply");
+        assert_eq!(reply.message(), "Hello world");
+    }
+
+    #[test]
+    fn unknown_path_is_unimplemented() {
+        let server = Server::builder()
+            .request_allocator(Global)
+            .add_service(GreeterServer::new(TestGreeter))
+            .build();
+        let mut framed = Vec::new();
+        encode_frame(&[], &mut framed);
+        let outcome =
+            server.handle_unary("/helloworld.Greeter/Missing", Metadata::new(), &framed);
+        assert_eq!(outcome.grpc_status_code(), Code::Unimplemented);
+    }
 }
 
 #[cfg(feature = "tonic")]

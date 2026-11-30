@@ -20,6 +20,9 @@ descriptors = []
 # in plugin output) and runs the in-process unary round-trip. Also enables
 # `puroro/tonic` for `PuroroCodec`.
 tonic = ["dep:tonic", "dep:tokio", "puroro/tonic"]
+# Compiles generated `{service}_rpc` / `{service}_rpc_client` modules (cfg-gated
+# in plugin output when `--puroro_opt=rpc=true`).
+rpc = ["dep:puroro-rpc"]
 
 [dependencies]
 allocator-api2 = "0.2"
@@ -28,6 +31,7 @@ bytes = "1"
 puroro = { path = ".." }
 # Fixtures that set `puroro_opt` to `lazy=true` need the experimental feature.
 puroro-rt = { path = "../puroro-rt", features = ["lazy"] }
+puroro-rpc = { path = "../puroro-rpc", optional = true }
 tonic = { version = "0.14", optional = true }
 # Loopback `Server` / `Channel` for the grpc_helloworld unary round-trip.
 tokio = { version = "1", optional = true, default-features = false, features = [
