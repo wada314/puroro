@@ -1,8 +1,8 @@
 # puroro-rpc — allocator-aware gRPC companion
 
-Status: **layering + allocator matrix + public-API shape locked**; handler
-sync/async default locked below. Concrete HTTP/2 library choice remains open.
-No companion code in this slice.
+Status: **design locked**; **phase 2 in progress** — `puroro-rpc` crate with
+sync unary over buffered frames + Global/bumpalo tests (1–6, 8). Concrete
+HTTP/2 library choice remains open (`h2` feature later).
 
 Depends on: [service-rpc-stub-codegen.md — tonic vs allocator-first](service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).
 

@@ -1,0 +1,24 @@
+[package]
+name = "puroro-rpc"
+version = "0.1.0"
+authors = ["Shohei Wada <pc@wada314.jp>"]
+edition = "2024"
+license = "Apache-2.0"
+description = "Allocator-aware gRPC companion for puroro (experimental)."
+repository = "https://github.com/wada314/puroro"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+allocator-api2 = "0.2"
+bytes = "1"
+http = "1"
+num_enum = { version = "0.7", default-features = false }
+puroro = { path = ".." }
+thiserror = "2"
+
+[dev-dependencies]
+bumpalo = { version = "3", features = ["allocator-api2"] }
+puroro-sample-generated = { path = "../sample-generated" }

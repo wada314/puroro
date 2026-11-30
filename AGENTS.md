@@ -16,6 +16,7 @@ Draft pull requests #101 and #102 are leftover environment-setup changes from Au
 | `puroro-types` | Generated `google.protobuf` descriptors + WKTs (`descriptors` / `wkt` features); leaf crate, not depended on by `puroro` / `puroro-rt`. Vendored `.proto` pin in `puroro-types/proto/UPSTREAM`; refresh with `puroro-types/scripts/vendor-google-protos.sh`. Rustdoc is on GitHub Pages (`.github/workflows/update-doc.yml`), not docs.rs |
 | `sample-generated` | Hand-written reference (`Task` / `Address`) on the plugin's `*Fields` + `Record` shell |
 | `puroro-codegen-tests` | Live plugin fixtures (`fixtures/<case>/`) |
+| `puroro-rpc` | Experimental allocator-aware gRPC companion (`publish = false`); sync unary over framed bytes for now ([plan](.cursor/plans/puroro-rpc.md)) |
 | `protobuf-core` | Git submodule — wire primitives |
 | `unmanaged` | Git submodule — allocator-less containers that panic on implicit `Drop` |
 
@@ -37,6 +38,7 @@ Lazy `RecordScanner` emits `ScannedRecord` / `ScannedValue`. LEN is a span into 
 cargo build
 cargo test
 cargo test -p puroro-sample-generated
+cargo test -p puroro-rpc             # sync unary framing + Global/bumpalo matrix
 cargo test -p puroro-codegen-tests   # needs `protoc` ≥ 32.1 (or `PROTOC=`); plugin via bindeps
 cargo test -p puroro-types           # needs `protoc`; plugin via bindeps; features `descriptors`/`wkt`
 cargo doc --no-deps -p puroro-types --all-features  # GitHub Pages publishes this on master
