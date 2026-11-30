@@ -1,6 +1,9 @@
 # puroro-rpc — allocator-aware gRPC companion
 
-Status: **design locked for implementation** (no code in this slice).
+Status: **layering + allocator matrix + public-API shape locked**; handler
+sync/async default locked below. Concrete HTTP/2 library choice remains open.
+No companion code in this slice.
+
 Depends on: [service-rpc-stub-codegen.md — tonic vs allocator-first](service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).
 
 tonic stubs remain the `Global`-only easy path. This plan is the separate
@@ -18,8 +21,8 @@ Provide a gRPC client/server stack for puroro messages where:
 - bumpalo works via `A = &Bump` (typically `!Send` / `!Sync`) on a
   worker-pinned / current-thread model.
 - The first-class I/O surface is a **minimal HTTP/2-facing trait** (only what
-  gRPC touches). IP/`Uri` + a concrete h2 library are a convenience wrapper
-  behind a Cargo feature.
+  gRPC touches, including trailers / end-stream). IP/`Uri` + a concrete h2
+  library are a convenience wrapper behind a Cargo feature.
 
 ## Non-goals (v1)
 
@@ -43,7 +46,7 @@ Provide a gRPC client/server stack for puroro messages where:
                              │ builds impls of ↓
 ┌────────────────────────────▼─────────────────────────────────┐
 │ First-class transport surface (no concrete h2 crate)         │
-│   Traits for “what gRPC touches”: path, headers, body bytes  │
+│   path, headers, trailers, body bytes, end-stream/half-close │
 │   Server accept / Client open-stream                         │
 └────────────────────────────┬─────────────────────────────────┘
                              │
@@ -51,8 +54,7 @@ Provide a gRPC client/server stack for puroro messages where:
 │ gRPC + puroro                                                │
 │   Framing, dispatch, Request/Response wrappers               │
 │   Decode with AReq, handler, encode with AResp               │
-│   Generated service traits (plugin feature, separate from    │
-│   `tonic`)                                                   │
+│   Generated service traits (plugin feature `rpc`)            │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -86,7 +88,12 @@ Rules:
 
 ## User-facing callee API
 
-Generated trait (plugin feature e.g. `rpc`, distinct from `tonic`):
+### Handler shape (v1 default: sync)
+
+v1 generated traits are **synchronous**. Async-without-`Send` can be added later
+as an opt-in or v1.1 without changing the transport/`AReq`/`AResp` story.
+Sync keeps the first codegen surface small and matches “run handler on the
+worker that owns the bump.”
 
 ```rust
 pub trait Greeter<AReq, AResp = AReq>
@@ -105,8 +112,27 @@ where
 decode) + `into_inner() -> M`. Handlers build responses with any `AResp`
 (`HelloReply::new_in(...)` / `HelloReply::new()` for Global).
 
-Async variant (if offered in v1): same shape with a future that is **not**
-bound by `Send` by default.
+### `add_service` + allocator type erasure
+
+`Server::builder().request_allocator(A).add_service(svc)` uses **type-state**,
+not `dyn` erasure of `A`:
+
+```text
+Builder<NoAlloc> --request_allocator(AReq)--> Builder<AReq>
+Builder<AReq> --add_service(S)--> Server<AReq, S>
+  where S: Greeter<AReq, AResp> for some AResp (per method / associated)
+```
+
+- The server value is monomorphized over `AReq` (and the service type).
+- For bump: each worker owns a `Bump`; the builder stores a **factory**
+  `FnMut(&Worker) -> AReq` (e.g. `|w| &w.bump`) so `AReq = &Bump` never has to
+  be `'static` in a type-erased slot.
+- Multiple services on one server share the same `AReq` factory. Different
+  `AResp` per method is fine (handler returns `HelloReply<AResp>`).
+- Do **not** `Box<dyn Greeter<…>>` with a single `A` in v1; that fights
+  `&Bump`. If multi-service type erasure is needed later, erase at the
+  **Bytes in / Bytes out** dispatcher boundary after encode, not at
+  `Message<A>`.
 
 ### Server startup (convenience)
 
@@ -143,12 +169,17 @@ Client destination for the convenience layer is a `Uri` / endpoint string
 
 ## First-class HTTP/2-facing traits (sketch)
 
-Exact names TBD at implementation; surface area is intentionally small:
+Surface area is intentionally small and must include what gRPC actually uses:
 
-- **Incoming (server):** next stream with `:path`, headers, request body as
-  byte chunks/`Bytes`; API to write response headers + body.
-- **Outgoing (client):** open a stream with path + headers; write request body;
-  read response headers + body.
+- **Incoming (server):** `:path`, request headers, request body bytes; write
+  response headers, response body, **trailers**, and end-stream / half-close.
+- **Outgoing (client):** open stream with path + headers; write request body +
+  end-stream; read response headers, body, **trailers**.
+- **Trailers:** gRPC status is normally carried as `grpc-status` /
+  `grpc-message` (and related) in **HTTP trailers**. The first-class surface
+  exposes trailers explicitly. Mapping trailers ↔ `puroro_rpc::Status` happens
+  in the gRPC layer (or a thin helper), not by pretending status lives only in
+  headers. Concrete h2 adapters must not drop trailers on the floor.
 - Errors mappable to gRPC `Status` / transport error.
 
 Out of trait: connection preface details, flow-control tuning, TLS, listener
@@ -158,21 +189,32 @@ Prefer generics in the gRPC core (`S: Http2Incoming`) with a boxed/erased
 convenience for dyn where object safety allows. Do not pull `hyper`/`h2` into
 the default dependency set of the core crate.
 
-## Codegen
+## Codegen (names locked)
 
-- New generated modules (names TBD, must not collide with tonic’s
-  `{service}_client` / `{service}_server` — e.g. distinct suffix or feature
-  gated exclusive emit).
-- Feature on generated crate separate from `tonic` (e.g. `rpc`).
-- Emit traits generic over `AReq` / `AResp`; path registration metadata for
-  the companion dispatcher.
-- Do not use tonic-build for this path.
+Generated crate feature: `rpc` (independent of `tonic`; both may be enabled).
+
+Module naming (must not collide with tonic’s `{snake}_client` /
+`{snake}_server`):
+
+| Role | Module | Example (`service Greeter`) |
+|---|---|---|
+| Server trait + router glue | `{snake_service}_rpc` | `helloworld::greeter_rpc` |
+| Client | `{snake_service}_rpc_client` | `helloworld::greeter_rpc_client` |
+
+Contents sketch:
+
+- `greeter_rpc::Greeter` — service trait over `AReq` / `AResp`
+- `greeter_rpc::GreeterServer` (or equivalent) — registration with `puroro-rpc`
+- `greeter_rpc_client::GreeterClient` — client over the companion transport
+
+Emit traits generic over `AReq` / `AResp`; path registration metadata for the
+dispatcher. Do not use tonic-build for this path.
 
 ## Crate layout (proposal)
 
 | Crate | Role |
 |---|---|
-| `puroro-rpc` (name TBD) | Core: framing, `Request`/`Response`/`Status`, transport traits, server/client over those traits |
+| `puroro-rpc` (name TBD only for packaging; API role fixed) | Core: framing, `Request`/`Response`/`Status`, transport traits, server/client over those traits |
 | `puroro-rpc` feature `h2` | Concrete dial/listen using chosen HTTP/2 stack |
 | `protoc-gen-puroro` | Emit `rpc` stubs when opted in |
 | `puroro` | Unchanged tonic easy path |
@@ -182,15 +224,15 @@ Keep `puroro` free of a hard dependency on the new stack.
 ## Testing requirements (mandatory)
 
 Implementation must land **automated tests** that prove both Global and bumpalo
-paths. Design is not done until this matrix is green.
+paths.
 
 ### Unit / component (no real TCP)
 
 1. **Framing round-trip** — encode/decode gRPC length-prefixed messages with
    puroro payloads under `Global`.
-2. **Unary dispatch in-memory** — mock first-class stream traits; call a
-   generated (or hand-written mirror) `Greeter<Global, Global>` handler;
-   assert response bytes.
+2. **Unary dispatch in-memory** — mock first-class stream traits **including
+   trailers**; call a generated (or hand-written mirror) `Greeter<Global, Global>`
+   handler; assert response bytes + `grpc-status` trailers.
 3. **Unary bump request / Global response** — `AReq = &Bump`, handler builds
    `HelloReply<Global>`; after handler returns, reset bump and assert response
    message (or encoded bytes) still valid.
@@ -212,7 +254,7 @@ paths. Design is not done until this matrix is green.
    `current_thread` (or a single worker). Compile-fail or runtime skip if
    someone tries to require `Send` on that future in the bump tests.
 9. **Negative compile tests** (trybuild or equivalent) — bump-backed handler
-   future must **not** need `Send` to type-check against the core server API.
+   / server API must **not** need `Send` to type-check against the core API.
    Optional: asserting that a deliberately `Send`-bound API rejects `&Bump`
    keeps the boundary honest.
 
@@ -232,50 +274,59 @@ paths. Design is not done until this matrix is green.
 
 ### Test placement
 
-- Core matrix (1–9): `puroro-rpc` tests (+ optional `bumpalo` dev-dependency).
+- Core matrix (1–9): `puroro-rpc` tests (+ `bumpalo` dev-dependency).
 - Loopback (10–12): same crate under `h2` feature, or a codegen-tests fixture
   `grpc_helloworld_rpc` with `--features rpc`.
 - trybuild negatives live next to the core API that claims `!Send` support.
 
-Minimum bar to merge the first implementation PR: **tests 1–6, 8, 10, 13**.
-Tests 7, 9, 11 are required before advertising bump + multi-thread convenience
-as supported; 12 when streaming ships.
+### Merge bars (per phase)
+
+| PR / phase | Required tests |
+|---|---|
+| Core unary over **mock** transport (phase 2) | **1–6, 8** (bump in-memory). 9 as soon as the `Send` boundary exists |
+| Codegen `rpc` (phase 3) | Phase 2 bar + generated trait compiles in a fixture; 13 still green |
+| Convenience **`h2` feature** (phase 4) | Phase 2/3 + **10 and 11** (Global loopback **and** bump server loopback). Do not advertise bump-over-h2 without 11 |
+| Multi-thread Global convenience | **7** before documenting work-stealing / multi-thread serve |
+| Server-streaming | **12** when that feature ships |
 
 ## Implementation phases
 
-1. **Design** (this document) — lock API layering + allocator/test matrix.
+1. **Design** (this document) — lock layering, allocator matrix, transport
+   trailers, `add_service` type-state, codegen names, sync handlers, test bars.
 2. **Core unary over mock transport** — traits + framing + `Request`/`Response`
    + hand-written Greeter; tests 1–6, 8.
-3. **Codegen `rpc` feature** — emit traits; fixture wired to mock or in-process.
+3. **Codegen `rpc` feature** — emit `greeter_rpc` / `greeter_rpc_client`; fixture.
 4. **Convenience `h2`** — `serve` / `connect`; tests 10–11.
 5. **Server-streaming** — extend traits + tests 12.
-6. **Docs** — README / DESIGN user-facing notes; tonic section stays “no custom
-   alloc on tonic stubs”.
+6. **Docs** — user-facing notes in DESIGN/README (not only `.cursor/plans`);
+   tonic section stays “no custom alloc on tonic stubs”.
 
 ## Decisions locked
 
 1. tonic stubs unchanged (`Global` only); companion is separate.
 2. `AReq` and `AResp` are independent `Allocator + Clone` parameters.
-3. First-class connection target = minimal gRPC-facing HTTP/2 stream traits;
-   IP/`Uri` APIs wrap a concrete library behind a feature.
+3. First-class connection target = minimal gRPC-facing HTTP/2 stream traits
+   (**headers + body + trailers + end-stream**); IP/`Uri` APIs wrap a concrete
+   library behind a feature.
 4. `Send` / `Sync` are properties of chosen `A` + runtime mode, not mandatory
    bounds on the core companion API.
 5. bumpalo is supported as `A = &Bump` on worker-pinned / current-thread
    execution; proved by the mandatory test matrix above.
-6. Builder may take generic allocator arguments (type-state); factories at
-   init, not per user-facing RPC invoke.
+6. Builder takes generic allocator arguments (type-state) + optional bump
+   factory; no `dyn Greeter<A>` erasure of message-typed services in v1.
+7. Generated modules: `{service}_rpc` / `{service}_rpc_client`; feature `rpc`.
+8. v1 handlers are **sync**; async-without-`Send` is a later addition.
 
-## Open choices (resolve at implementation, not blockers for this design)
+## Open choices (not blockers for starting phase 2)
 
-- Final crate / feature / generated module names.
-- Sync-only handlers vs async-without-`Send` in v1.
+- Exact crate package name on crates.io (workspace name can be `puroro-rpc`).
 - Which HTTP/2 library backs the convenience feature.
-- Exact header map type on the transport trait (own thin map vs `http::HeaderMap`).
+- Exact header/trailer map type (`http::HeaderMap` vs thin owned map).
 
 ## Success criteria
 
-- Design reviewed/merged as the topic lock for allocator-aware gRPC.
-- First implementation PR does not ship without the **minimum bar** tests
-  (1–6, 8, 10, 13) covering Global and bumpalo as specified.
-- User docs state clearly: tonic path = no custom alloc; `puroro-rpc` path =
-  custom alloc with the matrix above.
+- Design merged as the topic lock for allocator-aware gRPC.
+- Implementation PRs respect the **per-phase merge bars** above (mock bump
+  before claiming bump; test 11 before claiming bump-over-`h2`).
+- User docs (DESIGN/README) state: tonic path = no custom alloc; companion =
+  custom alloc with the matrix above (plan file is maintainer detail).
