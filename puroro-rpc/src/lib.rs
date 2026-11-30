@@ -7,7 +7,7 @@
 //!
 //! Core surface: gRPC framing, [`Request`] / [`Response`] / [`Status`],
 //! type-state [`Server`], [`RoutedService`]. Feature `h2` adds dial/listen so
-//! those same `AReq` values reach a real HTTP/2 socket (`Server::serve` /
+//! those same `AReq` values reach a real HTTP/2 socket (`Server::serve_http2` /
 //! `h2::Channel` under feature `h2`). Prefer tonic if you only need `Global`.
 //!
 //! Public entry points are re-exported below. Modules themselves are private.
