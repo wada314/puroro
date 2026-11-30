@@ -3,9 +3,15 @@
 Plan for generating gRPC client/server stubs from `service` / `rpc` definitions,
 wired to the existing `puroro::tonic::PuroroCodec` bridge.
 
-Status: shipped (v1). Deferred follow-ups: stub-side custom allocator, stub/message
-module-name clash guard (see Future work). In-process unary round-trip lives in
-`puroro-codegen-tests` `grpc_helloworld` under `--features tonic`.
+Status: shipped (v1). Deferred follow-ups: stub/message module-name clash guard
+(see Future work). In-process unary round-trip lives in `puroro-codegen-tests`
+`grpc_helloworld` under `--features tonic`.
+
+**Allocator / companion posture (locked):** tonic stubs are an **easy path**, not
+the allocator-first gRPC companion. Do not invest in stub-side custom `A`
+plumbing (AST rewrites of tonic-build output, generic stub APIs over `A`, or
+forcing `with_alloc` through `Codec::default()` sites) as the way to “finish”
+allocator support. See [Decision: tonic vs allocator-first gRPC](#decision-tonic-vs-allocator-first-grpc).
 
 ## Goal
 
@@ -27,13 +33,55 @@ tonic wiring; `Default` keeps the `Global` path that tonic-build's
   tonic-build's `Codec::default()` call sites (see Future work below).
 - Reflection / gRPC server reflection from generated stubs.
 
+## Decision: tonic vs allocator-first gRPC
+
+Locked after reviewing tonic-build’s `#codec::default()` injection, tonic’s
+`Codec` bounds (`Encode`/`Decode: Send + 'static`), and how other Rust
+protobuf stacks treat allocators (prost / tonic-prost / official Protobuf Rust
+are Global-centric; arena APIs are absent or internal-only).
+
+1. **Keep tonic for the easy path.** Generated stubs + `PuroroCodec::default()`
+   → `Global` remain the supported “drop into a normal multi-thread tonic
+   server” story. `PuroroCodec::with_alloc` stays for **hand-rolled** tonic
+   wiring only (still subject to tonic’s `Send + 'static` message bounds).
+
+2. **tonic is not the first-class allocator companion.** Message-level `A`
+   (including `&Bump`) is first-class on puroro messages. Mapping that into
+   tonic stubs does not make tonic the companion: tonic-build only swaps the
+   codec *type* and always constructs it with `Default`; the `Codec` trait
+   requires decoded messages to be `Send + 'static`, which excludes the usual
+   request-scoped `&Bump` pattern (`Bump: !Sync` ⇒ `&Bump: !Send`, and the
+   lifetime is not `'static`).
+
+3. **`Send` is not a requirement we should bake into an allocator-first gRPC
+   API.** `Send` on messages is an ecosystem / multi-thread runtime convenience
+   (tokio + tower + tonic), not a gRPC protocol need. Thread-per-core or
+   current-thread servers can keep a bump on one worker and never move the
+   message across threads. A future arena-first companion should allow `!Send`
+   (or treat `Send` as optional). Do not redefine “custom allocator support”
+   as “whatever fits tonic’s `Send + 'static`”.
+
+4. **Do not pursue tonic-build AST post-processing** to inject `decode_alloc` /
+   `with_alloc` as the G5 answer. It is brittle, does not unlock `&Bump`, and
+   at best helps `Send + 'static` pool handles that are better served by
+   manual `Grpc::new(PuroroCodec::with_alloc(...))` when needed.
+
+5. **A full new gRPC stack is not required up front.** tonic still exposes
+   useful replacement points (`Codec`, hand-written `Service` + `Grpc`). An
+   allocator-first companion can be a thinner serve/call layer that may borrow
+   tonic transport or speak h2 directly, without making generated tonic stubs
+   carry `A`.
+
+Out of scope for this plan’s remaining work: designing that companion’s public
+API. This decision only stops treating “stub-side custom allocator on tonic”
+as the next mandatory milestone.
+
 ## Future work (deferred from this slice)
 
-- **Stub-side / per-request custom allocator.** Keep generated client/server
-  APIs on `Global`. Later options: leave tonic-build and construct
-  `PuroroCodec::with_alloc(…)`, expose an allocator factory on the generated
-  server, or thread an `A` through stub types. Codec-level `with_alloc` ships
-  with this work for manual wiring only.
+- ~~**Stub-side / per-request custom allocator on tonic stubs.**~~ **Declined as
+  a tonic-stub milestone** (see decision above). Easy path stays `Global`.
+  Codec-level `with_alloc` remains for manual tonic wiring. Allocator-first
+  RPC, if pursued, is a separate companion — not stub generics / AST rewrites.
 
 - **Stub vs message companion module-name clash.** tonic-build emits
   `{snake(Service)}_client` / `{snake(Service)}_server` beside package message
@@ -258,6 +306,9 @@ the `Method::{client,server}_streaming` flags once `tonic-build` is wired.
    Generated-crate feature `tonic` cfg-gates stub modules.
 2. **`build_transport` on** by default (`connect()` + `tonic/transport`).
 3. **Compile-only fixture first**; in-process round-trip is a follow-up.
+4. **tonic = easy path only** for allocator story; see
+   [Decision: tonic vs allocator-first gRPC](#decision-tonic-vs-allocator-first-grpc).
+   No stub-side custom `A` / AST rewrite milestone.
 
 ## Success criteria
 

@@ -7,22 +7,23 @@
 //! # Using gRPC with generated stubs
 //!
 //! `protoc-gen-puroro` emits tonic client/server modules when the `.proto` has
-//! `service` / `rpc`. Those stubs wire this codec via [`Default`], which uses
-//! the [`allocator_api2::alloc::Global`] allocator. Enable the generated
-//! crate's `tonic` feature, implement the service trait, then serve or
-//! connect with `tonic`.
+//! `service` / `rpc`. Enable the generated crate's `tonic` feature, implement
+//! the service trait, then serve or connect with `tonic`.
+//!
+//! Custom allocators are not supported on that path: tonic constructs the codec
+//! via [`Default`] (so decode uses [`allocator_api2::alloc::Global`]) and
+//! [`Codec`] requires `Encode` / `Decode: Send + 'static`. Use message APIs
+//! such as [`Message::new_in`] outside gRPC if you need a custom `A`.
 //!
 //! Full walkthrough (generate, depend, implement, call):
 //! [puroro README — gRPC stubs (tonic)](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic).
 //!
-//! # Custom allocators
+//! # `with_alloc`
 //!
-//! Decode uses [`Message::new_in`] with a caller-supplied allocator (or
-//! [`Default`] for the usual [`allocator_api2::alloc::Global`] allocator).
-//! Generated stubs construct the codec via [`Default`]. Pass
-//! [`PuroroCodec::with_alloc`] / [`PuroroDecoder::with_alloc`] when wiring
-//! tonic by hand with a custom allocator; stub APIs do not take a
-//! per-request allocator yet.
+//! [`PuroroCodec::with_alloc`] / [`PuroroDecoder::with_alloc`] exist for
+//! hand-rolled tonic wiring. They still need `U::Alloc: Clone + Send +
+//! 'static` because of tonic’s [`Codec`] bounds, and generated stubs do not
+//! call them.
 //!
 //! [`tonic::codec::Codec`]: https://docs.rs/tonic/latest/tonic/codec/trait.Codec.html
 //! [`allocator_api2::alloc::Global`]: https://docs.rs/allocator-api2/latest/allocator_api2/alloc/struct.Global.html
@@ -42,12 +43,13 @@ use crate::message::Message;
 /// unary RPC those are usually the response and request types respectively on
 /// the server side (tonic wires encode/decode that way around the handler).
 ///
-/// Generated `protoc-gen-puroro` stubs use this type through [`Default`]. For
-/// the generate → feature → trait → `Server` / `Client` path, see the
-/// [gRPC stubs walkthrough](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic).
+/// Generated stubs construct this type with [`Default`], so inbound decode uses
+/// [`allocator_api2::alloc::Global`]. Custom allocators are not available on
+/// that path (tonic’s [`Default`] construction and `Send + 'static` [`Codec`]
+/// bounds). Walkthrough:
+/// [gRPC stubs (tonic)](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic).
 ///
-/// The decode allocator is cloned for each inbound message. [`Default`]
-/// requires `U::Alloc: Default` (typically [`allocator_api2::alloc::Global`]).
+/// The decode allocator is cloned for each inbound message.
 ///
 /// [`tonic::codec::Codec`]: https://docs.rs/tonic/latest/tonic/codec/trait.Codec.html
 /// [`allocator_api2::alloc::Global`]: https://docs.rs/allocator-api2/latest/allocator_api2/alloc/struct.Global.html
