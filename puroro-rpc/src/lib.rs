@@ -1,10 +1,9 @@
 //! Allocator-aware gRPC companion for puroro.
 //!
-//! Phase 2 surface: gRPC length-prefix framing, [`Request`] / [`Response`] /
-//! [`Status`], and a **synchronous** unary invoke helper over buffered bytes.
-//! Concrete HTTP/2 dial/listen lives behind a later `h2` feature; this crate's
-//! first-class sync boundary is “complete unary body in → framed body +
-//! trailers out” (see `.cursor/plans/puroro-rpc.md`).
+//! Phase 2 public surface: gRPC length-prefix framing, [`Request`] /
+//! [`Response`] / [`Status`]. Synchronous unary dispatch over buffered bytes
+//! exists inside the crate for tests; the shared `Server` / dispatcher API
+//! comes in a later phase (see `.cursor/plans/puroro-rpc.md`).
 //!
 //! Handlers are sync. Request and response allocators (`AReq` / `AResp`) are
 //! independent `Allocator + Clone` parameters.
@@ -14,11 +13,14 @@ pub use crate::metadata::{InvalidMetadata, Metadata};
 pub use crate::request::Request;
 pub use crate::response::Response;
 pub use crate::status::{Code, Status};
-pub use crate::unary::{UnaryOutcome, call_unary};
 
 mod frame;
 mod metadata;
 mod request;
 mod response;
 mod status;
+
+#[cfg(test)]
 mod unary;
+#[cfg(test)]
+mod unary_alloc;

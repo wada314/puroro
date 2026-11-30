@@ -1,14 +1,17 @@
 //! Phase-2 allocator matrix for sync unary (plan tests 1–6, 8).
 
+use crate::frame::{decode_frame, encode_frame};
+use crate::metadata::Metadata;
+use crate::request::Request;
+use crate::response::Response;
+use crate::status::{Code, Status};
+use crate::unary::call_unary;
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bumpalo::Bump;
 use ::core::marker::PhantomData;
 use ::core::mem;
 use ::core::ptr;
 use ::puroro::Message;
-use ::puroro_rpc::{
-    Code, Metadata, Request, Response, Status, call_unary, decode_frame, encode_frame,
-};
 use ::puroro_sample_generated::Point;
 use ::std::vec::Vec;
 

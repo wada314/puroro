@@ -14,8 +14,9 @@ use ::std::vec::Vec;
 /// Result of a unary call: initial response headers, framed body, and trailers
 /// (including `grpc-status` / `grpc-message`).
 #[derive(Debug, Clone)]
-pub struct UnaryOutcome {
+pub(crate) struct UnaryOutcome {
     /// Initial response headers (gRPC call metadata before the data frame).
+    #[allow(dead_code)] // filled for the future Server path; tests assert body/trailers
     pub headers: Metadata,
     pub body: Bytes,
     /// Trailing headers for this call (`grpc-status`, optional `grpc-message`, …).
@@ -46,12 +47,12 @@ fn status_trailers(status: &Status) -> Metadata {
     trailers
 }
 
-/// Runs one unary RPC against a sync handler.
+/// Runs one unary RPC against a sync handler (test-only until `Server` lands).
 ///
 /// `framed_request` is a single uncompressed gRPC data frame. `request_alloc`
 /// is cloned into the decoded [`Request`]. The response message may use a
 /// different allocator type (`Resp::Alloc`).
-pub fn call_unary<AReq, Req, Resp, H>(
+pub(crate) fn call_unary<AReq, Req, Resp, H>(
     request_alloc: AReq,
     metadata: Metadata,
     framed_request: &[u8],
