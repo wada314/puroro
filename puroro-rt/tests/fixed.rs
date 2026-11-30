@@ -139,6 +139,10 @@ impl<A: Allocator + Clone> Message for FixedDemo<A> {
         Self::new_in(alloc)
     }
 
+    fn allocator(&self) -> &A {
+        &self._common.alloc
+    }
+
     fn encode<B: BufMut>(&self, buf: &mut B) {
         ::puroro_rt::encode_message(self, buf)
     }

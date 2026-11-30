@@ -69,6 +69,9 @@ pub trait Message: Sized {
     where
         Self::Alloc: Clone;
 
+    /// Borrows the canonical allocator stored in this message.
+    fn allocator(&self) -> &Self::Alloc;
+
     // -- codec --------------------------------------------------------------
 
     /// Appends the encoded message body to `buf`.
