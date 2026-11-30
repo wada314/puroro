@@ -4,7 +4,6 @@ use super::error::H2Error;
 use crate::metadata::Metadata;
 use crate::server::Server;
 use crate::service::RoutedService;
-use crate::transport::UnaryDispatch;
 use crate::unary::UnaryOutcome;
 use ::allocator_api2::alloc::Allocator;
 use ::bytes::{Bytes, BytesMut};
@@ -64,7 +63,7 @@ where
 ///
 /// Safe for `!Send` allocators (`&Bump`): the connection is polled in the same
 /// task as stream body reads (via `select!` on [`Connection::accept`]).
-pub async fn serve_connection<AReq, S>(
+pub(crate) async fn serve_connection<AReq, S>(
     tcp: TcpStream,
     server: &Server<AReq, S>,
 ) -> Result<(), H2Error>
@@ -122,7 +121,7 @@ where
     let mut body = request.into_body();
     let framed = read_body_driven(conn, &mut body).await?;
 
-    let outcome = server.dispatch_unary(&path, metadata, &framed);
+    let outcome = server.handle_unary(&path, metadata, &framed);
     let response = build_response(&outcome)?;
     let mut send = respond.send_response(response, false)?;
     if !outcome.body.is_empty() {
@@ -146,7 +145,7 @@ where
     let mut body = request.into_body();
     let framed = read_body(&mut body).await?;
 
-    let outcome = server.dispatch_unary(&path, metadata, &framed);
+    let outcome = server.handle_unary(&path, metadata, &framed);
     let response = build_response(&outcome)?;
     let mut send = respond.send_response(response, false)?;
     if !outcome.body.is_empty() {

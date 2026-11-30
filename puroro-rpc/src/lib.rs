@@ -2,8 +2,8 @@
 //!
 //! Phase 2–4 surface: gRPC length-prefix framing, [`Request`] / [`Response`] /
 //! [`Status`], type-state [`Server`], [`RoutedService`] for multi-method path
-//! dispatch, first-class [`UnaryDispatch`](transport::UnaryDispatch), and
-//! (feature `h2`) concrete HTTP/2 [`serve`](h2::serve) / [`Channel`](h2::Channel).
+//! dispatch, and (feature `h2`) concrete HTTP/2 [`serve`](h2::serve) /
+//! [`Channel`](h2::Channel).
 //!
 //! Handlers are sync. Request and response allocators (`AReq` / `AResp`) are
 //! independent `Allocator + Clone` parameters.
@@ -18,7 +18,6 @@ pub use crate::response::Response;
 pub use crate::server::{Builder, Server};
 pub use crate::service::{RoutedService, invoke_unary};
 pub use crate::status::{Code, Status};
-pub use crate::transport::UnaryDispatch;
 pub use crate::unary::UnaryOutcome;
 
 mod frame;
@@ -28,7 +27,6 @@ mod response;
 mod server;
 mod service;
 mod status;
-mod transport;
 mod unary;
 
 #[cfg(feature = "h2")]

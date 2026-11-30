@@ -1,8 +1,8 @@
 //! Convenience HTTP/2 dial/listen backed by the `h2` crate (feature `h2`).
 //!
-//! [`Server::serve`](server::serve) / [`Channel::connect`](client::Channel::connect)
-//! are the IP/`Uri` wrappers around the first-class [`UnaryDispatch`](crate::transport::UnaryDispatch)
-//! boundary. Trailers are preserved end-to-end.
+//! [`serve`] / [`Channel::connect`](Channel::connect) wrap IP/`Uri` around
+//! [`Server::handle_unary`](crate::Server::handle_unary). Trailers are preserved
+//! end-to-end.
 
 mod client;
 mod error;
@@ -10,4 +10,7 @@ mod server;
 
 pub use client::Channel;
 pub use error::H2Error;
-pub use server::{serve, serve_connection, serve_with_bump};
+pub use server::{serve, serve_with_bump};
+
+#[cfg(test)]
+pub(crate) use server::serve_connection;

@@ -2,8 +2,7 @@
 
 Status: **design locked**; **phase 4 in flight** — convenience feature `h2`
 (`h2` crate + Tokio): [`serve`](../../puroro-rpc/src/h2/server.rs) /
-[`Channel::connect`](../../puroro-rpc/src/h2/client.rs), first-class
-[`UnaryDispatch`](../../puroro-rpc/src/transport.rs), loopback tests 10–11.
+[`Channel::connect`](../../puroro-rpc/src/h2/client.rs), loopback tests 10–11.
 Phases 2–3 on master. Next after merge: server-streaming (test 12), then docs.
 
 Depends on: [service-rpc-stub-codegen.md — tonic vs allocator-first](service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).
