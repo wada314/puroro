@@ -15,6 +15,7 @@ workspace = true
 allocator-api2 = "0.2"
 bytes = "1"
 http = "1"
+num_enum = { version = "0.7", default-features = false }
 puroro = { path = ".." }
 thiserror = "2"
 

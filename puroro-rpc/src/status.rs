@@ -1,6 +1,7 @@
 //! gRPC status codes and status values (trailer-oriented).
 
 use ::core::fmt;
+use ::num_enum::TryFromPrimitive;
 use ::std::error::Error;
 use ::std::string::String;
 
@@ -11,7 +12,7 @@ use ::std::string::String;
 /// - <https://grpc.io/docs/guides/status-codes/>
 ///
 /// [`google.rpc.Code`]: https://github.com/googleapis/googleapis/blob/master/google/rpc/code.proto
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromPrimitive)]
 #[repr(i32)]
 pub enum Code {
     Ok = 0,
@@ -34,28 +35,12 @@ pub enum Code {
 }
 
 impl Code {
-    /// Parses a numeric code; unknown values become [`Code::Unknown`].
+    /// Parses a numeric code; values outside [`google.rpc.Code`] become
+    /// [`Code::Unknown`].
+    ///
+    /// [`google.rpc.Code`]: https://github.com/googleapis/googleapis/blob/master/google/rpc/code.proto
     pub fn from_i32(value: i32) -> Self {
-        match value {
-            0 => Self::Ok,
-            1 => Self::Cancelled,
-            2 => Self::Unknown,
-            3 => Self::InvalidArgument,
-            4 => Self::DeadlineExceeded,
-            5 => Self::NotFound,
-            6 => Self::AlreadyExists,
-            7 => Self::PermissionDenied,
-            8 => Self::ResourceExhausted,
-            9 => Self::FailedPrecondition,
-            10 => Self::Aborted,
-            11 => Self::OutOfRange,
-            12 => Self::Unimplemented,
-            13 => Self::Internal,
-            14 => Self::Unavailable,
-            15 => Self::DataLoss,
-            16 => Self::Unauthenticated,
-            _ => Self::Unknown,
-        }
+        Self::try_from(value).unwrap_or(Self::Unknown)
     }
 
     pub fn to_i32(self) -> i32 {
@@ -65,6 +50,11 @@ impl Code {
 
 /// A gRPC status carried primarily in HTTP trailers (`grpc-status` /
 /// `grpc-message`).
+///
+/// The human-readable [`message`](Self::message) is a normal `String` (global
+/// allocator). It is short trailer text destined for `HeaderValue`, not a
+/// protobuf payload, so it is intentionally outside the `AReq` / `AResp`
+/// message-allocator story.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     code: Code,
@@ -87,14 +77,17 @@ impl Status {
         self.code
     }
 
+    /// Text of the `grpc-message` trailer (may be empty).
     pub fn message(&self) -> &str {
         &self.message
     }
 
+    /// Status with [`Code::Internal`] (not a crate-private helper).
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(Code::Internal, message)
     }
 
+    /// Status with [`Code::InvalidArgument`].
     pub fn invalid_argument(message: impl Into<String>) -> Self {
         Self::new(Code::InvalidArgument, message)
     }
