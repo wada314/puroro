@@ -748,6 +748,11 @@ where
         message_new_in(alloc)
     }
 
+    #[inline]
+    fn allocator(&self) -> &A {
+        &self.common.alloc
+    }
+
     fn encode<B: BufMut>(&self, buf: &mut B) {
         message_encode(self, buf);
     }
@@ -806,6 +811,11 @@ where
         A: Clone,
     {
         message_new_in(alloc)
+    }
+
+    #[inline]
+    fn allocator(&self) -> &A {
+        &self.common.alloc
     }
 
     fn encode<Out: BufMut>(&self, buf: &mut Out) {
@@ -1066,6 +1076,11 @@ macro_rules! forward_record {
                 Self {
                     record: $crate::Record::new_in(alloc),
                 }
+            }
+
+            #[inline]
+            fn allocator(&self) -> &A {
+                ::puroro::Message::allocator(&self.record)
             }
 
             #[inline]
@@ -1330,6 +1345,11 @@ macro_rules! forward_record {
                 Self {
                     record: $crate::Record::new_in(alloc),
                 }
+            }
+
+            #[inline]
+            fn allocator(&self) -> &A {
+                ::puroro::Message::allocator(&self.record)
             }
 
             #[inline]

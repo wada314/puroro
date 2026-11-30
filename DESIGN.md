@@ -183,6 +183,8 @@ pub trait Message: Sized {
     fn new_in(alloc: Self::Alloc) -> Self
     where
         Self::Alloc: Clone;
+    /// Canonical allocator stored in this message.
+    fn allocator(&self) -> &Self::Alloc;
 
     // Codec (required on generated impls; encode_to_bytes / decode are provided)
     fn encode<B: bytes::BufMut>(&self, buf: &mut B);
@@ -218,7 +220,7 @@ pub trait Message: Sized {
 
 **Name conflicts.** If a proto field is named `validate`, `unknown_fields`, `encode`, `encode_to_vec`, etc., the inherent field getter wins; use `Message::validate(&msg)` (UFCS). `has_*()` on a lazy alias is inherent and collides the same way. Lazy `encoded_len()` / `encode()` / `encode_to_vec()` / `push()` / `finish()` are [`LazyMessage`](puroro-rt/src/decode/lazy_scan.rs) methods, not inherent methods and not `Message` items. `LazyMessage::encode` and `LazyMessage::encode_to_vec` return `Result` and require a finished scan. With both traits in scope, call those two by UFCS. `decode` is `Message::decode`.
 
-**Allocator.** `Alloc` is the message's single allocator type. Nested message fields construct children with `Message::new_in` under the bound `M: Message<Alloc = A>` (same `A` as the parent). An inherent `new()` for `Global` may still be emitted on the concrete type. `decode` requires `Self: Default` (typically `A: Default`); otherwise use `new_in(alloc)` then `merge_from`.
+**Allocator.** `Alloc` is the message's single allocator type. [`Message::allocator`](#message) borrows the canonical copy stored in the message. Nested message fields construct children with `Message::new_in` under the bound `M: Message<Alloc = A>` (same `A` as the parent). An inherent `new()` for `Global` may still be emitted on the concrete type. `decode` requires `Self: Default` (typically `A: Default`); otherwise use `new_in(alloc)` then `merge_from`.
 
 ### 3.1 Message identity and descriptors
 

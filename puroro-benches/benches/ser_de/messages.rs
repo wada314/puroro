@@ -197,6 +197,10 @@ impl<A: Allocator + Clone> Message for FlatScalars<A> {
         Self::new_in(alloc)
     }
 
+    fn allocator(&self) -> &A {
+        &self._common.alloc
+    }
+
     fn encode<B: BufMut>(&self, buf: &mut B) {
         ::puroro_rt::encode_message(self, buf)
     }
@@ -358,6 +362,10 @@ impl<A: Allocator + Clone> Message for Nest<A> {
         Self::new_in(alloc)
     }
 
+    fn allocator(&self) -> &A {
+        &self._common.alloc
+    }
+
     fn encode<B: BufMut>(&self, buf: &mut B) {
         ::puroro_rt::encode_message(self, buf)
     }
@@ -505,6 +513,10 @@ impl<A: Allocator + Clone> Message for Leaf<A> {
 
     fn new_in(alloc: A) -> Self {
         Self::new_in(alloc)
+    }
+
+    fn allocator(&self) -> &A {
+        &self._common.alloc
     }
 
     fn encode<B: BufMut>(&self, buf: &mut B) {
@@ -672,6 +684,10 @@ macro_rules! impl_wrap_message {
                 Self::new_in(alloc)
             }
 
+            fn allocator(&self) -> &A {
+                &self._common.alloc
+            }
+
             fn encode<B: BufMut>(&self, buf: &mut B) {
                 ::puroro_rt::encode_message(self, buf)
             }
@@ -825,6 +841,10 @@ impl<A: Allocator + Clone> Message for PackedInts<A> {
 
     fn new_in(alloc: A) -> Self {
         Self::new_in(alloc)
+    }
+
+    fn allocator(&self) -> &A {
+        &self._common.alloc
     }
 
     fn encode<B: BufMut>(&self, buf: &mut B) {
@@ -1033,6 +1053,10 @@ impl<A: Allocator + Clone> Message for StringHeavy<A> {
         Self::new_in(alloc)
     }
 
+    fn allocator(&self) -> &A {
+        &self._common.alloc
+    }
+
     fn encode<B: BufMut>(&self, buf: &mut B) {
         ::puroro_rt::encode_message(self, buf)
     }
@@ -1224,6 +1248,10 @@ impl<A: Allocator + Clone> Message for ShortStrings<A> {
 
     fn new_in(alloc: A) -> Self {
         Self::new_in(alloc)
+    }
+
+    fn allocator(&self) -> &A {
+        &self._common.alloc
     }
 
     fn encode<B: BufMut>(&self, buf: &mut B) {

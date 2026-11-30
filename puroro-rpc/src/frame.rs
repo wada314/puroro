@@ -8,7 +8,7 @@ use ::bytes::{Buf, BufMut};
 use ::thiserror::Error;
 
 /// Compressed-flag + big-endian length prefix.
-pub const HEADER_LEN: usize = 5;
+pub(crate) const HEADER_LEN: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum FrameError {

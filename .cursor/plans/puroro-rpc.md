@@ -1,8 +1,9 @@
 # puroro-rpc — allocator-aware gRPC companion
 
-Status: **design locked**; **phase 2 in progress** — `puroro-rpc` crate with
-sync unary over buffered frames + Global/bumpalo tests (1–6, 8). Concrete
-HTTP/2 library choice remains open (`h2` feature later).
+Status: **design locked**; **phase 2** — `puroro-rpc` has framing,
+`Request`/`Response`/`Status`, type-state [`Server`](../../puroro-rpc/src/server.rs)
++ [`UnaryService`](../../puroro-rpc/src/server.rs), Global/bumpalo tests (1–6, 8).
+Next: codegen `rpc`. Concrete HTTP/2 library choice remains open (`h2` feature).
 
 Depends on: [service-rpc-stub-codegen.md — tonic vs allocator-first](service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).
 
@@ -114,12 +115,13 @@ decode) + `into_inner() -> M`. Handlers build responses with any `AResp`
 
 ### `add_service` + allocator type erasure
 
-`Server::builder().request_allocator(A).add_service(svc)` uses **type-state**,
-not `dyn` erasure of `A`:
+`Server::builder().request_allocator(A).add_service(svc).build()` uses
+**type-state**, not `dyn` erasure of `A`:
 
 ```text
-Builder<NoAlloc> --request_allocator(AReq)--> Builder<AReq>
-Builder<AReq> --add_service(S)--> Server<AReq, S>
+Builder<(), ()> --request_allocator(AReq)--> Builder<AReq, ()>
+Builder<AReq, ()> --add_service(S)--> Builder<AReq, S>
+Builder<AReq, S> --build()--> Server<AReq, S>
   where S: Greeter<AReq, AResp> for some AResp (per method / associated)
 ```
 
@@ -140,6 +142,7 @@ Builder<AReq> --add_service(S)--> Server<AReq, S>
 Server::builder()
     .request_allocator(Global)
     .add_service(MyGreeter)
+    .build()
     .serve("0.0.0.0:50051".parse()?)
     .await?;
 ```
@@ -150,6 +153,7 @@ Server::builder()
 Server::builder()
     .request_allocator(Global)
     .add_service(MyGreeter)
+    .build()
     .serve_http2(incoming)  // Incoming: first-class accept/stream trait
     .await?;
 ```
