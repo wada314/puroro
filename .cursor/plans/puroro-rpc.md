@@ -1,10 +1,10 @@
 # puroro-rpc — allocator-aware gRPC companion
 
-Status: **design locked**; **phase 3 in flight** — `RoutedService` + opt-in
-codegen `{service}_rpc` / `{service}_rpc_client` (`--puroro_opt=rpc=true`).
-Phase 2 framing / `Server` / Global+bumpalo tests (1–6, 8) remain on master.
-Next after merge: convenience `h2` (tests 10–11). Concrete HTTP/2 library choice
-remains open.
+Status: **design locked**; **phase 4 in flight** — convenience feature `h2`
+(`h2` crate + Tokio): [`serve`](../../puroro-rpc/src/h2/server.rs) /
+[`Channel::connect`](../../puroro-rpc/src/h2/client.rs), first-class
+[`UnaryDispatch`](../../puroro-rpc/src/transport.rs), loopback tests 10–11.
+Phases 2–3 on master. Next after merge: server-streaming (test 12), then docs.
 
 Depends on: [service-rpc-stub-codegen.md — tonic vs allocator-first](service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).
 

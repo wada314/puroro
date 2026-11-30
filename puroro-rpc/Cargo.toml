@@ -11,6 +11,12 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+default = []
+# Concrete HTTP/2 dial/listen (`h2` + Tokio). Includes bumpalo so
+# [`serve_with_bump`](crate::h2::serve_with_bump) can own per-connection arenas.
+h2 = ["dep:h2", "dep:tokio", "dep:bumpalo"]
+
 [dependencies]
 allocator-api2 = "0.2"
 bytes = "1"
@@ -18,7 +24,22 @@ http = "1"
 num_enum = { version = "0.7", default-features = false }
 puroro = { path = ".." }
 thiserror = "2"
+bumpalo = { version = "3", optional = true, features = ["allocator-api2"] }
+h2 = { version = "0.4", optional = true }
+tokio = { version = "1", optional = true, default-features = false, features = [
+    "net",
+    "rt",
+    "macros",
+    "io-util",
+] }
 
 [dev-dependencies]
 bumpalo = { version = "3", features = ["allocator-api2"] }
 puroro-sample-generated = { path = "../sample-generated" }
+tokio = { version = "1", default-features = false, features = [
+    "net",
+    "rt",
+    "rt-multi-thread",
+    "macros",
+    "io-util",
+] }

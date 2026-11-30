@@ -1,0 +1,96 @@
+//! HTTP/2 client channel for unary gRPC calls.
+
+use super::error::H2Error;
+use crate::metadata::Metadata;
+use crate::unary::UnaryOutcome;
+use ::bytes::{Bytes, BytesMut};
+use ::h2::client::{self as h2_client, SendRequest};
+use ::http::{Method, Request, header};
+use ::std::future::poll_fn;
+use ::std::str::FromStr;
+use ::tokio::net::TcpStream;
+
+const GRPC_CONTENT_TYPE: &str = "application/grpc";
+
+/// Client handle over one HTTP/2 connection.
+pub struct Channel {
+    sender: SendRequest<Bytes>,
+}
+
+impl Channel {
+    /// Dial `uri` (`http://host:port/...`; TLS is not supported yet).
+    pub async fn connect(uri: impl AsRef<str>) -> Result<Self, H2Error> {
+        let uri = ::http::Uri::from_str(uri.as_ref())?;
+        let scheme = uri.scheme_str().unwrap_or("http");
+        if scheme != "http" {
+            return Err(H2Error::message(format!(
+                "unsupported uri scheme `{scheme}` (only `http` for now)"
+            )));
+        }
+        let host = uri
+            .host()
+            .ok_or_else(|| H2Error::message("uri missing host"))?;
+        let port = uri.port_u16().unwrap_or(80);
+        let addr = format!("{host}:{port}");
+        let tcp = TcpStream::connect(addr).await?;
+        let (sender, conn) = h2_client::handshake(tcp).await?;
+        ::tokio::spawn(async move {
+            if let Err(e) = conn.await {
+                ::std::eprintln!("puroro-rpc h2 client connection error: {e}");
+            }
+        });
+        Ok(Self { sender })
+    }
+
+    /// Send one unary RPC: framed request body in, [`UnaryOutcome`] out (incl. trailers).
+    pub async fn unary(
+        &mut self,
+        path: &str,
+        request_headers: Metadata,
+        framed_request: Bytes,
+    ) -> Result<UnaryOutcome, H2Error> {
+        let mut sender = self.sender.clone();
+        // Wait until the connection can accept a new stream.
+        poll_fn(|cx| sender.poll_ready(cx)).await?;
+
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(header::CONTENT_TYPE, GRPC_CONTENT_TYPE)
+            .header("te", "trailers");
+        for (name, value) in request_headers.as_header_map().iter() {
+            builder = builder.header(name, value);
+        }
+        let request = builder.body(()).map_err(H2Error::from)?;
+
+        let (response_fut, mut send_stream) = sender.send_request(request, false)?;
+        send_stream.send_data(framed_request, true)?;
+
+        let response = response_fut.await?;
+        let mut headers = Metadata::from(response.headers().clone());
+        // Drop hop-by-hop content-type from the initial-header bag callers see as gRPC metadata.
+        headers.as_mut_header_map().remove(header::CONTENT_TYPE);
+
+        let mut body = response.into_body();
+        let mut buf = BytesMut::new();
+        while let Some(chunk) = body.data().await {
+            let chunk = chunk?;
+            let len = chunk.len();
+            buf.extend_from_slice(&chunk);
+            body.flow_control()
+                .release_capacity(len)
+                .map_err(H2Error::from)?;
+        }
+        let trailers = body
+            .trailers()
+            .await?
+            .map(Metadata::from)
+            .unwrap_or_else(Metadata::new);
+
+        Ok(UnaryOutcome {
+            headers,
+            body: buf.freeze(),
+            trailers,
+        })
+    }
+}
