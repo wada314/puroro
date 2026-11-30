@@ -830,6 +830,7 @@ dependencies = [
  "bytes",
  "protoc-gen-puroro",
  "puroro",
+ "puroro-rpc",
  "puroro-rt",
  "tokio",
  "tonic",

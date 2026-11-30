@@ -1,12 +1,9 @@
 //! Type-state server builder and sync unary dispatch over buffered frames.
 
 use crate::metadata::Metadata;
-use crate::request::Request;
-use crate::response::Response;
-use crate::status::{Code, Status};
-use crate::unary::{UnaryOutcome, call_unary};
+use crate::service::RoutedService;
+use crate::unary::UnaryOutcome;
 use ::allocator_api2::alloc::Allocator;
-use ::puroro::Message;
 
 /// Builds a [`Server`].
 ///
@@ -44,7 +41,7 @@ impl<AReq> Builder<AReq, ()>
 where
     AReq: Allocator + Clone,
 {
-    /// Attaches a unary service implementation (does not finish the builder).
+    /// Attaches a routed service implementation (does not finish the builder).
     pub fn add_service<S>(self, service: S) -> Builder<AReq, S> {
         Builder {
             request_alloc: self.request_alloc,
@@ -56,7 +53,7 @@ where
 impl<AReq, S> Builder<AReq, S>
 where
     AReq: Allocator + Clone,
-    S: UnaryService<AReq>,
+    S: RoutedService<AReq>,
 {
     /// Finishes the builder into a [`Server`].
     pub fn build(self) -> Server<AReq, S> {
@@ -67,10 +64,10 @@ where
     }
 }
 
-/// Sync gRPC server value: shared request allocator + one service.
+/// Sync gRPC server value: shared request allocator + one routed service.
 ///
 /// Concrete HTTP/2 listen is a later `h2` feature. This type dispatches a
-/// complete unary body (mock / buffered transport) through [`UnaryService`].
+/// complete unary body (mock / buffered transport) through [`RoutedService`].
 #[derive(Debug, Clone)]
 pub struct Server<AReq, S> {
     request_alloc: AReq,
@@ -93,8 +90,7 @@ impl<AReq, S> Server<AReq, S> {
 impl<AReq, S> Server<AReq, S>
 where
     AReq: Allocator + Clone,
-    S: UnaryService<AReq>,
-    <S::Response as Message>::Alloc: Clone,
+    S: RoutedService<AReq>,
 {
     /// Handles one unary RPC for `path` over a complete uncompressed gRPC frame.
     pub fn handle_unary(
@@ -103,37 +99,7 @@ where
         metadata: Metadata,
         framed_request: &[u8],
     ) -> UnaryOutcome {
-        if path != S::PATH {
-            let status = Status::new(Code::Unimplemented, format!("unknown method {path}"));
-            return UnaryOutcome::from_status(status);
-        }
-        call_unary::<AReq, S::Request, S::Response, _>(
-            self.request_alloc.clone(),
-            metadata,
-            framed_request,
-            |request| self.service.call(request),
-        )
+        self.service
+            .call_unary(path, self.request_alloc.clone(), metadata, framed_request)
     }
-}
-
-/// One unary RPC method routed by [`PATH`](Self::PATH).
-///
-/// Hand-written stand-in for generated `{service}_rpc` traits until codegen
-/// lands. Request and response allocator types stay independent.
-///
-/// TODO: Replace this single-method trait with a multi-method *service* trait
-/// (codegen `Greeter`-style: several RPCs, path dispatch inside the service).
-/// [`Server`] should then take that service (and later multiple services via
-/// repeated `add_service`), not one method at a time.
-pub trait UnaryService<AReq>
-where
-    AReq: Allocator + Clone,
-{
-    /// Full gRPC path, e.g. `/package.Service/Method`.
-    const PATH: &'static str;
-
-    type Request: Message<Alloc = AReq>;
-    type Response: Message;
-
-    fn call(&self, request: Request<Self::Request>) -> Result<Response<Self::Response>, Status>;
 }
