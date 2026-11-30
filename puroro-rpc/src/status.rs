@@ -81,14 +81,4 @@ impl Status {
     pub fn message(&self) -> &str {
         &self.message
     }
-
-    /// Status with [`Code::Internal`] (not a crate-private helper).
-    pub fn internal(message: impl Into<String>) -> Self {
-        Self::new(Code::Internal, message)
-    }
-
-    /// Status with [`Code::InvalidArgument`].
-    pub fn invalid_argument(message: impl Into<String>) -> Self {
-        Self::new(Code::InvalidArgument, message)
-    }
 }

@@ -78,7 +78,7 @@ where
 
     let mut msg = Req::new_in(request_alloc.clone());
     if let Err(e) = msg.merge_from(&mut &payload[..]) {
-        let status = Status::internal(e.to_string());
+        let status = Status::new(Code::Internal, e.to_string());
         return UnaryOutcome {
             headers: Metadata::new(),
             body: Bytes::new(),

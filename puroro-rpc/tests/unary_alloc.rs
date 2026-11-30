@@ -202,7 +202,7 @@ fn unary_handler_status_becomes_trailers() {
         Global,
         Metadata::new(),
         &framed,
-        |_request| Err(Status::invalid_argument("bad point")),
+        |_request| Err(Status::new(Code::InvalidArgument, "bad point")),
     );
     assert_eq!(out.grpc_status_code(), Code::InvalidArgument);
     assert!(out.body.is_empty());
