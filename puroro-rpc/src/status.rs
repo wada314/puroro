@@ -1,9 +1,8 @@
 //! gRPC status codes and status values (trailer-oriented).
 
-use ::core::fmt;
 use ::num_enum::TryFromPrimitive;
-use ::std::error::Error;
 use ::std::string::String;
+use ::thiserror::Error;
 
 /// Canonical gRPC status code (numeric wire value of `grpc-status`).
 ///
@@ -55,7 +54,8 @@ impl Code {
 /// allocator). It is short trailer text destined for `HeaderValue`, not a
 /// protobuf payload, so it is intentionally outside the `AReq` / `AResp`
 /// message-allocator story.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("grpc status {code:?}: {message}")]
 pub struct Status {
     code: Code,
     message: String,
@@ -92,11 +92,3 @@ impl Status {
         Self::new(Code::InvalidArgument, message)
     }
 }
-
-impl fmt::Display for Status {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "grpc status {:?}: {}", self.code, self.message)
-    }
-}
-
-impl Error for Status {}
