@@ -32,8 +32,8 @@ impl Channel {
             .host()
             .ok_or_else(|| H2Error::message("uri missing host"))?;
         let port = uri.port_u16().unwrap_or(80);
-        let addr = format!("{host}:{port}");
-        let tcp = TcpStream::connect(addr).await?;
+        // `(&str, u16): ToSocketAddrs` — no host:port string round-trip.
+        let tcp = TcpStream::connect((host, port)).await?;
         let (sender, conn) = h2_client::handshake(tcp).await?;
         ::tokio::spawn(async move {
             if let Err(e) = conn.await {
