@@ -21,21 +21,13 @@ pub struct Builder<AReq, S = ()> {
 }
 
 impl Builder<(), ()> {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             request_alloc: (),
             service: (),
         }
     }
-}
 
-impl Default for Builder<(), ()> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Builder<(), ()> {
     /// Sets the allocator cloned for each request decode (`AReq`).
     pub fn request_allocator<AReq>(self, request_alloc: AReq) -> Builder<AReq, ()>
     where
@@ -64,6 +56,7 @@ where
 impl<AReq, S> Builder<AReq, S>
 where
     AReq: Allocator + Clone,
+    S: UnaryService<AReq>,
 {
     /// Finishes the builder into a [`Server`].
     pub fn build(self) -> Server<AReq, S> {
@@ -90,15 +83,7 @@ impl Server<(), ()> {
     }
 }
 
-impl<AReq, S> Server<AReq, S>
-where
-    AReq: Allocator + Clone,
-{
-    /// Shared request allocator configured on the builder.
-    pub fn request_alloc(&self) -> AReq {
-        self.request_alloc.clone()
-    }
-
+impl<AReq, S> Server<AReq, S> {
     /// Borrow the registered service.
     pub fn service(&self) -> &S {
         &self.service
