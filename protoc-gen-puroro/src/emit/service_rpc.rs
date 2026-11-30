@@ -8,8 +8,7 @@ use crate::case::to_snake_case;
 use crate::error::{Error, Result};
 use crate::module_tree::layout::nested_root_alias;
 use crate::resolved::{Method, Service};
-use ::proc_macro2::{Ident, Span};
-use ::quote::quote;
+use ::quote::{format_ident, quote};
 use ::std::vec::Vec;
 use ::syn::{Item, parse_quote};
 
@@ -22,12 +21,12 @@ pub(super) fn render_rpc_service_items(service: &Service<'_>, package: &str) -> 
         )));
     }
 
-    let service_ident = Ident::new(service.name(), Span::call_site());
+    let service_ident = format_ident!("{}", service.name());
     let snake = to_snake_case(service.name());
-    let rpc_mod = Ident::new(&format!("{snake}_rpc"), Span::call_site());
-    let client_mod = Ident::new(&format!("{snake}_rpc_client"), Span::call_site());
-    let server_ident = Ident::new(&format!("{}Server", service.name()), Span::call_site());
-    let client_ident = Ident::new(&format!("{}Client", service.name()), Span::call_site());
+    let rpc_mod = format_ident!("{snake}_rpc");
+    let client_mod = format_ident!("{snake}_rpc_client");
+    let server_ident = format_ident!("{}Server", service.name());
+    let client_ident = format_ident!("{}Client", service.name());
     let root = nested_root_alias();
 
     let unary_methods: Vec<&Method<'_>> = service
@@ -44,7 +43,7 @@ pub(super) fn render_rpc_service_items(service: &Service<'_>, package: &str) -> 
                 method.name()
             )));
         }
-        let fn_name = Ident::new(&to_snake_case(method.name()), Span::call_site());
+        let fn_name = format_ident!("{}", to_snake_case(method.name()));
         let req_path = fqn_to_message_root_path(method.input())?;
         let resp_path = fqn_to_message_root_path(method.output())?;
         let grpc_path = grpc_path(package, service.name(), method.name());
