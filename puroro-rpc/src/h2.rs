@@ -1,8 +1,14 @@
-//! Convenience HTTP/2 dial/listen backed by the `h2` crate (feature `h2`).
+//! HTTP/2 dial/listen so custom `AReq` / `AResp` reach a real socket.
 //!
-//! [`serve`] / [`Channel::connect`](Channel::connect) wrap IP/`Uri` around
-//! [`Server::handle_unary`](crate::Server::handle_unary). Trailers are preserved
-//! end-to-end.
+//! The motivating path is bumpalo (and other non-`Global` allocators), not a
+//! second Global-only stack — use tonic for that. Wire bytes stay allocator-
+//! agnostic; [`Server`](crate::Server) still decodes with the configured
+//! `AReq`, and clients decode `UnaryOutcome` bodies with whatever `A` they
+//! choose.
+//!
+//! - [`serve`]: `AReq: Send + Sync` (e.g. `Global`, or a custom Send allocator)
+//! - [`serve_with_bump`]: per-connection `&Bump` (`!Send`), sequential accept
+//! - [`Channel`]: connect + unary over framed bytes (trailers preserved)
 
 mod client;
 mod error;

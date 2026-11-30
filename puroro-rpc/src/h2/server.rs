@@ -16,10 +16,10 @@ use ::tokio::net::{TcpListener, TcpStream};
 
 const GRPC_CONTENT_TYPE: &str = "application/grpc";
 
-/// Bind `addr` and serve unary RPCs for `server` (requires `AReq: Send`).
+/// Bind `addr` and serve unary RPCs when `AReq` is `Send + Sync` (e.g. `Global`).
 ///
-/// Each stream is handled on a Tokio task while the accept loop keeps polling
-/// the HTTP/2 connection. Prefer [`serve_with_bump`] when `AReq` is not `Send`.
+/// Custom Send allocators use this path too. For `!Send` arenas (`&Bump`), use
+/// [`serve_with_bump`] — that is the allocator matrix path this crate is for.
 pub async fn serve<AReq, S>(server: Server<AReq, S>, addr: SocketAddr) -> Result<(), H2Error>
 where
     AReq: Allocator + Clone + Send + Sync + 'static,
@@ -37,10 +37,11 @@ where
     }
 }
 
-/// Serve unary RPCs using a fresh [`::bumpalo::Bump`] arena per connection.
+/// Serve unary RPCs with a per-connection [`::bumpalo::Bump`] as `AReq`.
 ///
-/// Connections are handled sequentially on the calling task so `&Bump` need not
-/// be `Send`. See [`serve_connection`].
+/// This is the primary HTTP/2 entry for the bumpalo matrix (decode on `&Bump`,
+/// response may still use `Global` or the same bump). Accept is sequential on
+/// the calling task so `&Bump` need not be `Send`.
 pub async fn serve_with_bump<S>(addr: SocketAddr, service: S) -> Result<(), H2Error>
 where
     S: for<'a> RoutedService<&'a ::bumpalo::Bump> + Clone + 'static,

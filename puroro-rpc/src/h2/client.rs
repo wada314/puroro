@@ -12,6 +12,10 @@ use ::tokio::net::TcpStream;
 const GRPC_CONTENT_TYPE: &str = "application/grpc";
 
 /// Client handle over one HTTP/2 connection.
+///
+/// Speaks framed bytes only: choose `A` when encoding the request and when
+/// decoding [`UnaryOutcome::body`](crate::UnaryOutcome::body). That keeps
+/// `AReq` / `AResp` off the transport type (same split as the server).
 pub struct Channel {
     sender: SendRequest<Bytes>,
 }
@@ -42,7 +46,9 @@ impl Channel {
         Ok(Self { sender })
     }
 
-    /// Send one unary RPC: framed request body in, [`UnaryOutcome`] out (incl. trailers).
+    /// Send one unary RPC: gRPC-framed body in, [`UnaryOutcome`] out (incl. trailers).
+    ///
+    /// Does not allocate protobuf messages — callers encode/decode with their `A`.
     pub async fn unary(
         &mut self,
         path: &str,

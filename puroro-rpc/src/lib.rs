@@ -1,12 +1,14 @@
 //! Allocator-aware gRPC companion for puroro.
 //!
-//! Phase 2–4 surface: gRPC length-prefix framing, [`Request`] / [`Response`] /
-//! [`Status`], type-state [`Server`], [`RoutedService`] for multi-method path
-//! dispatch, and (feature `h2`) concrete HTTP/2 [`serve`](h2::serve) /
-//! [`Channel`](h2::Channel).
+//! This crate exists because tonic stubs cannot carry a custom message
+//! allocator (`A`). Here request and response allocators (`AReq` / `AResp`) are
+//! independent `Allocator + Clone` parameters — including `!Send` arenas such
+//! as `&Bump`. Handlers stay sync so work can run on the worker that owns `A`.
 //!
-//! Handlers are sync. Request and response allocators (`AReq` / `AResp`) are
-//! independent `Allocator + Clone` parameters.
+//! Core surface: gRPC framing, [`Request`] / [`Response`] / [`Status`],
+//! type-state [`Server`], [`RoutedService`]. Feature `h2` adds dial/listen so
+//! those same `AReq` values reach a real HTTP/2 socket (not a Global-only
+//! shortcut; prefer tonic if you only need `Global`).
 //!
 //! Public entry points are re-exported below. Modules themselves are private.
 //! Prefer [`Server::builder`] over constructing [`Builder`] directly.
