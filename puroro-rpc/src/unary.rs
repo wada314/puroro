@@ -32,7 +32,8 @@ impl UnaryOutcome {
             .unwrap_or(Code::Unknown)
     }
 
-    pub(crate) fn from_status(status: Status) -> Self {
+    /// Outcome with empty body and status trailers (unknown path, handler `Err`, …).
+    pub fn from_status(status: Status) -> Self {
         Self {
             headers: Metadata::new(),
             body: Bytes::new(),
