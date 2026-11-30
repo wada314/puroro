@@ -815,6 +815,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "puroro-rpc"
+version = "0.1.0"
+dependencies = [
+ "allocator-api2",
+ "bumpalo",
+ "bytes",
+ "http",
+ "puroro",
+ "puroro-sample-generated",
+]
+
+[[package]]
 name = "puroro-rt"
 version = "0.1.0"
 dependencies = [
