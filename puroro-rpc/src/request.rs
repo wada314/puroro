@@ -3,8 +3,9 @@
 use crate::metadata::Metadata;
 use ::puroro::Message;
 
-/// A decoded request message plus inbound gRPC call metadata (request headers)
-/// and the allocator used to build the message.
+/// A decoded request message plus inbound gRPC call metadata (request headers).
+///
+/// The request allocator is the one stored on [`M`](Message) ([`Message::allocator`]).
 #[derive(Debug)]
 pub struct Request<M>
 where
@@ -13,7 +14,6 @@ where
 {
     metadata: Metadata,
     message: M,
-    alloc: M::Alloc,
 }
 
 impl<M> Request<M>
@@ -21,25 +21,16 @@ where
     M: Message,
     M::Alloc: Clone,
 {
-    /// Builds a request from an already-decoded message and the allocator that
-    /// produced it.
-    pub fn from_parts(metadata: Metadata, message: M, alloc: M::Alloc) -> Self {
-        Self {
-            metadata,
-            message,
-            alloc,
-        }
+    /// Builds a request from an already-decoded message.
+    pub fn from_parts(metadata: Metadata, message: M) -> Self {
+        Self { metadata, message }
     }
 
-    /// Client-side helper when `M::Alloc: Default` (typically [`Global`](::allocator_api2::alloc::Global)).
-    pub fn new(message: M) -> Self
-    where
-        M::Alloc: Default,
-    {
+    /// Client-side helper with empty metadata.
+    pub fn new(message: M) -> Self {
         Self {
             metadata: Metadata::new(),
             message,
-            alloc: M::Alloc::default(),
         }
     }
 
@@ -51,9 +42,9 @@ where
         &mut self.metadata
     }
 
-    /// Allocator used to decode the message (cloned).
+    /// Clones the allocator stored on the request message.
     pub fn alloc(&self) -> M::Alloc {
-        self.alloc.clone()
+        self.message.allocator().clone()
     }
 
     pub fn get_ref(&self) -> &M {

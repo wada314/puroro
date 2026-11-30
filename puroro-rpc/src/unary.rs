@@ -14,9 +14,8 @@ use ::std::vec::Vec;
 /// Result of a unary call: initial response headers, framed body, and trailers
 /// (including `grpc-status` / `grpc-message`).
 #[derive(Debug, Clone)]
-pub(crate) struct UnaryOutcome {
+pub struct UnaryOutcome {
     /// Initial response headers (gRPC call metadata before the data frame).
-    #[allow(dead_code)] // filled for the future Server path; tests assert body/trailers
     pub headers: Metadata,
     pub body: Bytes,
     /// Trailing headers for this call (`grpc-status`, optional `grpc-message`, …).
@@ -31,6 +30,14 @@ impl UnaryOutcome {
             .and_then(|s| s.parse::<i32>().ok())
             .map(Code::from_i32)
             .unwrap_or(Code::Unknown)
+    }
+
+    pub(crate) fn from_status(status: Status) -> Self {
+        Self {
+            headers: Metadata::new(),
+            body: Bytes::new(),
+            trailers: status_trailers(&status),
+        }
     }
 }
 
@@ -47,11 +54,10 @@ fn status_trailers(status: &Status) -> Metadata {
     trailers
 }
 
-/// Runs one unary RPC against a sync handler (test-only until `Server` lands).
+/// Runs one unary RPC against a sync handler.
 ///
-/// `framed_request` is a single uncompressed gRPC data frame. `request_alloc`
-/// is cloned into the decoded [`Request`]. The response message may use a
-/// different allocator type (`Resp::Alloc`).
+/// Used by [`Server::handle_unary`](crate::Server::handle_unary); not a public
+/// entry point.
 pub(crate) fn call_unary<AReq, Req, Resp, H>(
     request_alloc: AReq,
     metadata: Metadata,
@@ -68,26 +74,16 @@ where
     let payload = match decode_frame(framed_request) {
         Ok(p) => p,
         Err(e) => {
-            let status = Status::from(e);
-            return UnaryOutcome {
-                headers: Metadata::new(),
-                body: Bytes::new(),
-                trailers: status_trailers(&status),
-            };
+            return UnaryOutcome::from_status(Status::from(e));
         }
     };
 
-    let mut msg = Req::new_in(request_alloc.clone());
+    let mut msg = Req::new_in(request_alloc);
     if let Err(e) = msg.merge_from(&mut &payload[..]) {
-        let status = Status::new(Code::Internal, e.to_string());
-        return UnaryOutcome {
-            headers: Metadata::new(),
-            body: Bytes::new(),
-            trailers: status_trailers(&status),
-        };
+        return UnaryOutcome::from_status(Status::new(Code::Internal, e.to_string()));
     }
 
-    let request = Request::from_parts(metadata, msg, request_alloc);
+    let request = Request::from_parts(metadata, msg);
     match handler(request) {
         Ok(response) => {
             let headers = response.metadata().clone();
@@ -102,10 +98,6 @@ where
                 trailers: status_trailers(&Status::ok()),
             }
         }
-        Err(status) => UnaryOutcome {
-            headers: Metadata::new(),
-            body: Bytes::new(),
-            trailers: status_trailers(&status),
-        },
+        Err(status) => UnaryOutcome::from_status(status),
     }
 }
