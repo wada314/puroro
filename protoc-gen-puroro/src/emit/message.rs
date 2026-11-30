@@ -16,8 +16,8 @@ use crate::descriptor::{Comments, UnknownFieldsPolicy};
 use crate::error::Result;
 use crate::field_kind::{MessageFieldPlan, bit_array_byte_len};
 use crate::module_tree::nested_root_alias;
-use ::proc_macro2::{Ident, Span, TokenStream};
-use ::quote::quote;
+use ::proc_macro2::{Ident, TokenStream};
+use ::quote::{format_ident, quote};
 use ::syn::{Item, Type, parse_quote};
 
 /// Items for the parent module (struct + impls) and the snake_case companion.
@@ -58,9 +58,9 @@ pub(super) fn render_items(
     };
     let unknown_ty = super::unknown_store_ty(field_plan.unknown_fields());
     // Field struct is generic over `L`. User-facing names are `Record` aliases.
-    let fields_name = Ident::new(&format!("{name_str}Fields"), Span::call_site());
-    let lazy_name_str = format!("{name_str}Lazy");
-    let lazy_alias = Ident::new(&format!("{name_str}Lazy"), Span::call_site());
+    let fields_name = format_ident!("{name_str}Fields");
+    let lazy_alias = format_ident!("{name_str}Lazy");
+    let lazy_name_str = lazy_alias.to_string();
 
     let bit_consts = render_bit_consts(&fields);
     let field_consts = render_field_consts(&fields);
@@ -501,10 +501,7 @@ fn field_const_item(ident: &Ident, number: u32) -> Item {
 }
 
 fn slot_alias(message: &str, field_name: &str) -> Ident {
-    Ident::new(
-        &format!("{message}{}Slot", to_pascal_case(field_name)),
-        Span::call_site(),
-    )
+    format_ident!("{message}{}Slot", to_pascal_case(field_name))
 }
 
 /// `L` is a parameter only when the catalog type names the layout (`L::TitleLen`, …).
@@ -765,7 +762,7 @@ fn singular_slot_ty(field: &ScalarEmit, companion: &Ident) -> TokenStream {
     let field_const = &field.field_const;
     let layout_ty = field.layout_ty.iter();
     let default_ty: Option<Type> = field.custom_default.as_ref().map(|(c, _)| {
-        let marker = Ident::new(&c.marker_name, Span::call_site());
+        let marker = format_ident!("{}", c.marker_name);
         parse_quote! { #companion::defaults::#marker }
     });
     let default_ty = default_ty.iter();
@@ -922,8 +919,8 @@ fn render_accessors(fields: &[FieldEmit], companion: &Ident) -> FieldAccessors {
 
 fn render_map_accessors(field: &MapEmit, companion: &Ident) -> (TokenStream, TokenStream) {
     let name = &field.name;
-    let name_mut = Ident::new(&format!("{}_mut", field.name_str), Span::call_site());
-    let clear_name = Ident::new(&format!("clear_{}", field.name_str), Span::call_site());
+    let name_mut = format_ident!("{}_mut", field.name_str);
+    let clear_name = format_ident!("clear_{}", field.name_str);
     let key_view = &field.key_view;
     let value_view = &field.value_view;
     // Pin MutTarget so `*entry_mut(…) = …` / `push_str` resolve through `impl Trait`.
@@ -957,8 +954,8 @@ fn render_repeated_accessors(
     companion: &Ident,
 ) -> (TokenStream, TokenStream) {
     let name = &field.name;
-    let name_mut = Ident::new(&format!("{}_mut", field.name_str), Span::call_site());
-    let clear_name = Ident::new(&format!("clear_{}", field.name_str), Span::call_site());
+    let name_mut = format_ident!("{}_mut", field.name_str);
+    let clear_name = format_ident!("clear_{}", field.name_str);
     let elem = &field.slice_elem_ty;
     let get = eager_field(companion, &field.field_const);
     let get_mut = eager_field_mut(companion, &field.field_const);
@@ -1001,8 +998,8 @@ fn render_repeated_accessors(
 
 fn render_singular_accessors(field: &ScalarEmit, companion: &Ident) -> (TokenStream, TokenStream) {
     let name = &field.name;
-    let name_mut = Ident::new(&format!("{}_mut", field.name_str), Span::call_site());
-    let clear_name = Ident::new(&format!("clear_{}", field.name_str), Span::call_site());
+    let name_mut = format_ident!("{}_mut", field.name_str);
+    let clear_name = format_ident!("clear_{}", field.name_str);
     let mut_target = &field.mut_target;
     let implicit_ty = &field.implicit_ty;
     let optional_ty = &field.optional_ty;
@@ -1019,7 +1016,7 @@ fn render_singular_accessors(field: &ScalarEmit, companion: &Ident) -> (TokenStr
             }
         };
         let set_method = if let Some(eager) = &field.set_eager {
-            let set_name = Ident::new(&format!("set_{}", field.name_str), Span::call_site());
+            let set_name = format_ident!("set_{}", field.name_str);
             quote! {
                 pub fn #set_name(&mut self, src: #eager) {
                     *self.#name_mut() = src.into_lazy();
@@ -1028,7 +1025,7 @@ fn render_singular_accessors(field: &ScalarEmit, companion: &Ident) -> (TokenStr
         } else {
             // Follow-parent (and pinned-eager) singular messages move-replace
             // the stored child. A lazy pin takes the branch above.
-            let set_name = Ident::new(&format!("set_{}", field.name_str), Span::call_site());
+            let set_name = format_ident!("set_{}", field.name_str);
             quote! {
                 pub fn #set_name(&mut self, src: #mut_target) {
                     *self.#name_mut() = src;

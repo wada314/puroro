@@ -6,8 +6,8 @@ use crate::case::to_upper_snake;
 use crate::descriptor::features::EnumType;
 use crate::error::{Error, Result};
 use crate::resolved::Enum;
-use ::proc_macro2::{Ident, Span, TokenStream};
-use ::quote::quote;
+use ::proc_macro2::{Ident, TokenStream};
+use ::quote::{format_ident, quote};
 use ::std::collections::{BTreeMap, BTreeSet};
 use ::syn::Item;
 
@@ -181,7 +181,7 @@ fn render_rust_enum(e: &Enum<'_>) -> Result<Vec<Item>> {
 
     let name = escape_ident(e.name());
     let enum_doc = docs::doc_attr(e.comments());
-    let unknown_ident = Ident::new("_Unknown", Span::call_site());
+    let unknown_ident = format_ident!("_Unknown");
     let mut variant_idents = Vec::new();
     let mut variant_numbers = Vec::new();
     let mut variant_docs = Vec::new();
@@ -383,7 +383,7 @@ pub(super) fn variant_const_ident(enum_name: &str, value_name: &str) -> Result<I
             "cannot derive a Rust constant name from enum value `{value_name}` on `{enum_name}`"
         )));
     };
-    Ok(Ident::new(candidate, Span::call_site()))
+    Ok(format_ident!("{}", candidate))
 }
 
 #[cfg(test)]

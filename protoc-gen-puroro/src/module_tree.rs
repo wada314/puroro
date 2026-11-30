@@ -17,6 +17,7 @@ use crate::case::to_snake_case;
 use crate::descriptor::ProtoFqn;
 use crate::rust_ident::escape_ident;
 use ::proc_macro2::Ident;
+use ::quote::format_ident;
 use ::syn::{Attribute, Item};
 
 /// One codegen invocation's logical module tree.
@@ -97,7 +98,7 @@ impl ModuleForest {
                 so_far.push('.');
             }
             so_far.push_str(segment);
-            let ident = Ident::new(segment, ::proc_macro2::Span::call_site());
+            let ident = format_ident!("{}", segment);
             node = node.get_or_insert_child(ident);
             node.add_origin(ModuleOrigin::PackageSegment {
                 package: so_far.clone(),
@@ -234,12 +235,11 @@ mod tests {
         // message Task in package example → also wants example::task
         let example = forest
             .root_mut()
-            .get_or_insert_child(Ident::new("example", ::proc_macro2::Span::call_site()));
+            .get_or_insert_child(format_ident!("example"));
         example.add_origin(ModuleOrigin::PackageSegment {
             package: "example".into(),
         });
-        let task =
-            example.get_or_insert_child(Ident::new("task", ::proc_macro2::Span::call_site()));
+        let task = example.get_or_insert_child(format_ident!("task"));
         task.add_origin(ModuleOrigin::Message {
             proto_fqn: ProtoFqn::parse(".example.Task"),
         });
