@@ -16,10 +16,10 @@ use ::tokio::net::{TcpListener, TcpStream};
 
 const GRPC_CONTENT_TYPE: &str = "application/grpc";
 
-/// Bind `addr` and serve unary RPCs when `AReq` is `Send + Sync` (e.g. `Global`).
+/// Bind `addr` and serve when `AReq` is `Send + Sync` (spawn per connection).
 ///
-/// Custom Send allocators use this path too. For `!Send` arenas (`&Bump`), use
-/// [`serve_with_bump`] — that is the allocator matrix path this crate is for.
+/// For `!Send` request allocators, accept yourself and call [`serve_connection`]
+/// on the owning task (see the bump loopback test).
 pub async fn serve<AReq, S>(server: Server<AReq, S>, addr: SocketAddr) -> Result<(), H2Error>
 where
     AReq: Allocator + Clone + Send + Sync + 'static,
@@ -37,34 +37,12 @@ where
     }
 }
 
-/// Serve unary RPCs with a per-connection [`::bumpalo::Bump`] as `AReq`.
-///
-/// This is the primary HTTP/2 entry for the bumpalo matrix (decode on `&Bump`,
-/// response may still use `Global` or the same bump). Accept is sequential on
-/// the calling task so `&Bump` need not be `Send`.
-pub async fn serve_with_bump<S>(addr: SocketAddr, service: S) -> Result<(), H2Error>
-where
-    S: for<'a> RoutedService<&'a ::bumpalo::Bump> + Clone + 'static,
-{
-    let listener = TcpListener::bind(addr).await?;
-    loop {
-        let (tcp, _) = listener.accept().await?;
-        let service = service.clone();
-        let mut bump = ::bumpalo::Bump::new();
-        let server = Server::builder()
-            .request_allocator(&bump)
-            .add_service(service)
-            .build();
-        serve_connection(tcp, &server).await?;
-        bump.reset();
-    }
-}
-
 /// Run HTTP/2 unary streams for one TCP connection without spawning tasks.
 ///
-/// Safe for `!Send` allocators (`&Bump`): the connection is polled in the same
-/// task as stream body reads (via `select!` on [`Connection::accept`]).
-pub(crate) async fn serve_connection<AReq, S>(
+/// `AReq` need not be `Send`: keep the allocator on this task, build
+/// [`Server`](crate::Server) with it, then call this. The connection is polled
+/// in-task with stream body I/O (via `select!` on [`Connection::accept`]).
+pub async fn serve_connection<AReq, S>(
     tcp: TcpStream,
     server: &Server<AReq, S>,
 ) -> Result<(), H2Error>
