@@ -5,9 +5,8 @@ use crate::metadata::Metadata;
 use crate::unary::UnaryOutcome;
 use ::bytes::{Bytes, BytesMut};
 use ::h2::client::{self as h2_client, SendRequest};
-use ::http::{Method, Request, header};
+use ::http::{Method, Request, Uri, header};
 use ::std::future::poll_fn;
-use ::std::str::FromStr;
 use ::tokio::net::TcpStream;
 
 const GRPC_CONTENT_TYPE: &str = "application/grpc";
@@ -19,8 +18,10 @@ pub struct Channel {
 
 impl Channel {
     /// Dial `uri` (`http://host:port/...`; TLS is not supported yet).
-    pub async fn connect(uri: impl AsRef<str>) -> Result<Self, H2Error> {
-        let uri = ::http::Uri::from_str(uri.as_ref())?;
+    ///
+    /// Accepts [`Uri`] or anything [`TryInto`] it (e.g. `&str`, `String`).
+    pub async fn connect(uri: impl TryInto<Uri, Error: Into<H2Error>>) -> Result<Self, H2Error> {
+        let uri = uri.try_into().map_err(Into::into)?;
         let scheme = uri.scheme_str().unwrap_or("http");
         if scheme != "http" {
             return Err(H2Error::message(format!(
