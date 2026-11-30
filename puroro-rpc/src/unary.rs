@@ -1,6 +1,6 @@
 //! Synchronous unary invoke over a complete gRPC request body.
 
-use crate::frame::{self, decode_message, encode_message};
+use crate::frame::{self, decode_frame, encode_frame};
 use crate::metadata::Metadata;
 use crate::request::Request;
 use crate::response::Response;
@@ -62,7 +62,7 @@ where
     Resp::Alloc: Clone,
     H: FnOnce(Request<Req>) -> Result<Response<Resp>, Status>,
 {
-    let payload = match decode_message(framed_request) {
+    let payload = match decode_frame(framed_request) {
         Ok(p) => p,
         Err(e) => {
             let status = Status::from(e);
@@ -92,7 +92,7 @@ where
             let mut payload = Vec::new();
             Message::encode(&message, &mut payload);
             let mut body = Vec::with_capacity(frame::HEADER_LEN + payload.len());
-            encode_message(&payload, &mut body);
+            encode_frame(&payload, &mut body);
             UnaryOutcome {
                 headers,
                 body: Bytes::from(body),

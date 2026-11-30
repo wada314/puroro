@@ -1,4 +1,7 @@
-//! gRPC length-prefixed message framing (uncompressed).
+//! gRPC length-prefixed data-frame framing (uncompressed).
+//!
+//! These helpers wrap or unwrap an already-serialized protobuf wire body.
+//! They do not call [`Message`](::puroro::Message) encode/decode.
 
 use crate::status::{Code, Status};
 use ::bytes::{Buf, BufMut};
@@ -25,17 +28,17 @@ impl From<FrameError> for Status {
     }
 }
 
-/// Appends one uncompressed gRPC data frame for `payload`.
-pub fn encode_message(payload: &[u8], dst: &mut impl BufMut) {
+/// Appends one uncompressed gRPC data frame around `payload`.
+pub fn encode_frame(payload: &[u8], dst: &mut impl BufMut) {
     dst.put_u8(0); // compressed flag
     dst.put_u32(payload.len() as u32);
     dst.put_slice(payload);
 }
 
-/// Decodes exactly one uncompressed gRPC data frame from `src`.
+/// Unwraps exactly one uncompressed gRPC data frame from `src`.
 ///
-/// Returns the payload slice inside `src`.
-pub fn decode_message(src: &[u8]) -> Result<&[u8], FrameError> {
+/// Returns the payload slice inside `src` (still protobuf wire bytes).
+pub fn decode_frame(src: &[u8]) -> Result<&[u8], FrameError> {
     if src.len() < HEADER_LEN {
         return Err(FrameError::TruncatedHeader);
     }

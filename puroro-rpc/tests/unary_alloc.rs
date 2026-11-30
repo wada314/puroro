@@ -7,7 +7,7 @@ use ::core::mem;
 use ::core::ptr;
 use ::puroro::Message;
 use ::puroro_rpc::{
-    Code, Metadata, Request, Response, Status, call_unary, decode_message, encode_message,
+    Code, Metadata, Request, Response, Status, call_unary, decode_frame, encode_frame,
 };
 use ::puroro_sample_generated::Point;
 use ::std::vec::Vec;
@@ -19,7 +19,7 @@ where
     let mut payload = Vec::new();
     Message::encode(point, &mut payload);
     let mut framed = Vec::new();
-    encode_message(&payload, &mut framed);
+    encode_frame(&payload, &mut framed);
     framed
 }
 
@@ -29,7 +29,7 @@ fn framing_round_trip_global() {
     *p.x_mut() = 7;
     *p.y_mut() = -3;
     let framed = frame_point(&p);
-    let payload = decode_message(&framed).expect("frame");
+    let payload = decode_frame(&framed).expect("frame");
     let decoded = Point::<Global>::decode(payload).expect("decode");
     assert_eq!(decoded.x(), 7);
     assert_eq!(decoded.y(), -3);
@@ -57,7 +57,7 @@ fn unary_dispatch_global_global() {
     );
 
     assert_eq!(out.grpc_status_code(), Code::Ok);
-    let payload = decode_message(&out.body).expect("response frame");
+    let payload = decode_frame(&out.body).expect("response frame");
     let reply = Point::<Global>::decode(payload).expect("decode reply");
     assert_eq!(reply.x(), 11);
     assert_eq!(reply.y(), 12);
@@ -87,7 +87,7 @@ fn unary_bump_request_global_response() {
     );
 
     assert_eq!(out.grpc_status_code(), Code::Ok);
-    let payload = decode_message(&out.body).expect("response frame");
+    let payload = decode_frame(&out.body).expect("response frame");
     // Drop / reset bump before touching the Global response payload.
     drop(req);
     bump.reset();
@@ -125,7 +125,7 @@ fn unary_bump_bump_encoded_survives_reset() {
     drop(req);
     bump.reset();
 
-    let payload = decode_message(&body).expect("response frame");
+    let payload = decode_frame(&body).expect("response frame");
     let reply = Point::<Global>::decode(payload).expect("decode with Global");
     assert_eq!(reply.x(), 4);
     assert_eq!(reply.y(), 5);
@@ -151,7 +151,7 @@ fn unary_global_request_bump_response() {
     );
 
     assert_eq!(out.grpc_status_code(), Code::Ok);
-    let payload = decode_message(&out.body).expect("frame");
+    let payload = decode_frame(&out.body).expect("frame");
     let reply = Point::<Global>::decode(payload).expect("decode");
     assert_eq!(reply.x(), 9);
 }
@@ -247,7 +247,7 @@ fn bump_unary_on_calling_thread_without_send_bound() {
         },
     );
     assert_eq!(out.grpc_status_code(), Code::Ok);
-    let payload = decode_message(&out.body).unwrap();
+    let payload = decode_frame(&out.body).unwrap();
     assert_eq!(Point::<Global>::decode(payload).unwrap().x(), 42);
 }
 

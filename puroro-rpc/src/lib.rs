@@ -9,7 +9,7 @@
 //! Handlers are sync. Request and response allocators (`AReq` / `AResp`) are
 //! independent `Allocator + Clone` parameters.
 
-pub use crate::frame::{FrameError, decode_message, encode_message};
+pub use crate::frame::{FrameError, decode_frame, encode_frame};
 pub use crate::metadata::{InvalidMetadata, Metadata};
 pub use crate::request::Request;
 pub use crate::response::Response;
