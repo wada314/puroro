@@ -6,7 +6,7 @@ use super::message::LazyLayout;
 use super::oneof::OneofEmit;
 use crate::error::Result;
 use ::proc_macro2::{Ident, TokenStream};
-use ::quote::quote;
+use ::quote::{format_ident, quote};
 use ::syn::{Attribute, Item, Type};
 
 /// Lazy getters on the generated lazy newtype. Shell traits live in `puroro-rt`.
@@ -146,7 +146,7 @@ fn singular_generic_getters(
     let mut out = Vec::new();
     if let GetterShape::Len { .. } = field.getter_shape {
         if field.presence_bit.is_some() {
-            let has_name = Ident::new(&format!("has_{}", field.name_str), field.name.span());
+            let has_name = format_ident!("has_{}", field.name_str, span = field.name.span());
             let present = super::message::lazy_field(
                 fields_name,
                 companion,

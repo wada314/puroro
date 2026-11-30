@@ -5,8 +5,8 @@ use super::type_path::fqn_to_enum_root_path;
 use crate::default_value::{CustomDefault, DefaultLit};
 use crate::error::{Error, Result};
 use crate::field_kind::{StringCatalogMarker, WireTypeKind};
-use ::proc_macro2::{Ident, Span, TokenStream};
-use ::quote::quote;
+use ::proc_macro2::{Span, TokenStream};
+use ::quote::{format_ident, quote};
 use ::syn::{Item, Lifetime, LitByteStr, LitStr, Type, parse_quote};
 
 /// `pub struct …; impl HasDefault<…> for … { … }`
@@ -14,7 +14,7 @@ pub(super) fn render_marker_item(
     custom: &CustomDefault,
     wire: &WireTypeKind<'_>,
 ) -> Result<Vec<Item>> {
-    let marker = Ident::new(&custom.marker_name, Span::call_site());
+    let marker = format_ident!("{}", custom.marker_name);
     let (ty, expr, lifetime) = has_default_ty_and_expr(&custom.lit, wire)?;
     let lifetime = lifetime.iter();
     super::parse::parse_items(quote! {

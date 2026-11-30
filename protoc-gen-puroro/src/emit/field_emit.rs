@@ -19,8 +19,8 @@ use crate::field_kind::{
     lazy_kind_bit_const,
 };
 use crate::resolved::Message as ResolvedMessage;
-use ::proc_macro2::{Ident, Span, TokenStream};
-use ::quote::quote;
+use ::proc_macro2::{Ident, TokenStream};
+use ::quote::{format_ident, quote};
 use ::syn::{Attribute, Item, Lifetime, Type, parse_quote};
 
 pub(super) enum FieldEmit {
@@ -251,7 +251,7 @@ fn planned_layout_ty(
             value_bit,
             bit_const,
         } => {
-            let ident = Ident::new(bit_const, Span::call_site());
+            let ident = format_ident!("{}", bit_const);
             let path = bit_path(&ident);
             (
                 Some(parse_quote! { ::puroro_rt::BitPacked<{ #path }> }),
@@ -262,7 +262,7 @@ fn planned_layout_ty(
             heap_bit,
             bit_const,
         } => {
-            let ident = Ident::new(bit_const, Span::call_site());
+            let ident = format_ident!("{}", bit_const);
             let path = bit_path(&ident);
             (
                 Some(parse_quote! { ::puroro_rt::InlineOrHeap<{ #path }> }),
@@ -381,9 +381,9 @@ fn emit_oneof(o: &PlannedOneof<'_>) -> Result<OneofEmit> {
         name_str: o.name().to_owned(),
         doc: docs::doc_attr(o.comments()),
         mod_name: escape_ident(o.name()),
-        shape_name: Ident::new(&pascal, Span::call_site()),
-        case_name: Ident::new(&format!("{pascal}Case"), Span::call_site()),
-        storage_name: Ident::new(&format!("{pascal}Storage"), Span::call_site()),
+        shape_name: format_ident!("{pascal}"),
+        case_name: format_ident!("{pascal}Case"),
+        storage_name: format_ident!("{pascal}Storage"),
         variants,
     })
 }
@@ -438,10 +438,10 @@ fn emit_oneof_variant(field: &PlannedField<'_>, index: usize) -> Result<OneofVar
         name: escape_ident(field.name()),
         name_str: field.name().to_owned(),
         doc: docs::doc_attr(field.field().comments()),
-        variant_name: Ident::new(&variant_pascal, Span::call_site()),
-        type_param: Ident::new(&format!("T{index}"), Span::call_site()),
-        field_alias: Ident::new(&format!("{variant_pascal}Field"), Span::call_site()),
-        field_const: Ident::new(field.field_const(), Span::call_site()),
+        variant_name: format_ident!("{variant_pascal}"),
+        type_param: format_ident!("T{index}"),
+        field_alias: format_ident!("{variant_pascal}Field"),
+        field_const: format_ident!("{}", field.field_const()),
         number: field.number() as u32,
         marker: plan.marker,
         layout_ty: plan.layout_ty,
@@ -503,7 +503,7 @@ fn emit_repeated(field: &PlannedField<'_>, companion: &Ident) -> Result<Repeated
         }
     } else if len_access(wire).is_some() {
         let assoc = assoc_ident(name, "Repeated");
-        let field_ident = Ident::new(field_const, Span::call_site());
+        let field_ident = format_ident!("{}", field_const);
         layout = Some(LayoutAssoc {
             assoc,
             kind: LayoutAssocKind::Repeated {
@@ -518,7 +518,7 @@ fn emit_repeated(field: &PlannedField<'_>, companion: &Ident) -> Result<Repeated
         name: escape_ident(name),
         name_str: name.to_owned(),
         doc: docs::doc_attr(field.field().comments()),
-        field_const: Ident::new(field_const, Span::call_site()),
+        field_const: format_ident!("{}", field_const),
         number: number as u32,
         marker,
         encoding_ty,
@@ -573,7 +573,7 @@ fn emit_map(field: &PlannedField<'_>, companion: &Ident) -> Result<MapEmit> {
         }
     }
     let map_assoc = assoc_ident(name, "Map");
-    let field_ident = Ident::new(field_const, Span::call_site());
+    let field_ident = format_ident!("{}", field_const);
     layouts.push(LayoutAssoc {
         assoc: map_assoc,
         kind: LayoutAssocKind::Map {
@@ -586,7 +586,7 @@ fn emit_map(field: &PlannedField<'_>, companion: &Ident) -> Result<MapEmit> {
         name: escape_ident(name),
         name_str: name.to_owned(),
         doc: docs::doc_attr(field.field().comments()),
-        field_const: Ident::new(field_const, Span::call_site()),
+        field_const: format_ident!("{}", field_const),
         number: number as u32,
         key_marker,
         value_marker,
@@ -623,14 +623,14 @@ fn emit_scalar(field: &PlannedField<'_>, companion: &Ident) -> Result<ScalarEmit
     let (presence_ty, presence_bit) = match presence {
         PlannedPresence::Implicit => (parse_quote! { ::puroro_rt::Implicit }, None),
         PlannedPresence::Explicit { bit, bit_const } => {
-            let ident = Ident::new(bit_const, Span::call_site());
+            let ident = format_ident!("{}", bit_const);
             (
                 parse_quote! { ::puroro_rt::Explicit<{ #companion::#ident }> },
                 Some((ident, *bit)),
             )
         }
         PlannedPresence::LegacyRequired { bit, bit_const } => {
-            let ident = Ident::new(bit_const, Span::call_site());
+            let ident = format_ident!("{}", bit_const);
             (
                 parse_quote! { ::puroro_rt::LegacyRequired<{ #companion::#ident }> },
                 Some((ident, *bit)),
@@ -652,7 +652,7 @@ fn emit_scalar(field: &PlannedField<'_>, companion: &Ident) -> Result<ScalarEmit
         name: escape_ident(name),
         name_str: name.to_owned(),
         doc: docs::doc_attr(field.field().comments()),
-        field_const: Ident::new(field_const, Span::call_site()),
+        field_const: format_ident!("{}", field_const),
         number: number as u32,
         marker: plan.marker,
         presence_ty,
@@ -728,7 +728,7 @@ fn plan_singular(
     let mut lazy_kind = None;
 
     if let Some(kind_bit) = field.lazy_kind_bit() {
-        let kind_ident = Ident::new(&lazy_kind_bit_const(name), Span::call_site());
+        let kind_ident = format_ident!("{}", lazy_kind_bit_const(name));
         lazy_kind = Some((kind_ident.clone(), kind_bit));
         // A message field's eager arm is written inside `mod layout`, which
         // already sits under the companion, so that arm names `super::BIT_*`.
@@ -804,7 +804,7 @@ fn singular_len_eager(field_name: &str, layout: &PlannedLayout) -> Result<Type> 
     match layout {
         PlannedLayout::Inline => Ok(parse_quote! { ::puroro_rt::Inline }),
         PlannedLayout::InlineOrHeap { bit_const, .. } => {
-            let ident = Ident::new(bit_const, Span::call_site());
+            let ident = format_ident!("{}", bit_const);
             Ok(parse_quote! { ::puroro_rt::InlineOrHeap<{ super::#ident }> })
         }
         PlannedLayout::Boxed | PlannedLayout::BitPacked { .. } => Err(Error::internal(format!(
@@ -839,10 +839,7 @@ fn wire_or_sso_assoc(
 }
 
 fn assoc_ident(name: &str, suffix: &str) -> Ident {
-    Ident::new(
-        &format!("{}{suffix}", to_pascal_case(name)),
-        Span::call_site(),
-    )
+    format_ident!("{}{suffix}", to_pascal_case(name))
 }
 
 /// How a follow-parent lazy child stores its island buffer.

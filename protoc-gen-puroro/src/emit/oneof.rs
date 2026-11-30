@@ -6,8 +6,8 @@ use crate::default_value::CustomDefault;
 use crate::descriptor::UnknownFieldsPolicy;
 use crate::error::Result;
 use crate::module_tree::nested_root_alias;
-use ::proc_macro2::{Ident, Span, TokenStream};
-use ::quote::quote;
+use ::proc_macro2::{Ident, TokenStream};
+use ::quote::{format_ident, quote};
 use ::syn::{Attribute, Item, Type, parse_quote};
 
 /// Owned facts for one generated oneof group.
@@ -139,7 +139,7 @@ fn render_module_body(
         .iter()
         .filter_map(|v| {
             let (custom, _) = v.custom_default.as_ref()?;
-            let marker = Ident::new(&custom.marker_name, Span::call_site());
+            let marker = format_ident!("{}", custom.marker_name);
             Some(quote! { use super::defaults::#marker; })
         })
         .collect();
@@ -160,7 +160,7 @@ fn render_module_body(
             };
             let layout_ty = layout_ty.iter();
             let default_ty: Option<Type> = v.custom_default.as_ref().map(|(c, _)| {
-                let marker = Ident::new(&c.marker_name, Span::call_site());
+                let marker = format_ident!("{}", c.marker_name);
                 parse_quote! { #marker }
             });
             let default_ty = default_ty.iter();
@@ -179,7 +179,7 @@ fn render_module_body(
         .collect();
 
     let value_params = alias_params(oneof.variants.iter().any(|v| v.generic_layout));
-    let value_name = Ident::new(&format!("{shape_name}Value"), Span::call_site());
+    let value_name = format_ident!("{shape_name}Value");
 
     let storage_args: Vec<_> = oneof
         .variants
@@ -616,8 +616,8 @@ fn render_module_body(
 pub(super) fn render_accessors(oneof: &OneofEmit, companion: &Ident) -> (TokenStream, TokenStream) {
     let name = &oneof.name;
     let name_str = &oneof.name_str;
-    let name_mut = Ident::new(&format!("{name_str}_mut"), name.span());
-    let clear_name = Ident::new(&format!("clear_{name_str}"), name.span());
+    let name_mut = format_ident!("{name_str}_mut", span = name.span());
+    let clear_name = format_ident!("clear_{name_str}", span = name.span());
     let case_name = &oneof.case_name;
     let shape_name = &oneof.shape_name;
     let storage_name = &oneof.storage_name;
@@ -641,7 +641,7 @@ pub(super) fn render_accessors(oneof: &OneofEmit, companion: &Ident) -> (TokenSt
     for v in &oneof.variants {
         let vname = &v.name;
         let vname_str = &v.name_str;
-        let vname_mut = Ident::new(&format!("{vname_str}_mut"), vname.span());
+        let vname_mut = format_ident!("{vname_str}_mut", span = vname.span());
         let field_const = &v.field_const;
         let mut_target = &v.mut_target;
         let optional_ty = &v.optional_ty;
