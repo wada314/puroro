@@ -114,7 +114,8 @@ fn framing_round_trip_global() {
 fn unary_dispatch_global_global() {
     let server = Server::builder()
         .request_allocator(Global)
-        .add_service(PointEchoService);
+        .add_service(PointEchoService)
+        .build();
 
     let mut req = Point::new();
     *req.x_mut() = 1;
@@ -134,7 +135,8 @@ fn unary_bump_request_global_response() {
     let mut bump = Bump::new();
     let server = Server::builder()
         .request_allocator(&bump)
-        .add_service(PointEchoBumpToGlobal);
+        .add_service(PointEchoBumpToGlobal)
+        .build();
 
     let mut req = Point::new_in(&bump);
     *req.x_mut() = 5;
@@ -157,7 +159,8 @@ fn unary_bump_bump_encoded_survives_reset() {
     let mut bump = Bump::new();
     let server = Server::builder()
         .request_allocator(&bump)
-        .add_service(PointEchoService);
+        .add_service(PointEchoService)
+        .build();
 
     let mut req = Point::new_in(&bump);
     *req.x_mut() = 3;
@@ -181,7 +184,8 @@ fn unary_global_request_bump_response() {
     let bump = Bump::new();
     let server = Server::builder()
         .request_allocator(Global)
-        .add_service(PointEchoGlobalToBump { bump: &bump });
+        .add_service(PointEchoGlobalToBump { bump: &bump })
+        .build();
 
     let mut req = Point::new();
     *req.x_mut() = 9;
@@ -217,7 +221,10 @@ fn request_alloc_matches_framework_global() {
     let svc = CaptureSize {
         seen: Cell::new(None),
     };
-    let server = Server::builder().request_allocator(Global).add_service(svc);
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(svc)
+        .build();
 
     let framed = frame_point(&Point::new());
     let _ = server.handle_unary(ECHO_PATH, Metadata::new(), &framed);
@@ -251,7 +258,10 @@ fn request_alloc_matches_bump_ref() {
         bump: &bump,
         same: Cell::new(false),
     };
-    let server = Server::builder().request_allocator(&bump).add_service(svc);
+    let server = Server::builder()
+        .request_allocator(&bump)
+        .add_service(svc)
+        .build();
 
     let framed = frame_point(&Point::new_in(&bump));
     let _ = server.handle_unary(ECHO_PATH, Metadata::new(), &framed);
@@ -262,7 +272,8 @@ fn request_alloc_matches_bump_ref() {
 fn unary_handler_status_becomes_trailers() {
     let server = Server::builder()
         .request_allocator(Global)
-        .add_service(RejectingEcho);
+        .add_service(RejectingEcho)
+        .build();
     let out = server.handle_unary(ECHO_PATH, Metadata::new(), &frame_point(&Point::new()));
     assert_eq!(out.grpc_status_code(), Code::InvalidArgument);
     assert!(out.body.is_empty());
@@ -278,7 +289,8 @@ fn unary_handler_status_becomes_trailers() {
 fn unknown_path_is_unimplemented() {
     let server = Server::builder()
         .request_allocator(Global)
-        .add_service(PointEchoService);
+        .add_service(PointEchoService)
+        .build();
     let out = server.handle_unary("/nope", Metadata::new(), &frame_point(&Point::new()));
     assert_eq!(out.grpc_status_code(), Code::Unimplemented);
 }
@@ -313,7 +325,8 @@ fn bump_unary_on_calling_thread_without_send_bound() {
         .add_service(NotSendEcho {
             _marker: PhantomData,
             value: 0,
-        });
+        })
+        .build();
 
     let mut req = Point::new_in(&bump);
     *req.x_mut() = 42;

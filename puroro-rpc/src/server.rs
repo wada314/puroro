@@ -8,45 +8,68 @@ use crate::unary::{UnaryOutcome, call_unary};
 use ::allocator_api2::alloc::Allocator;
 use ::puroro::Message;
 
-/// Builds a [`Server`] with a request allocator, then a service.
+/// Builds a [`Server`].
 ///
-/// Start as [`Builder<()>`] via [`Server::builder`]; `()` is only a type-state
-/// marker (it is not an [`Allocator`]), so [`add_service`](Self::add_service)
-/// is unavailable until [`request_allocator`](Builder::request_allocator).
+/// Chain: [`Server::builder`] → [`request_allocator`](Builder::request_allocator)
+/// → [`add_service`](Builder::add_service) → [`build`](Builder::build).
+/// `AReq = ()` and `S = ()` are type-state markers only (neither is an
+/// [`Allocator`] / service) until those steps run.
 #[derive(Debug, Clone)]
-pub struct Builder<AReq> {
+pub struct Builder<AReq, S = ()> {
     request_alloc: AReq,
+    service: S,
 }
 
-impl Builder<()> {
+impl Builder<(), ()> {
     pub fn new() -> Self {
-        Self { request_alloc: () }
-    }
-
-    /// Sets the allocator cloned for each request decode (`AReq`).
-    pub fn request_allocator<AReq>(self, request_alloc: AReq) -> Builder<AReq>
-    where
-        AReq: Allocator + Clone,
-    {
-        Builder { request_alloc }
+        Self {
+            request_alloc: (),
+            service: (),
+        }
     }
 }
 
-impl Default for Builder<()> {
+impl Default for Builder<(), ()> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<AReq> Builder<AReq>
+impl Builder<(), ()> {
+    /// Sets the allocator cloned for each request decode (`AReq`).
+    pub fn request_allocator<AReq>(self, request_alloc: AReq) -> Builder<AReq, ()>
+    where
+        AReq: Allocator + Clone,
+    {
+        Builder {
+            request_alloc,
+            service: (),
+        }
+    }
+}
+
+impl<AReq> Builder<AReq, ()>
 where
     AReq: Allocator + Clone,
 {
-    /// Attaches a unary service implementation.
-    pub fn add_service<S>(self, service: S) -> Server<AReq, S> {
-        Server {
+    /// Attaches a unary service implementation (does not finish the builder).
+    pub fn add_service<S>(self, service: S) -> Builder<AReq, S> {
+        Builder {
             request_alloc: self.request_alloc,
             service,
+        }
+    }
+}
+
+impl<AReq, S> Builder<AReq, S>
+where
+    AReq: Allocator + Clone,
+{
+    /// Finishes the builder into a [`Server`].
+    pub fn build(self) -> Server<AReq, S> {
+        Server {
+            request_alloc: self.request_alloc,
+            service: self.service,
         }
     }
 }
@@ -62,7 +85,7 @@ pub struct Server<AReq, S> {
 }
 
 impl Server<(), ()> {
-    pub fn builder() -> Builder<()> {
+    pub fn builder() -> Builder<(), ()> {
         Builder::new()
     }
 }

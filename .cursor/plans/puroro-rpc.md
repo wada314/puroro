@@ -115,12 +115,13 @@ decode) + `into_inner() -> M`. Handlers build responses with any `AResp`
 
 ### `add_service` + allocator type erasure
 
-`Server::builder().request_allocator(A).add_service(svc)` uses **type-state**,
-not `dyn` erasure of `A`:
+`Server::builder().request_allocator(A).add_service(svc).build()` uses
+**type-state**, not `dyn` erasure of `A`:
 
 ```text
-Builder<NoAlloc> --request_allocator(AReq)--> Builder<AReq>
-Builder<AReq> --add_service(S)--> Server<AReq, S>
+Builder<(), ()> --request_allocator(AReq)--> Builder<AReq, ()>
+Builder<AReq, ()> --add_service(S)--> Builder<AReq, S>
+Builder<AReq, S> --build()--> Server<AReq, S>
   where S: Greeter<AReq, AResp> for some AResp (per method / associated)
 ```
 
@@ -141,6 +142,7 @@ Builder<AReq> --add_service(S)--> Server<AReq, S>
 Server::builder()
     .request_allocator(Global)
     .add_service(MyGreeter)
+    .build()
     .serve("0.0.0.0:50051".parse()?)
     .await?;
 ```
@@ -151,6 +153,7 @@ Server::builder()
 Server::builder()
     .request_allocator(Global)
     .add_service(MyGreeter)
+    .build()
     .serve_http2(incoming)  // Incoming: first-class accept/stream trait
     .await?;
 ```
