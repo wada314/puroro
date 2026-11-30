@@ -16,53 +16,54 @@ use ::tokio::net::{TcpListener, TcpStream};
 
 const GRPC_CONTENT_TYPE: &str = "application/grpc";
 
-/// Bind `addr` and serve when `AReq` is `Send + Sync` (spawn per connection).
-///
-/// For `!Send` request allocators, accept yourself and call [`serve_connection`]
-/// on the owning task (see the bump loopback test).
-pub async fn serve<AReq, S>(server: Server<AReq, S>, addr: SocketAddr) -> Result<(), H2Error>
+impl<AReq, S> Server<AReq, S>
 where
     AReq: Allocator + Clone + Send + Sync + 'static,
     S: RoutedService<AReq> + Clone + Send + Sync + 'static,
 {
-    let listener = TcpListener::bind(addr).await?;
-    loop {
-        let (tcp, _) = listener.accept().await?;
-        let server = server.clone();
-        ::tokio::spawn(async move {
-            if let Err(e) = serve_connection_spawned(tcp, server).await {
-                ::std::eprintln!("puroro-rpc h2 connection error: {e}");
-            }
-        });
-    }
-}
-
-/// Run HTTP/2 unary streams for one TCP connection without spawning tasks.
-///
-/// `AReq` need not be `Send`: keep the allocator on this task, build
-/// [`Server`](crate::Server) with it, then call this. The connection is polled
-/// in-task with stream body I/O (via `select!` on [`Connection::accept`]).
-pub async fn serve_connection<AReq, S>(
-    tcp: TcpStream,
-    server: &Server<AReq, S>,
-) -> Result<(), H2Error>
-where
-    AReq: Allocator + Clone,
-    S: RoutedService<AReq>,
-{
-    let mut conn = h2_server::handshake(tcp).await?;
-    loop {
-        match conn.accept().await {
-            Some(Ok((request, respond))) => {
-                handle_unary_stream(&mut conn, request, respond, server).await?;
-            }
-            Some(Err(e)) => return Err(e.into()),
-            None => return Ok(()),
+    /// Bind `addr` and serve, spawning one task per TCP connection.
+    ///
+    /// For `!Send` request allocators, accept on the owning task and call
+    /// [`serve_connection`](Self::serve_connection) instead.
+    pub async fn serve(self, addr: SocketAddr) -> Result<(), H2Error> {
+        let listener = TcpListener::bind(addr).await?;
+        loop {
+            let (tcp, _) = listener.accept().await?;
+            let server = self.clone();
+            ::tokio::spawn(async move {
+                if let Err(e) = serve_connection_spawned(tcp, server).await {
+                    ::std::eprintln!("puroro-rpc h2 connection error: {e}");
+                }
+            });
         }
     }
 }
 
-/// Like [`serve_connection`], but spawns each unary on a Tokio task (needs `Send`).
+impl<AReq, S> Server<AReq, S>
+where
+    AReq: Allocator + Clone,
+    S: RoutedService<AReq>,
+{
+    /// Run HTTP/2 unary streams for one TCP connection without spawning tasks.
+    ///
+    /// `AReq` need not be `Send`: keep the allocator on this task, build the
+    /// server with it, then call this. The connection is polled in-task with
+    /// stream body I/O (via `select!` on [`Connection::accept`]).
+    pub async fn serve_connection(&self, tcp: TcpStream) -> Result<(), H2Error> {
+        let mut conn = h2_server::handshake(tcp).await?;
+        loop {
+            match conn.accept().await {
+                Some(Ok((request, respond))) => {
+                    handle_unary_stream(&mut conn, request, respond, self).await?;
+                }
+                Some(Err(e)) => return Err(e.into()),
+                None => return Ok(()),
+            }
+        }
+    }
+}
+
+/// Like [`Server::serve_connection`], but spawns each unary (needs `Send`).
 async fn serve_connection_spawned<AReq, S>(
     tcp: TcpStream,
     server: Server<AReq, S>,

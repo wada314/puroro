@@ -1,7 +1,7 @@
 //! Integration tests 10–11: HTTP/2 loopback under feature `h2`.
 
 use crate::frame::{decode_frame, encode_frame};
-use crate::h2::{self, Channel};
+use crate::h2::Channel;
 use crate::metadata::Metadata;
 use crate::response::Response;
 use crate::server::Server;
@@ -114,7 +114,8 @@ async fn loopback_global_unary() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_connection(tcp, &server)
+        server
+            .serve_connection(tcp)
             .await
             .expect("serve conn");
     };
@@ -153,7 +154,8 @@ async fn loopback_bump_server_global_client() {
             .request_allocator(&bump)
             .add_service(PointEchoBumpToGlobal)
             .build();
-        h2::serve_connection(tcp, &server)
+        server
+            .serve_connection(tcp)
             .await
             .expect("serve conn");
         bump.reset();

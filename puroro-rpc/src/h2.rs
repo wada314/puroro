@@ -5,8 +5,8 @@
 //! `AReq`, and clients decode [`UnaryOutcome`](crate::UnaryOutcome) with
 //! whatever `A` they choose.
 //!
-//! - [`serve`]: spawn-per-connection when `AReq: Send + Sync`
-//! - [`serve_connection`]: one connection on the current task (any `AReq`)
+//! - [`Server::serve`](crate::Server::serve): spawn-per-connection when `AReq: Send + Sync`
+//! - [`Server::serve_connection`](crate::Server::serve_connection): one connection, any `AReq`
 //! - [`Channel`]: connect + unary over framed bytes (trailers preserved)
 
 mod client;
@@ -15,4 +15,3 @@ mod server;
 
 pub use client::Channel;
 pub use error::H2Error;
-pub use server::{serve, serve_connection};
