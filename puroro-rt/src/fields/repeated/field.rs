@@ -639,7 +639,11 @@ where
     E: RepeatedEncoding<T, A>,
     A: Allocator,
 {
-    fn encoded_len(&self, _common: &MessageCommon<P, A>, ctx: &mut EncodeCtx) -> usize {
+    fn encoded_len<CA: Allocator + Clone>(
+        &self,
+        _common: &MessageCommon<P, A>,
+        ctx: &mut EncodeCtx<CA>,
+    ) -> usize {
         if self.storage.is_empty() {
             0
         } else {
@@ -647,10 +651,10 @@ where
         }
     }
 
-    fn encode_raw<B: BufMut>(
+    fn encode_raw<CA: Allocator + Clone, B: BufMut>(
         &self,
         _common: &MessageCommon<P, A>,
-        ctx: &mut EncodeCtx,
+        ctx: &mut EncodeCtx<CA>,
         buf: &mut B,
     ) {
         if !self.storage.is_empty() {

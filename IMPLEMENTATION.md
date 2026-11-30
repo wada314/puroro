@@ -634,6 +634,7 @@ Runtime **`str_to_unmanaged_in(s, alloc)`** — copy bytes into an `UnmanagedStr
 1. Eager encode is `Record`'s `MessageEncode`: `fields.visit_fields` with [`EncodedLenVisitor`](puroro-rt/src/fields/shared/field_inspect.rs) / [`EncodeRawVisitor`](puroro-rt/src/fields/shared/field_inspect.rs) against `self.common`. Each catalog field implements [`FieldEncode`](puroro-rt/src/fields/shared/field_inspect.rs) (`encoded_len` / `encode_raw`; omit rules in [§14](#14-singular-fields)). The sample implements `EagerRecordFields::visit_fields` and lets `Record` run it.
 2. Append the unknown-store bytes on `self.common`.
 3. Message `encoded_len` must match bytes written.
+4. [`EncodeCtx`](puroro-rt/src/message_encode.rs) holds a lazily built `hashbrown::HashMap` for nested body lengths, generic over the caller's allocator (`EncodeCtx::new()` → `Global`; `encode_to_vec_in` / `encode_message_in` pass the same `A` into the map and, for `encode_to_vec_in`, the output `allocator_api2::vec::Vec`).
 
 **Field order is not guaranteed.** Identical logical content may produce different wire bytes. Compare with `PartialEq`, not wire equality.
 

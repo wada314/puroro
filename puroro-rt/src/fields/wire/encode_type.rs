@@ -51,37 +51,42 @@ pub trait EncodeType {
 
     /// Byte length of the complete untagged wire body (no tag; for `Len`,
     /// includes the length varint; for `SGroup`, the interior only).
-    fn payload_len<'a, A: Allocator>(value: Self::View<'a, A>, ctx: &mut EncodeCtx) -> usize
+    fn payload_len<'a, A: Allocator, CA: Allocator + Clone>(
+        value: Self::View<'a, A>,
+        ctx: &mut EncodeCtx<CA>,
+    ) -> usize
     where
         Self: 'a;
 
     /// Writes the complete untagged wire body (no tag; for `Len`, includes the
     /// length varint).
-    fn encode_payload<'a, A, B>(value: Self::View<'a, A>, ctx: &mut EncodeCtx, buf: &mut B)
+    fn encode_payload<'a, A, B, CA>(value: Self::View<'a, A>, ctx: &mut EncodeCtx<CA>, buf: &mut B)
     where
         Self: 'a,
         A: Allocator,
-        B: BufMut;
+        B: BufMut,
+        CA: Allocator + Clone;
 }
 
 /// Tagged occurrence length: tag + untagged wire body. No omit.
 #[inline]
-pub(crate) fn encoded_len_field<'a, T, A>(
+pub(crate) fn encoded_len_field<'a, T, A, CA>(
     value: T::View<'a, A>,
     field: FieldNumber,
-    ctx: &mut EncodeCtx,
+    ctx: &mut EncodeCtx<CA>,
 ) -> usize
 where
     T: EncodeType + 'a,
     A: Allocator + 'a,
+    CA: Allocator + Clone,
 {
     match T::WIRE_TYPE {
         WireType::Varint | WireType::Int32 | WireType::Int64 | WireType::Len => {
-            encode::encoded_len_tag(field, T::WIRE_TYPE) + T::payload_len::<A>(value, ctx)
+            encode::encoded_len_tag(field, T::WIRE_TYPE) + T::payload_len(value, ctx)
         }
         WireType::SGroup => {
             encode::encoded_len_tag(field, WireType::SGroup)
-                + T::payload_len::<A>(value, ctx)
+                + T::payload_len(value, ctx)
                 + encode::encoded_len_tag(field, WireType::EGroup)
         }
         WireType::EGroup => panic!("end-group is not a protobuf type marker"),
@@ -90,24 +95,25 @@ where
 
 /// Tagged occurrence: tag + untagged wire body. No omit.
 #[inline]
-pub(crate) fn encode_field<'a, T, A, B>(
+pub(crate) fn encode_field<'a, T, A, B, CA>(
     value: T::View<'a, A>,
     field: FieldNumber,
-    ctx: &mut EncodeCtx,
+    ctx: &mut EncodeCtx<CA>,
     buf: &mut B,
 ) where
     T: EncodeType + 'a,
     A: Allocator + 'a,
     B: BufMut,
+    CA: Allocator + Clone,
 {
     match T::WIRE_TYPE {
         WireType::Varint | WireType::Int32 | WireType::Int64 | WireType::Len => {
             encode::encode_tag(field, T::WIRE_TYPE, buf);
-            T::encode_payload::<A, B>(value, ctx, buf);
+            T::encode_payload(value, ctx, buf);
         }
         WireType::SGroup => {
             encode::encode_tag(field, WireType::SGroup, buf);
-            T::encode_payload::<A, B>(value, ctx, buf);
+            T::encode_payload(value, ctx, buf);
             encode::encode_tag(field, WireType::EGroup, buf);
         }
         WireType::EGroup => panic!("end-group is not a protobuf type marker"),
@@ -124,7 +130,10 @@ impl<C: NumericalType> EncodeType for Numerical<C> {
     const WIRE_TYPE: WireType = <C::WireBody as WirePayload>::WIRE_TYPE;
 
     #[inline]
-    fn payload_len<'a, A: Allocator>(value: C::NativeType, _ctx: &mut EncodeCtx) -> usize
+    fn payload_len<'a, A: Allocator, CA: Allocator + Clone>(
+        value: C::NativeType,
+        _ctx: &mut EncodeCtx<CA>,
+    ) -> usize
     where
         Self: 'a,
     {
@@ -132,11 +141,12 @@ impl<C: NumericalType> EncodeType for Numerical<C> {
     }
 
     #[inline]
-    fn encode_payload<'a, A, B>(value: C::NativeType, _ctx: &mut EncodeCtx, buf: &mut B)
+    fn encode_payload<'a, A, B, CA>(value: C::NativeType, _ctx: &mut EncodeCtx<CA>, buf: &mut B)
     where
         Self: 'a,
         A: Allocator,
         B: BufMut,
+        CA: Allocator + Clone,
     {
         C::to_wire_body(value).encode(buf);
     }
@@ -152,7 +162,10 @@ impl<C: LenCodec> EncodeType for LenScalar<C> {
     const WIRE_TYPE: WireType = WireType::Len;
 
     #[inline]
-    fn payload_len<'a, A: Allocator>(value: &'a C::RefView, _ctx: &mut EncodeCtx) -> usize
+    fn payload_len<'a, A: Allocator, CA: Allocator + Clone>(
+        value: &'a C::RefView,
+        _ctx: &mut EncodeCtx<CA>,
+    ) -> usize
     where
         Self: 'a,
     {
@@ -161,11 +174,12 @@ impl<C: LenCodec> EncodeType for LenScalar<C> {
     }
 
     #[inline]
-    fn encode_payload<'a, A, B>(value: &'a C::RefView, _ctx: &mut EncodeCtx, buf: &mut B)
+    fn encode_payload<'a, A, B, CA>(value: &'a C::RefView, _ctx: &mut EncodeCtx<CA>, buf: &mut B)
     where
         Self: 'a,
         A: Allocator,
         B: BufMut,
+        CA: Allocator + Clone,
     {
         let bytes = C::as_wire_bytes(value);
         encode::encode_varint(Varint::from_uint64(bytes.len() as u64), buf);
@@ -183,7 +197,10 @@ impl<M: MessageEncode> EncodeType for ProtoMessage<M> {
     const WIRE_TYPE: WireType = WireType::Len;
 
     #[inline]
-    fn payload_len<'a, A: Allocator>(value: &'a M, ctx: &mut EncodeCtx) -> usize
+    fn payload_len<'a, A: Allocator, CA: Allocator + Clone>(
+        value: &'a M,
+        ctx: &mut EncodeCtx<CA>,
+    ) -> usize
     where
         Self: 'a,
     {
@@ -192,11 +209,12 @@ impl<M: MessageEncode> EncodeType for ProtoMessage<M> {
     }
 
     #[inline]
-    fn encode_payload<'a, A, B>(value: &'a M, ctx: &mut EncodeCtx, buf: &mut B)
+    fn encode_payload<'a, A, B, CA>(value: &'a M, ctx: &mut EncodeCtx<CA>, buf: &mut B)
     where
         Self: 'a,
         A: Allocator,
         B: BufMut,
+        CA: Allocator + Clone,
     {
         let n = ctx.body_len_for(value);
         encode::encode_varint(Varint::from_uint64(n as u64), buf);
@@ -214,7 +232,10 @@ impl<M: MessageEncode> EncodeType for ProtoGroup<M> {
     const WIRE_TYPE: WireType = WireType::SGroup;
 
     #[inline]
-    fn payload_len<'a, A: Allocator>(value: &'a M, ctx: &mut EncodeCtx) -> usize
+    fn payload_len<'a, A: Allocator, CA: Allocator + Clone>(
+        value: &'a M,
+        ctx: &mut EncodeCtx<CA>,
+    ) -> usize
     where
         Self: 'a,
     {
@@ -222,11 +243,12 @@ impl<M: MessageEncode> EncodeType for ProtoGroup<M> {
     }
 
     #[inline]
-    fn encode_payload<'a, A, B>(value: &'a M, ctx: &mut EncodeCtx, buf: &mut B)
+    fn encode_payload<'a, A, B, CA>(value: &'a M, ctx: &mut EncodeCtx<CA>, buf: &mut B)
     where
         Self: 'a,
         A: Allocator,
         B: BufMut,
+        CA: Allocator + Clone,
     {
         value.encode_raw(ctx, buf);
     }

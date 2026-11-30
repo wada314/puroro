@@ -951,7 +951,7 @@ where
     L::Slot: AddressableSlot,
     P::ValueSlot<L::Slot>: ValueSlot<L::Slot, A>,
 {
-    fn encoded_len(&self, common: &Cx, ctx: &mut EncodeCtx) -> usize {
+    fn encoded_len<CA: Allocator + Clone>(&self, common: &Cx, ctx: &mut EncodeCtx<CA>) -> usize {
         if P::should_emit(common, || {
             let init = P::slot_init_view();
             match (*self.value).with(init, common).get() {
@@ -964,13 +964,18 @@ where
                 .with(init, common)
                 .get()
                 .expect("should_emit implies initialized slot");
-            encoded_len_field::<T, A>(L::get(slot, common), field_number_const::<FIELD>(), ctx)
+            encoded_len_field::<T, A, _>(L::get(slot, common), field_number_const::<FIELD>(), ctx)
         } else {
             0
         }
     }
 
-    fn encode_raw<B: BufMut>(&self, common: &Cx, ctx: &mut EncodeCtx, buf: &mut B) {
+    fn encode_raw<CA: Allocator + Clone, B: BufMut>(
+        &self,
+        common: &Cx,
+        ctx: &mut EncodeCtx<CA>,
+        buf: &mut B,
+    ) {
         if P::should_emit(common, || {
             let init = P::slot_init_view();
             match (*self.value).with(init, common).get() {
@@ -983,7 +988,7 @@ where
                 .with(init, common)
                 .get()
                 .expect("should_emit implies initialized slot");
-            encode_field::<T, A, B>(
+            encode_field::<T, A, B, _>(
                 L::get(slot, common),
                 field_number_const::<FIELD>(),
                 ctx,

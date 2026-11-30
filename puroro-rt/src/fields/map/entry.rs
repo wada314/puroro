@@ -22,18 +22,19 @@ type DecodedEntry<K, V, A> = (
 
 /// Tagged wire length of one map-entry message body (fields 1 and 2 only).
 #[inline]
-pub(super) fn entry_payload_len<K, V, A>(
+pub(super) fn entry_payload_len<K, V, A, CA>(
     key: &K::Element<A>,
     value: &V::Element<A>,
-    ctx: &mut EncodeCtx,
+    ctx: &mut EncodeCtx<CA>,
 ) -> usize
 where
     K: MapKey,
     V: RepeatedElement,
     A: Allocator,
+    CA: Allocator + Clone,
 {
-    encoded_len_field::<K, A>(K::wire_view(key), field_number_const::<KEY_FIELD>(), ctx)
-        + encoded_len_field::<V, A>(
+    encoded_len_field::<K, A, _>(K::wire_view(key), field_number_const::<KEY_FIELD>(), ctx)
+        + encoded_len_field::<V, A, _>(
             V::wire_view(value),
             field_number_const::<VALUE_FIELD>(),
             ctx,
@@ -42,28 +43,29 @@ where
 
 /// Encodes one map field occurrence: `tag(FIELD, Len) + len + entry body`.
 #[inline]
-pub(super) fn encode_map_entry<K, V, A, B>(
+pub(super) fn encode_map_entry<K, V, A, B, CA>(
     field: FieldNumber,
     key: &K::Element<A>,
     value: &V::Element<A>,
-    ctx: &mut EncodeCtx,
+    ctx: &mut EncodeCtx<CA>,
     buf: &mut B,
 ) where
     K: MapKey,
     V: RepeatedElement,
     A: Allocator,
     B: BufMut,
+    CA: Allocator + Clone,
 {
-    let payload_len = entry_payload_len::<K, V, A>(key, value, ctx);
+    let payload_len = entry_payload_len::<K, V, A, _>(key, value, ctx);
     encode::encode_tag(field, WireType::Len, buf);
     encode::encode_varint(Varint::from_uint64(payload_len as u64), buf);
-    encode_field::<K, A, B>(
+    encode_field::<K, A, B, _>(
         K::wire_view(key),
         field_number_const::<KEY_FIELD>(),
         ctx,
         buf,
     );
-    encode_field::<V, A, B>(
+    encode_field::<V, A, B, _>(
         V::wire_view(value),
         field_number_const::<VALUE_FIELD>(),
         ctx,

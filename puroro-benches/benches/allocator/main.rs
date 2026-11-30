@@ -3,8 +3,8 @@
 //! Both sides use [`Message::new_in`] + [`Message::merge_from`] so the API path
 //! matches. The bump case drops the message (field `deallocate` is a no-op) and
 //! then [`Bump::reset`]s, which is the [DESIGN.md](../../../DESIGN.md) arena
-//! pattern. Encode is omitted: [`Message::encode_to_vec`] always allocates the
-//! output `Vec` on `Global`.
+//! pattern. Round-trip checks use [`Message::encode_to_vec_in`] so the output
+//! buffer and nested LEN cache share the bump allocator.
 //!
 //! Workloads reuse `ser_de` messages. `flat_scalars` / `short_strings` are
 //! controls (little or no heap); `nested` / `strings` / `packed_ints` allocate.
@@ -256,32 +256,46 @@ fn bench_construct_alloc(c: &mut Criterion) {
 fn assert_bump_roundtrips() {
     let bump = Bump::new();
     assert_eq!(
-        decode_in::<FlatScalars<_>>(&bump, FLAT_BYTES.as_slice()).encode_to_vec(),
-        *FLAT_BYTES
+        decode_in::<FlatScalars<_>>(&bump, FLAT_BYTES.as_slice())
+            .encode_to_vec_in(&bump)
+            .as_slice(),
+        FLAT_BYTES.as_slice()
     );
     assert_eq!(
-        decode_in::<Nest<_>>(&bump, NEST_BYTES.as_slice()).encode_to_vec(),
-        *NEST_BYTES
+        decode_in::<Nest<_>>(&bump, NEST_BYTES.as_slice())
+            .encode_to_vec_in(&bump)
+            .as_slice(),
+        NEST_BYTES.as_slice()
     );
     assert_eq!(
-        decode_in::<Wrap<_>>(&bump, WRAP_BYTES.as_slice()).encode_to_vec(),
-        *WRAP_BYTES
+        decode_in::<Wrap<_>>(&bump, WRAP_BYTES.as_slice())
+            .encode_to_vec_in(&bump)
+            .as_slice(),
+        WRAP_BYTES.as_slice()
     );
     assert_eq!(
-        decode_in::<WrapInline<_>>(&bump, WRAP_BYTES.as_slice()).encode_to_vec(),
-        *WRAP_BYTES
+        decode_in::<WrapInline<_>>(&bump, WRAP_BYTES.as_slice())
+            .encode_to_vec_in(&bump)
+            .as_slice(),
+        WRAP_BYTES.as_slice()
     );
     assert_eq!(
-        decode_in::<PackedInts<_>>(&bump, PACKED_BYTES.as_slice()).encode_to_vec(),
-        *PACKED_BYTES
+        decode_in::<PackedInts<_>>(&bump, PACKED_BYTES.as_slice())
+            .encode_to_vec_in(&bump)
+            .as_slice(),
+        PACKED_BYTES.as_slice()
     );
     assert_eq!(
-        decode_in::<StringHeavy<_>>(&bump, STRINGS_BYTES.as_slice()).encode_to_vec(),
-        *STRINGS_BYTES
+        decode_in::<StringHeavy<_>>(&bump, STRINGS_BYTES.as_slice())
+            .encode_to_vec_in(&bump)
+            .as_slice(),
+        STRINGS_BYTES.as_slice()
     );
     assert_eq!(
-        decode_in::<ShortStrings<_>>(&bump, SHORT_STRINGS_BYTES.as_slice()).encode_to_vec(),
-        *SHORT_STRINGS_BYTES
+        decode_in::<ShortStrings<_>>(&bump, SHORT_STRINGS_BYTES.as_slice())
+            .encode_to_vec_in(&bump)
+            .as_slice(),
+        SHORT_STRINGS_BYTES.as_slice()
     );
 }
 

@@ -98,7 +98,7 @@ impl<A: Allocator + Clone> ::unmanaged::DeallocateIn<A> for FlatScalars<A> {
 }
 
 impl<A: Allocator + Clone> MessageEncode for FlatScalars<A> {
-    fn encoded_len(&self, ctx: &mut EncodeCtx) -> usize {
+    fn encoded_len<CA: Allocator + Clone>(&self, ctx: &mut EncodeCtx<CA>) -> usize {
         let c = &self._common;
         self.a.encoded_len(c, ctx)
             + self.b.encoded_len(c, ctx)
@@ -111,7 +111,7 @@ impl<A: Allocator + Clone> MessageEncode for FlatScalars<A> {
             + c.unknown_fields.len()
     }
 
-    fn encode_raw<B: BufMut>(&self, ctx: &mut EncodeCtx, buf: &mut B) {
+    fn encode_raw<CA: Allocator + Clone, B: BufMut>(&self, ctx: &mut EncodeCtx<CA>, buf: &mut B) {
         let c = &self._common;
         self.a.encode_raw(c, ctx, buf);
         self.b.encode_raw(c, ctx, buf);
@@ -205,6 +205,20 @@ impl<A: Allocator + Clone> Message for FlatScalars<A> {
         ::puroro_rt::encode_message_to_vec(self)
     }
 
+    fn encode_in<B: BufMut>(&self, alloc: A, buf: &mut B)
+    where
+        A: Clone,
+    {
+        ::puroro_rt::encode_message_in(self, alloc, buf)
+    }
+
+    fn encode_to_vec_in(&self, alloc: A) -> ::allocator_api2::vec::Vec<u8, A>
+    where
+        A: Clone,
+    {
+        ::puroro_rt::encode_message_to_vec_in(self, alloc)
+    }
+
     fn merge_from<B: Buf>(&mut self, buf: &mut B) -> Result<(), DecodeError> {
         ::puroro_rt::merge_message(self, buf)
     }
@@ -283,12 +297,12 @@ impl<A: Allocator + Clone> ::unmanaged::DeallocateIn<A> for Nest<A> {
 }
 
 impl<A: Allocator + Clone> MessageEncode for Nest<A> {
-    fn encoded_len(&self, ctx: &mut EncodeCtx) -> usize {
+    fn encoded_len<CA: Allocator + Clone>(&self, ctx: &mut EncodeCtx<CA>) -> usize {
         let c = &self._common;
         self.child.encoded_len(c, ctx) + self.value.encoded_len(c, ctx) + c.unknown_fields.len()
     }
 
-    fn encode_raw<B: BufMut>(&self, ctx: &mut EncodeCtx, buf: &mut B) {
+    fn encode_raw<CA: Allocator + Clone, B: BufMut>(&self, ctx: &mut EncodeCtx<CA>, buf: &mut B) {
         let c = &self._common;
         self.child.encode_raw(c, ctx, buf);
         self.value.encode_raw(c, ctx, buf);
@@ -350,6 +364,20 @@ impl<A: Allocator + Clone> Message for Nest<A> {
 
     fn encode_to_vec(&self) -> Vec<u8> {
         ::puroro_rt::encode_message_to_vec(self)
+    }
+
+    fn encode_in<B: BufMut>(&self, alloc: A, buf: &mut B)
+    where
+        A: Clone,
+    {
+        ::puroro_rt::encode_message_in(self, alloc, buf)
+    }
+
+    fn encode_to_vec_in(&self, alloc: A) -> ::allocator_api2::vec::Vec<u8, A>
+    where
+        A: Clone,
+    {
+        ::puroro_rt::encode_message_to_vec_in(self, alloc)
     }
 
     fn merge_from<B: Buf>(&mut self, buf: &mut B) -> Result<(), DecodeError> {
@@ -423,12 +451,12 @@ impl<A: Allocator + Clone> ::puroro_rt::DeallocateBound<A> for Leaf<A> {
 }
 
 impl<A: Allocator + Clone> MessageEncode for Leaf<A> {
-    fn encoded_len(&self, ctx: &mut EncodeCtx) -> usize {
+    fn encoded_len<CA: Allocator + Clone>(&self, ctx: &mut EncodeCtx<CA>) -> usize {
         let c = &self._common;
         self.value.encoded_len(c, ctx) + c.unknown_fields.len()
     }
 
-    fn encode_raw<B: BufMut>(&self, ctx: &mut EncodeCtx, buf: &mut B) {
+    fn encode_raw<CA: Allocator + Clone, B: BufMut>(&self, ctx: &mut EncodeCtx<CA>, buf: &mut B) {
         let c = &self._common;
         self.value.encode_raw(c, ctx, buf);
         buf.put_slice(&c.unknown_fields);
@@ -485,6 +513,20 @@ impl<A: Allocator + Clone> Message for Leaf<A> {
 
     fn encode_to_vec(&self) -> Vec<u8> {
         ::puroro_rt::encode_message_to_vec(self)
+    }
+
+    fn encode_in<B: BufMut>(&self, alloc: A, buf: &mut B)
+    where
+        A: Clone,
+    {
+        ::puroro_rt::encode_message_in(self, alloc, buf)
+    }
+
+    fn encode_to_vec_in(&self, alloc: A) -> ::allocator_api2::vec::Vec<u8, A>
+    where
+        A: Clone,
+    {
+        ::puroro_rt::encode_message_to_vec_in(self, alloc)
     }
 
     fn merge_from<B: Buf>(&mut self, buf: &mut B) -> Result<(), DecodeError> {
@@ -563,14 +605,18 @@ macro_rules! impl_wrap_message {
         }
 
         impl<A: Allocator + Clone> MessageEncode for $ty<A> {
-            fn encoded_len(&self, ctx: &mut EncodeCtx) -> usize {
+            fn encoded_len<CA: Allocator + Clone>(&self, ctx: &mut EncodeCtx<CA>) -> usize {
                 let c = &self._common;
                 self.child.encoded_len(c, ctx)
                     + self.extra.encoded_len(c, ctx)
                     + c.unknown_fields.len()
             }
 
-            fn encode_raw<B: BufMut>(&self, ctx: &mut EncodeCtx, buf: &mut B) {
+            fn encode_raw<CA: Allocator + Clone, B: BufMut>(
+                &self,
+                ctx: &mut EncodeCtx<CA>,
+                buf: &mut B,
+            ) {
                 let c = &self._common;
                 self.child.encode_raw(c, ctx, buf);
                 self.extra.encode_raw(c, ctx, buf);
@@ -630,8 +676,22 @@ macro_rules! impl_wrap_message {
                 ::puroro_rt::encode_message(self, buf)
             }
 
+            fn encode_in<B: BufMut>(&self, alloc: A, buf: &mut B)
+            where
+                A: Clone,
+            {
+                ::puroro_rt::encode_message_in(self, alloc, buf)
+            }
+
             fn encode_to_vec(&self) -> Vec<u8> {
                 ::puroro_rt::encode_message_to_vec(self)
+            }
+
+            fn encode_to_vec_in(&self, alloc: A) -> ::allocator_api2::vec::Vec<u8, A>
+            where
+                A: Clone,
+            {
+                ::puroro_rt::encode_message_to_vec_in(self, alloc)
             }
 
             fn merge_from<B: Buf>(&mut self, buf: &mut B) -> Result<(), DecodeError> {
@@ -711,12 +771,12 @@ impl<A: Allocator + Clone> ::unmanaged::DeallocateIn<A> for PackedInts<A> {
 }
 
 impl<A: Allocator + Clone> MessageEncode for PackedInts<A> {
-    fn encoded_len(&self, ctx: &mut EncodeCtx) -> usize {
+    fn encoded_len<CA: Allocator + Clone>(&self, ctx: &mut EncodeCtx<CA>) -> usize {
         let c = &self._common;
         self.values.encoded_len(c, ctx) + c.unknown_fields.len()
     }
 
-    fn encode_raw<B: BufMut>(&self, ctx: &mut EncodeCtx, buf: &mut B) {
+    fn encode_raw<CA: Allocator + Clone, B: BufMut>(&self, ctx: &mut EncodeCtx<CA>, buf: &mut B) {
         let c = &self._common;
         self.values.encode_raw(c, ctx, buf);
         buf.put_slice(&c.unknown_fields);
@@ -773,6 +833,20 @@ impl<A: Allocator + Clone> Message for PackedInts<A> {
 
     fn encode_to_vec(&self) -> Vec<u8> {
         ::puroro_rt::encode_message_to_vec(self)
+    }
+
+    fn encode_in<B: BufMut>(&self, alloc: A, buf: &mut B)
+    where
+        A: Clone,
+    {
+        ::puroro_rt::encode_message_in(self, alloc, buf)
+    }
+
+    fn encode_to_vec_in(&self, alloc: A) -> ::allocator_api2::vec::Vec<u8, A>
+    where
+        A: Clone,
+    {
+        ::puroro_rt::encode_message_to_vec_in(self, alloc)
     }
 
     fn merge_from<B: Buf>(&mut self, buf: &mut B) -> Result<(), DecodeError> {
@@ -878,7 +952,7 @@ impl<A: Allocator + Clone> ::unmanaged::DeallocateIn<A> for StringHeavy<A> {
 }
 
 impl<A: Allocator + Clone> MessageEncode for StringHeavy<A> {
-    fn encoded_len(&self, ctx: &mut EncodeCtx) -> usize {
+    fn encoded_len<CA: Allocator + Clone>(&self, ctx: &mut EncodeCtx<CA>) -> usize {
         let c = &self._common;
         self.s0.encoded_len(c, ctx)
             + self.s1.encoded_len(c, ctx)
@@ -888,7 +962,7 @@ impl<A: Allocator + Clone> MessageEncode for StringHeavy<A> {
             + c.unknown_fields.len()
     }
 
-    fn encode_raw<B: BufMut>(&self, ctx: &mut EncodeCtx, buf: &mut B) {
+    fn encode_raw<CA: Allocator + Clone, B: BufMut>(&self, ctx: &mut EncodeCtx<CA>, buf: &mut B) {
         let c = &self._common;
         self.s0.encode_raw(c, ctx, buf);
         self.s1.encode_raw(c, ctx, buf);
@@ -967,6 +1041,20 @@ impl<A: Allocator + Clone> Message for StringHeavy<A> {
         ::puroro_rt::encode_message_to_vec(self)
     }
 
+    fn encode_in<B: BufMut>(&self, alloc: A, buf: &mut B)
+    where
+        A: Clone,
+    {
+        ::puroro_rt::encode_message_in(self, alloc, buf)
+    }
+
+    fn encode_to_vec_in(&self, alloc: A) -> ::allocator_api2::vec::Vec<u8, A>
+    where
+        A: Clone,
+    {
+        ::puroro_rt::encode_message_to_vec_in(self, alloc)
+    }
+
     fn merge_from<B: Buf>(&mut self, buf: &mut B) -> Result<(), DecodeError> {
         ::puroro_rt::merge_message(self, buf)
     }
@@ -1039,7 +1127,7 @@ impl<A: Allocator + Clone> ::unmanaged::DeallocateIn<A> for ShortStrings<A> {
 }
 
 impl<A: Allocator + Clone> MessageEncode for ShortStrings<A> {
-    fn encoded_len(&self, ctx: &mut EncodeCtx) -> usize {
+    fn encoded_len<CA: Allocator + Clone>(&self, ctx: &mut EncodeCtx<CA>) -> usize {
         let c = &self._common;
         self.s0.encoded_len(c, ctx)
             + self.s1.encoded_len(c, ctx)
@@ -1052,7 +1140,7 @@ impl<A: Allocator + Clone> MessageEncode for ShortStrings<A> {
             + c.unknown_fields.len()
     }
 
-    fn encode_raw<B: BufMut>(&self, ctx: &mut EncodeCtx, buf: &mut B) {
+    fn encode_raw<CA: Allocator + Clone, B: BufMut>(&self, ctx: &mut EncodeCtx<CA>, buf: &mut B) {
         let c = &self._common;
         self.s0.encode_raw(c, ctx, buf);
         self.s1.encode_raw(c, ctx, buf);
@@ -1144,6 +1232,20 @@ impl<A: Allocator + Clone> Message for ShortStrings<A> {
 
     fn encode_to_vec(&self) -> Vec<u8> {
         ::puroro_rt::encode_message_to_vec(self)
+    }
+
+    fn encode_in<B: BufMut>(&self, alloc: A, buf: &mut B)
+    where
+        A: Clone,
+    {
+        ::puroro_rt::encode_message_in(self, alloc, buf)
+    }
+
+    fn encode_to_vec_in(&self, alloc: A) -> ::allocator_api2::vec::Vec<u8, A>
+    where
+        A: Clone,
+    {
+        ::puroro_rt::encode_message_to_vec_in(self, alloc)
     }
 
     fn merge_from<B: Buf>(&mut self, buf: &mut B) -> Result<(), DecodeError> {

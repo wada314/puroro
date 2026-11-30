@@ -13,6 +13,7 @@
 //! [`MessageCommonAlloc`](super::MessageCommonAlloc) as needed.
 
 use crate::message_encode::EncodeCtx;
+use ::allocator_api2::alloc::Allocator;
 use ::bytes::BufMut;
 use ::core::fmt::{self, Debug, Formatter, Result as FmtResult};
 use ::core::mem;
@@ -34,9 +35,14 @@ pub trait FieldDebug<C> {
 
 /// Wire length / encode for one catalog field.
 pub trait FieldEncode<C> {
-    fn encoded_len(&self, common: &C, ctx: &mut EncodeCtx) -> usize;
+    fn encoded_len<CA: Allocator + Clone>(&self, common: &C, ctx: &mut EncodeCtx<CA>) -> usize;
 
-    fn encode_raw<B: BufMut>(&self, common: &C, ctx: &mut EncodeCtx, buf: &mut B);
+    fn encode_raw<CA: Allocator + Clone, B: BufMut>(
+        &self,
+        common: &C,
+        ctx: &mut EncodeCtx<CA>,
+        buf: &mut B,
+    );
 }
 
 /// Deep-clone one catalog field through `common` / allocator.
@@ -192,15 +198,15 @@ impl<C> FieldVisitorMut<C> for FieldDeallocVisitor<C> {
 }
 
 /// Sums [`FieldEncode::encoded_len`].
-pub struct EncodedLenVisitor<'a, C> {
+pub struct EncodedLenVisitor<'a, C, CA: Allocator> {
     common: &'a C,
-    ctx: &'a mut EncodeCtx,
+    ctx: &'a mut EncodeCtx<CA>,
     pub len: usize,
 }
 
-impl<'a, C> EncodedLenVisitor<'a, C> {
+impl<'a, C, CA: Allocator> EncodedLenVisitor<'a, C, CA> {
     #[inline]
-    pub fn new(common: &'a C, ctx: &'a mut EncodeCtx) -> Self {
+    pub fn new(common: &'a C, ctx: &'a mut EncodeCtx<CA>) -> Self {
         Self {
             common,
             ctx,
@@ -209,7 +215,7 @@ impl<'a, C> EncodedLenVisitor<'a, C> {
     }
 }
 
-impl<'a, C> FieldVisitor<C> for EncodedLenVisitor<'a, C> {
+impl<'a, C, CA: Allocator + Clone> FieldVisitor<C> for EncodedLenVisitor<'a, C, CA> {
     type Break = ();
 
     #[inline]
@@ -220,20 +226,20 @@ impl<'a, C> FieldVisitor<C> for EncodedLenVisitor<'a, C> {
 }
 
 /// Writes each field via [`FieldEncode::encode_raw`].
-pub struct EncodeRawVisitor<'a, B: BufMut, C> {
+pub struct EncodeRawVisitor<'a, B: BufMut, C, CA: Allocator> {
     common: &'a C,
-    ctx: &'a mut EncodeCtx,
+    ctx: &'a mut EncodeCtx<CA>,
     pub buf: &'a mut B,
 }
 
-impl<'a, B: BufMut, C> EncodeRawVisitor<'a, B, C> {
+impl<'a, B: BufMut, C, CA: Allocator> EncodeRawVisitor<'a, B, C, CA> {
     #[inline]
-    pub fn new(common: &'a C, ctx: &'a mut EncodeCtx, buf: &'a mut B) -> Self {
+    pub fn new(common: &'a C, ctx: &'a mut EncodeCtx<CA>, buf: &'a mut B) -> Self {
         Self { common, ctx, buf }
     }
 }
 
-impl<'a, B: BufMut, C> FieldVisitor<C> for EncodeRawVisitor<'a, B, C> {
+impl<'a, B: BufMut, C, CA: Allocator + Clone> FieldVisitor<C> for EncodeRawVisitor<'a, B, C, CA> {
     type Break = ();
 
     #[inline]

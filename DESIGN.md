@@ -173,7 +173,7 @@ The concrete `D` type is the field wrapper's default marker (`ProtoDefault`, or 
 
 Implemented by **every** generated message (C++ `MessageLite`-like surface: codec + shared infrastructure). Field accessors stay as inherent methods so proto field names do not collide with these helpers.
 
-The user-facing trait is slimmer than the generated catalog traits. Wire-body sizing / writing lives on [`puroro_rt::MessageEncode`](puroro-rt/src/message_encode.rs) (`encoded_len` / `encode_raw` with [`EncodeCtx`](puroro-rt/src/message_encode.rs)). Depth-aware merge lives on [`puroro_rt::MessageMerge`](puroro-rt/src/message_merge.rs) (`merge_from_with_depth` over [`DecodeBuf`](src/scoped_buf.rs) / [`ScopedBuf`](src/scoped_buf.rs)). Generated `Message` impls are thin wrappers: `encode` → `encode_message`, `encode_to_vec` → `encode_message_to_vec`, `merge_from` → `merge_message` (depth 0).
+The user-facing trait is slimmer than the generated catalog traits. Wire-body sizing / writing lives on [`puroro_rt::MessageEncode`](puroro-rt/src/message_encode.rs) (`encoded_len` / `encode_raw` with [`EncodeCtx`](puroro-rt/src/message_encode.rs)). Depth-aware merge lives on [`puroro_rt::MessageMerge`](puroro-rt/src/message_merge.rs) (`merge_from_with_depth` over [`DecodeBuf`](src/scoped_buf.rs) / [`ScopedBuf`](src/scoped_buf.rs)). Generated `Message` impls are thin wrappers: `encode` → `encode_message`, `encode_in` → `encode_message_in`, `encode_to_vec` → `encode_message_to_vec`, `encode_to_vec_in` → `encode_message_to_vec_in`, `merge_from` → `merge_message` (depth 0). `encode` / `encode_to_vec` build [`EncodeCtx`](puroro-rt/src/message_encode.rs) on `Global`; `encode_in` / `encode_to_vec_in` use the caller allocator for both the nested LEN length cache (`hashbrown::HashMap`) and (for `encode_to_vec_in`) the output buffer.
 
 ```rust
 pub trait Message: Sized {
@@ -186,7 +186,13 @@ pub trait Message: Sized {
 
     // Codec (required on generated impls; encode_to_bytes / decode are provided)
     fn encode<B: bytes::BufMut>(&self, buf: &mut B);
+    fn encode_in<B: bytes::BufMut>(&self, alloc: Self::Alloc, buf: &mut B)
+    where
+        Self::Alloc: Clone;
     fn encode_to_vec(&self) -> Vec<u8>;
+    fn encode_to_vec_in(&self, alloc: Self::Alloc) -> allocator_api2::vec::Vec<u8, Self::Alloc>
+    where
+        Self::Alloc: Clone;
     fn merge_from<B: bytes::Buf>(&mut self, buf: &mut B) -> Result<(), DecodeError>
     where
         Self::Alloc: Clone;

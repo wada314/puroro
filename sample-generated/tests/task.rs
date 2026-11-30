@@ -114,6 +114,27 @@ fn task_eq_with_reference_allocator_and_oneof_message() {
 }
 
 #[test]
+fn encode_to_vec_in_matches_encode_to_vec_for_nested() {
+    let alloc = &Global;
+    let mut task = Task::new_in(alloc);
+    task.title_mut().set("alloc encode");
+    let mut origin = Point::new_in(alloc);
+    *origin.x_mut() = 3;
+    *origin.y_mut() = 7;
+    task.set_origin(origin);
+
+    let global = task.encode_to_vec();
+    let custom = task.encode_to_vec_in(alloc);
+    assert_eq!(global.as_slice(), custom.as_slice());
+
+    let mut decoded = Task::new_in(alloc);
+    decoded.merge_from(&mut custom.as_slice()).expect("decode");
+    assert_eq!(decoded.title().get(), "alloc encode");
+    assert_eq!(decoded.origin().unwrap().x(), 3);
+    assert_eq!(decoded.origin().unwrap().y(), 7);
+}
+
+#[test]
 fn task_fields_roundtrip() {
     let mut task = Task::new();
     task.title_mut().set("Write docs");
