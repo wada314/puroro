@@ -154,7 +154,7 @@ Server::builder()
     .request_allocator(Global)
     .add_service(MyGreeter)
     .build()
-    .serve_http2(incoming)  // Incoming: first-class accept/stream trait
+    .serve_h2(incoming)  // Incoming: first-class accept/stream trait
     .await?;
 ```
 

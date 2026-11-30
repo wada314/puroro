@@ -24,14 +24,14 @@ where
     /// Bind `addr` and serve over HTTP/2, spawning one task per TCP connection.
     ///
     /// For `!Send` request allocators, accept on the owning task and call
-    /// [`serve_http2_connection`](Self::serve_http2_connection) instead.
-    pub async fn serve_http2(self, addr: SocketAddr) -> Result<(), H2Error> {
+    /// [`serve_h2_connection`](Self::serve_h2_connection) instead.
+    pub async fn serve_h2(self, addr: SocketAddr) -> Result<(), H2Error> {
         let listener = TcpListener::bind(addr).await?;
         loop {
             let (tcp, _) = listener.accept().await?;
             let server = self.clone();
             ::tokio::spawn(async move {
-                if let Err(e) = serve_http2_connection_spawned(tcp, server).await {
+                if let Err(e) = serve_h2_connection_spawned(tcp, server).await {
                     ::std::eprintln!("puroro-rpc h2 connection error: {e}");
                 }
             });
@@ -49,7 +49,7 @@ where
     /// `AReq` need not be `Send`: keep the allocator on this task, build the
     /// server with it, then call this. The connection is polled in-task with
     /// stream body I/O (via `select!` on [`Connection::accept`]).
-    pub async fn serve_http2_connection(&self, tcp: TcpStream) -> Result<(), H2Error> {
+    pub async fn serve_h2_connection(&self, tcp: TcpStream) -> Result<(), H2Error> {
         let mut conn = h2_server::handshake(tcp).await?;
         loop {
             match conn.accept().await {
@@ -63,8 +63,8 @@ where
     }
 }
 
-/// Like [`Server::serve_http2_connection`], but spawns each unary (needs `Send`).
-async fn serve_http2_connection_spawned<AReq, S>(
+/// Like [`Server::serve_h2_connection`], but spawns each unary (needs `Send`).
+async fn serve_h2_connection_spawned<AReq, S>(
     tcp: TcpStream,
     server: Server<AReq, S>,
 ) -> Result<(), H2Error>
