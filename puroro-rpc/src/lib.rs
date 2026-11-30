@@ -12,7 +12,7 @@ pub use crate::frame::{FrameError, decode_frame, encode_frame};
 pub use crate::metadata::{InvalidMetadata, Metadata};
 pub use crate::request::Request;
 pub use crate::response::Response;
-pub use crate::server::{Builder, NoRequestAlloc, Server, UnaryService};
+pub use crate::server::{Builder, Server, UnaryService};
 pub use crate::status::{Code, Status};
 pub use crate::unary::UnaryOutcome;
 

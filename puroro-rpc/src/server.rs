@@ -8,21 +8,19 @@ use crate::unary::{UnaryOutcome, call_unary};
 use ::allocator_api2::alloc::Allocator;
 use ::puroro::Message;
 
-/// Marker for [`Builder`] before [`Builder::request_allocator`] is called.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct NoRequestAlloc;
-
 /// Builds a [`Server`] with a request allocator, then a service.
+///
+/// Start as [`Builder<()>`] via [`Server::builder`]; `()` is only a type-state
+/// marker (it is not an [`Allocator`]), so [`add_service`](Self::add_service)
+/// is unavailable until [`request_allocator`](Builder::request_allocator).
 #[derive(Debug, Clone)]
 pub struct Builder<AReq> {
     request_alloc: AReq,
 }
 
-impl Builder<NoRequestAlloc> {
+impl Builder<()> {
     pub fn new() -> Self {
-        Self {
-            request_alloc: NoRequestAlloc,
-        }
+        Self { request_alloc: () }
     }
 
     /// Sets the allocator cloned for each request decode (`AReq`).
@@ -34,7 +32,7 @@ impl Builder<NoRequestAlloc> {
     }
 }
 
-impl Default for Builder<NoRequestAlloc> {
+impl Default for Builder<()> {
     fn default() -> Self {
         Self::new()
     }
@@ -63,8 +61,8 @@ pub struct Server<AReq, S> {
     service: S,
 }
 
-impl Server<NoRequestAlloc, ()> {
-    pub fn builder() -> Builder<NoRequestAlloc> {
+impl Server<(), ()> {
+    pub fn builder() -> Builder<()> {
         Builder::new()
     }
 }
