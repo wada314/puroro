@@ -564,10 +564,10 @@ fn render_module_body(
         impl<A: Allocator + ::core::clone::Clone> OneofEncodable<A>
             for #storage_name<A, ::puroro_rt::Eager>
         {
-            fn encoded_len<P, U: UnknownStore<A>>(
+            fn encoded_len<P, U: UnknownStore<A>, CA: Allocator + ::core::clone::Clone>(
                 &self,
                 common: &MessageCommon<P, A, U>,
-                ctx: &mut ::puroro_rt::EncodeCtx,
+                ctx: &mut ::puroro_rt::EncodeCtx<CA>,
             ) -> usize
             where
                 MessageCommon<P, A, U>: MessageCommonBits + MessageCommonAlloc<Alloc = A>,
@@ -577,10 +577,15 @@ fn render_module_body(
                 }
             }
 
-            fn encode_raw<P, U: UnknownStore<A>, B: BufMut>(
+            fn encode_raw<
+                P,
+                U: UnknownStore<A>,
+                B: BufMut,
+                CA: Allocator + ::core::clone::Clone,
+            >(
                 &self,
                 common: &MessageCommon<P, A, U>,
-                ctx: &mut ::puroro_rt::EncodeCtx,
+                ctx: &mut ::puroro_rt::EncodeCtx<CA>,
                 buf: &mut B,
             ) where
                 MessageCommon<P, A, U>: MessageCommonBits + MessageCommonAlloc<Alloc = A>,

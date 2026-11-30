@@ -341,23 +341,27 @@ where
     A: Allocator,
     K::Element<A>: Eq + Hash,
 {
-    fn encoded_len(&self, _common: &MessageCommon<P, A>, ctx: &mut EncodeCtx) -> usize {
+    fn encoded_len<CA: Allocator + Clone>(
+        &self,
+        _common: &MessageCommon<P, A>,
+        ctx: &mut EncodeCtx<CA>,
+    ) -> usize {
         let mut n = 0;
         for (key, value) in &self.storage {
-            let payload = entry_payload_len::<K, V, A>(key, value, ctx);
+            let payload = entry_payload_len::<K, V, A, _>(key, value, ctx);
             n += encode::encoded_len_len_field(field_number_const::<FIELD>(), payload);
         }
         n
     }
 
-    fn encode_raw<B: BufMut>(
+    fn encode_raw<CA: Allocator + Clone, B: BufMut>(
         &self,
         _common: &MessageCommon<P, A>,
-        ctx: &mut EncodeCtx,
+        ctx: &mut EncodeCtx<CA>,
         buf: &mut B,
     ) {
         for (key, value) in &self.storage {
-            encode_map_entry::<K, V, A, B>(field_number_const::<FIELD>(), key, value, ctx, buf);
+            encode_map_entry::<K, V, A, B, _>(field_number_const::<FIELD>(), key, value, ctx, buf);
         }
     }
 }
@@ -704,7 +708,7 @@ mod tests {
 
         // Second merge of key=1 overwrites.
         let mut one = BytesMut::new();
-        encode_map_entry::<ProtoInt32, ProtoInt32, Global, _>(
+        encode_map_entry::<ProtoInt32, ProtoInt32, Global, _, _>(
             field_number_const::<7>(),
             &1,
             &99,

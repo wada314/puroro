@@ -126,19 +126,19 @@ pub trait OneofDeallocate<C> {
 /// a bit-packed `bool` whose value lives in the message bitfield.
 pub trait OneofEncodable<A: Allocator> {
     /// Wire byte length of this active variant.
-    fn encoded_len<P, U: UnknownStore<A>>(
+    fn encoded_len<P, U: UnknownStore<A>, CA: Allocator + Clone>(
         &self,
         common: &MessageCommon<P, A, U>,
-        ctx: &mut EncodeCtx,
+        ctx: &mut EncodeCtx<CA>,
     ) -> usize
     where
         MessageCommon<P, A, U>: MessageCommonBits + MessageCommonAlloc<Alloc = A>;
 
     /// Encodes this active variant.
-    fn encode_raw<P, U: UnknownStore<A>, B: BufMut>(
+    fn encode_raw<P, U: UnknownStore<A>, B: BufMut, CA: Allocator + Clone>(
         &self,
         common: &MessageCommon<P, A, U>,
-        ctx: &mut EncodeCtx,
+        ctx: &mut EncodeCtx<CA>,
         buf: &mut B,
     ) where
         MessageCommon<P, A, U>: MessageCommonBits + MessageCommonAlloc<Alloc = A>;
@@ -478,16 +478,20 @@ where
     A: Allocator,
     U: UnknownStore<A>,
 {
-    fn encoded_len(&self, common: &MessageCommon<Pb, A, U>, ctx: &mut EncodeCtx) -> usize {
+    fn encoded_len<CA: Allocator + Clone>(
+        &self,
+        common: &MessageCommon<Pb, A, U>,
+        ctx: &mut EncodeCtx<CA>,
+    ) -> usize {
         self.as_ref()
             .map(|v| v.encoded_len(common, ctx))
             .unwrap_or(0)
     }
 
-    fn encode_raw<B: BufMut>(
+    fn encode_raw<CA: Allocator + Clone, B: BufMut>(
         &self,
         common: &MessageCommon<Pb, A, U>,
-        ctx: &mut EncodeCtx,
+        ctx: &mut EncodeCtx<CA>,
         buf: &mut B,
     ) {
         if let Some(v) = self.as_ref() {

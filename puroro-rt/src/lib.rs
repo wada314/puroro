@@ -71,7 +71,10 @@ pub use fields::wire::{
     LazyBytesGet, LazyBytesLen, LazyBytesSlot, LazyLenStore, LazyStringGet, LazyStringLen,
     LazyStringSlot, WireOrSsoKind, WireOrSsoSlot,
 };
-pub use message_encode::{EncodeCtx, MessageEncode, encode_message, encode_message_to_vec};
+pub use message_encode::{
+    EncodeCtx, MessageEncode, encode_message, encode_message_in, encode_message_to_vec,
+    encode_message_to_vec_in,
+};
 pub use message_merge::{MessageMerge, merge_message};
 #[cfg(feature = "lazy")]
 pub use message_record::LazyRecordApply;

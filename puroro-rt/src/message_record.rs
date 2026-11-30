@@ -24,9 +24,13 @@ use crate::fields::shared::{
     FieldVisitorMut, MessageBindingMut, MessageCommon, UnknownStore,
 };
 use crate::fields::slot_index::{BindField, BindFieldMut, HasField};
-use crate::message_encode::{EncodeCtx, MessageEncode, encode_message, encode_message_to_vec};
+use crate::message_encode::{
+    EncodeCtx, MessageEncode, encode_message, encode_message_in, encode_message_to_vec,
+    encode_message_to_vec_in,
+};
 use crate::message_merge::{MessageMerge, merge_message};
 use crate::{CloneIn, DeallocateIn, DefaultIn};
+use ::allocator_api2::vec::Vec as AllocVec;
 
 /// Field payload of one generated message.
 ///
@@ -488,13 +492,13 @@ where
     F: RecordFields<A, Eager, Unknown = U> + EagerRecordFields<A>,
     F::Bits: Clone,
 {
-    fn encoded_len(&self, ctx: &mut EncodeCtx) -> usize {
+    fn encoded_len<CA: Allocator + Clone>(&self, ctx: &mut EncodeCtx<CA>) -> usize {
         let mut v = EncodedLenVisitor::new(&self.common, ctx);
         let _ = self.fields.visit_fields(&mut v);
         v.len + UnknownStore::as_bytes(&*self.common.unknown_fields).len()
     }
 
-    fn encode_raw<B: BufMut>(&self, ctx: &mut EncodeCtx, buf: &mut B) {
+    fn encode_raw<CA: Allocator + Clone, B: BufMut>(&self, ctx: &mut EncodeCtx<CA>, buf: &mut B) {
         let _ = self
             .fields
             .visit_fields(&mut EncodeRawVisitor::new(&self.common, ctx, buf));
@@ -512,7 +516,7 @@ where
     F: RecordFields<A, Lazy<A, W>, Unknown = U> + LazyRecordApply<A, W>,
     F::Bits: Clone,
 {
-    fn encoded_len(&self, _ctx: &mut EncodeCtx) -> usize {
+    fn encoded_len<CA: Allocator + Clone>(&self, _ctx: &mut EncodeCtx<CA>) -> usize {
         self.prepare_policy();
         if U::PRESERVES_UNRECOGNIZED {
             self.common.lazy.scan.body_len()
@@ -522,7 +526,7 @@ where
         }
     }
 
-    fn encode_raw<B: BufMut>(&self, _ctx: &mut EncodeCtx, buf: &mut B) {
+    fn encode_raw<CA: Allocator + Clone, B: BufMut>(&self, _ctx: &mut EncodeCtx<CA>, buf: &mut B) {
         self.prepare_policy();
         let scan = &self.common.lazy.scan;
         let wrote = if U::PRESERVES_UNRECOGNIZED {
@@ -702,6 +706,31 @@ where
     encode_message_to_vec(message)
 }
 
+fn message_encode_in<F, A, L, U, B>(message: &Record<F, A, L, U>, alloc: A, buf: &mut B)
+where
+    A: Allocator + Clone,
+    L: MessageScan<A>,
+    U: UnknownStore<A>,
+    F: RecordFields<A, L, Unknown = U>,
+    F::Bits: Clone,
+    B: BufMut,
+    Record<F, A, L, U>: MessageEncode,
+{
+    encode_message_in(message, alloc, buf);
+}
+
+fn message_encode_vec_in<F, A, L, U>(message: &Record<F, A, L, U>, alloc: A) -> AllocVec<u8, A>
+where
+    A: Allocator + Clone,
+    L: MessageScan<A>,
+    U: UnknownStore<A>,
+    F: RecordFields<A, L, Unknown = U>,
+    F::Bits: Clone,
+    Record<F, A, L, U>: MessageEncode,
+{
+    encode_message_to_vec_in(message, alloc)
+}
+
 impl<F, A, U> Message for Record<F, A, Eager, U>
 where
     A: Allocator + Clone,
@@ -723,8 +752,22 @@ where
         message_encode(self, buf);
     }
 
+    fn encode_in<B: BufMut>(&self, alloc: A, buf: &mut B)
+    where
+        A: Clone,
+    {
+        message_encode_in(self, alloc, buf);
+    }
+
     fn encode_to_vec(&self) -> Vec<u8> {
         message_encode_vec(self)
+    }
+
+    fn encode_to_vec_in(&self, alloc: A) -> AllocVec<u8, A>
+    where
+        A: Clone,
+    {
+        message_encode_vec_in(self, alloc)
     }
 
     fn merge_from<B: Buf>(&mut self, buf: &mut B) -> Result<(), DecodeError>
@@ -769,8 +812,22 @@ where
         message_encode(self, buf);
     }
 
+    fn encode_in<Out: BufMut>(&self, alloc: A, buf: &mut Out)
+    where
+        A: Clone,
+    {
+        message_encode_in(self, alloc, buf);
+    }
+
     fn encode_to_vec(&self) -> Vec<u8> {
         message_encode_vec(self)
+    }
+
+    fn encode_to_vec_in(&self, alloc: A) -> AllocVec<u8, A>
+    where
+        A: Clone,
+    {
+        message_encode_vec_in(self, alloc)
     }
 
     fn merge_from<In: Buf>(&mut self, buf: &mut In) -> Result<(), DecodeError>
@@ -953,12 +1010,22 @@ macro_rules! forward_record {
             for $name<A>
         {
             #[inline]
-            fn encoded_len(&self, ctx: &mut $crate::EncodeCtx) -> usize {
+            fn encoded_len<CA: ::allocator_api2::alloc::Allocator + ::core::clone::Clone>(
+                &self,
+                ctx: &mut $crate::EncodeCtx<CA>,
+            ) -> usize {
                 $crate::MessageEncode::encoded_len(&self.record, ctx)
             }
 
             #[inline]
-            fn encode_raw<Out: ::bytes::BufMut>(&self, ctx: &mut $crate::EncodeCtx, buf: &mut Out) {
+            fn encode_raw<
+                CA: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
+                Out: ::bytes::BufMut,
+            >(
+                &self,
+                ctx: &mut $crate::EncodeCtx<CA>,
+                buf: &mut Out,
+            ) {
                 $crate::MessageEncode::encode_raw(&self.record, ctx, buf)
             }
         }
@@ -1007,8 +1074,27 @@ macro_rules! forward_record {
             }
 
             #[inline]
+            fn encode_in<Out: ::bytes::BufMut>(&self, alloc: A, buf: &mut Out)
+            where
+                A: ::core::clone::Clone,
+            {
+                ::puroro::Message::encode_in(&self.record, alloc, buf)
+            }
+
+            #[inline]
             fn encode_to_vec(&self) -> ::std::vec::Vec<u8> {
                 ::puroro::Message::encode_to_vec(&self.record)
+            }
+
+            #[inline]
+            fn encode_to_vec_in(
+                &self,
+                alloc: A,
+            ) -> ::allocator_api2::vec::Vec<u8, A>
+            where
+                A: ::core::clone::Clone,
+            {
+                ::puroro::Message::encode_to_vec_in(&self.record, alloc)
             }
 
             #[inline]
@@ -1180,12 +1266,22 @@ macro_rules! forward_record {
         > $crate::MessageEncode for $name<A, P>
         {
             #[inline]
-            fn encoded_len(&self, ctx: &mut $crate::EncodeCtx) -> usize {
+            fn encoded_len<CA: ::allocator_api2::alloc::Allocator + ::core::clone::Clone>(
+                &self,
+                ctx: &mut $crate::EncodeCtx<CA>,
+            ) -> usize {
                 $crate::MessageEncode::encoded_len(&self.record, ctx)
             }
 
             #[inline]
-            fn encode_raw<Out: ::bytes::BufMut>(&self, ctx: &mut $crate::EncodeCtx, buf: &mut Out) {
+            fn encode_raw<
+                CA: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
+                Out: ::bytes::BufMut,
+            >(
+                &self,
+                ctx: &mut $crate::EncodeCtx<CA>,
+                buf: &mut Out,
+            ) {
                 $crate::MessageEncode::encode_raw(&self.record, ctx, buf)
             }
         }
@@ -1242,8 +1338,27 @@ macro_rules! forward_record {
             }
 
             #[inline]
+            fn encode_in<Out: ::bytes::BufMut>(&self, alloc: A, buf: &mut Out)
+            where
+                A: ::core::clone::Clone,
+            {
+                ::puroro::Message::encode_in(&self.record, alloc, buf)
+            }
+
+            #[inline]
             fn encode_to_vec(&self) -> ::std::vec::Vec<u8> {
                 ::puroro::Message::encode_to_vec(&self.record)
+            }
+
+            #[inline]
+            fn encode_to_vec_in(
+                &self,
+                alloc: A,
+            ) -> ::allocator_api2::vec::Vec<u8, A>
+            where
+                A: ::core::clone::Clone,
+            {
+                ::puroro::Message::encode_to_vec_in(&self.record, alloc)
             }
 
             #[inline]

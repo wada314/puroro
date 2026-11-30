@@ -215,25 +215,45 @@ mod tests {
     }
 
     impl MessageEncode for Counts {
-        fn encoded_len(&self, ctx: &mut EncodeCtx) -> usize {
+        fn encoded_len<CA: Allocator + Clone>(&self, ctx: &mut EncodeCtx<CA>) -> usize {
             let mut n = 0;
             if self.a != 0 {
-                n +=
-                    encoded_len_field::<ProtoInt32, Global>(self.a, field_number_const::<1>(), ctx);
+                n += encoded_len_field::<ProtoInt32, Global, _>(
+                    self.a,
+                    field_number_const::<1>(),
+                    ctx,
+                );
             }
             if self.b != 0 {
-                n +=
-                    encoded_len_field::<ProtoInt32, Global>(self.b, field_number_const::<3>(), ctx);
+                n += encoded_len_field::<ProtoInt32, Global, _>(
+                    self.b,
+                    field_number_const::<3>(),
+                    ctx,
+                );
             }
             n
         }
 
-        fn encode_raw<B: BufMut>(&self, ctx: &mut EncodeCtx, buf: &mut B) {
+        fn encode_raw<CA: Allocator + Clone, B: BufMut>(
+            &self,
+            ctx: &mut EncodeCtx<CA>,
+            buf: &mut B,
+        ) {
             if self.a != 0 {
-                encode_field::<ProtoInt32, Global, B>(self.a, field_number_const::<1>(), ctx, buf);
+                encode_field::<ProtoInt32, Global, B, _>(
+                    self.a,
+                    field_number_const::<1>(),
+                    ctx,
+                    buf,
+                );
             }
             if self.b != 0 {
-                encode_field::<ProtoInt32, Global, B>(self.b, field_number_const::<3>(), ctx, buf);
+                encode_field::<ProtoInt32, Global, B, _>(
+                    self.b,
+                    field_number_const::<3>(),
+                    ctx,
+                    buf,
+                );
             }
         }
     }

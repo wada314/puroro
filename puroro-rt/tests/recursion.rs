@@ -5,6 +5,7 @@
 //! uses a self-referential [`Nest`] message type.
 
 use ::allocator_api2::alloc::{Allocator, Global};
+use ::allocator_api2::vec::Vec as AllocVec;
 use ::bitvec::array::BitArray;
 use ::bitvec::order::Lsb0;
 use ::bytes::Buf;
@@ -62,12 +63,12 @@ impl<A: Allocator + Clone> ::unmanaged::DeallocateIn<A> for Nest<A> {
 }
 
 impl<A: Allocator + Clone> MessageEncode for Nest<A> {
-    fn encoded_len(&self, ctx: &mut EncodeCtx) -> usize {
+    fn encoded_len<CA: Allocator + Clone>(&self, ctx: &mut EncodeCtx<CA>) -> usize {
         let c = &self._common;
         self.child.encoded_len(c, ctx) + c.unknown_fields.len()
     }
 
-    fn encode_raw<B: BufMut>(&self, ctx: &mut EncodeCtx, buf: &mut B) {
+    fn encode_raw<CA: Allocator + Clone, B: BufMut>(&self, ctx: &mut EncodeCtx<CA>, buf: &mut B) {
         let c = &self._common;
         self.child.encode_raw(c, ctx, buf);
         buf.put_slice(&c.unknown_fields);
@@ -122,8 +123,22 @@ impl<A: Allocator + Clone> Message for Nest<A> {
         ::puroro_rt::encode_message(self, buf)
     }
 
+    fn encode_in<B: BufMut>(&self, alloc: A, buf: &mut B)
+    where
+        A: Clone,
+    {
+        ::puroro_rt::encode_message_in(self, alloc, buf)
+    }
+
     fn encode_to_vec(&self) -> Vec<u8> {
         ::puroro_rt::encode_message_to_vec(self)
+    }
+
+    fn encode_to_vec_in(&self, alloc: A) -> AllocVec<u8, A>
+    where
+        A: Clone,
+    {
+        ::puroro_rt::encode_message_to_vec_in(self, alloc)
     }
 
     fn merge_from<B: Buf>(&mut self, buf: &mut B) -> Result<(), DecodeError> {

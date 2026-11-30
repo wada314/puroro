@@ -1,6 +1,7 @@
 //! The [`Message`] trait shared by every generated protobuf message.
 
 use ::allocator_api2::alloc::Allocator;
+use ::allocator_api2::vec::Vec as AllocVec;
 use ::bytes::{Buf, BufMut};
 
 use crate::error::DecodeError;
@@ -73,16 +74,35 @@ pub trait Message: Sized {
     /// Appends the encoded message body to `buf`.
     ///
     /// The caller owns the destination buffer (and thus its allocator /
-    /// capacity strategy). Generated impls forward to
-    /// `puroro_rt::encode_message`.
+    /// capacity strategy). Nested LEN length caching uses the [`Global`]
+    /// allocator. Generated impls forward to `puroro_rt::encode_message`.
+    /// Prefer [`encode_in`](Self::encode_in) when the encode scratch should use
+    /// the same allocator as the message.
+    ///
+    /// [`Global`]: allocator_api2::alloc::Global
     fn encode<B: BufMut>(&self, buf: &mut B);
 
-    /// Encodes into a new `Vec<u8>`.
+    /// Like [`encode`](Self::encode), but builds the nested LEN length cache
+    /// with `alloc`. Generated impls forward to `puroro_rt::encode_message_in`.
+    fn encode_in<B: BufMut>(&self, alloc: Self::Alloc, buf: &mut B)
+    where
+        Self::Alloc: Clone;
+
+    /// Encodes into a new `Vec<u8>` on the global allocator.
     ///
     /// Generated impls forward to `puroro_rt::encode_message_to_vec` (pre-sizes
     /// via `encoded_len`). Prefer this over [`encode`](Self::encode) into an
-    /// empty `Vec` when allocating a fresh buffer.
+    /// empty `Vec` when allocating a fresh buffer. For a custom allocator, use
+    /// [`encode_to_vec_in`](Self::encode_to_vec_in).
     fn encode_to_vec(&self) -> Vec<u8>;
+
+    /// Encodes into a new allocator-aware `Vec<u8, Self::Alloc>`.
+    ///
+    /// `alloc` is used for the output buffer and for the nested LEN length
+    /// cache. Generated impls forward to `puroro_rt::encode_message_to_vec_in`.
+    fn encode_to_vec_in(&self, alloc: Self::Alloc) -> AllocVec<u8, Self::Alloc>
+    where
+        Self::Alloc: Clone;
 
     /// Convenience: encodes into [`bytes::Bytes`] via [`encode_to_vec`](Self::encode_to_vec).
     fn encode_to_bytes(&self) -> ::bytes::Bytes {
