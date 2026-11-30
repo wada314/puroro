@@ -53,15 +53,17 @@ impl Channel {
         // Wait until the connection can accept a new stream.
         poll_fn(|cx| sender.poll_ready(cx)).await?;
 
-        let mut builder = Request::builder()
-            .method(Method::POST)
-            .uri(path)
-            .header(header::CONTENT_TYPE, GRPC_CONTENT_TYPE)
-            .header("te", "trailers");
-        for (name, value) in request_headers.as_header_map().iter() {
-            builder = builder.header(name, value);
-        }
-        let request = builder.body(()).map_err(H2Error::from)?;
+        let request = {
+            let mut builder = Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(header::CONTENT_TYPE, GRPC_CONTENT_TYPE)
+                .header("te", "trailers");
+            for (name, value) in request_headers.as_header_map().iter() {
+                builder = builder.header(name, value);
+            }
+            builder.body(()).map_err(H2Error::from)?
+        };
 
         let (response_fut, mut send_stream) = sender.send_request(request, false)?;
         send_stream.send_data(framed_request, true)?;
