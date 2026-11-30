@@ -73,6 +73,11 @@ struct GenerateOptions {
     tonic_client: bool,
     /// Emit `{service}_server` modules when [`Self::tonic`] is on.
     tonic_server: bool,
+    /// Emit allocator-aware `{service}_rpc` / `{service}_rpc_client` modules.
+    ///
+    /// Off by default (`puroro-rpc` is experimental / `publish = false`).
+    /// Pass `--puroro_opt=rpc=true` (or bare `rpc`) to opt in.
+    rpc: bool,
 }
 
 fn parse_generate_options(parameter: Option<&str>) -> Result<GenerateOptions> {
@@ -83,6 +88,7 @@ fn parse_generate_options(parameter: Option<&str>) -> Result<GenerateOptions> {
         tonic: true,
         tonic_client: true,
         tonic_server: true,
+        rpc: false,
     };
     let Some(raw) = parameter else {
         return Ok(options);
@@ -93,9 +99,11 @@ fn parse_generate_options(parameter: Option<&str>) -> Result<GenerateOptions> {
             continue;
         }
         let Some((key, value)) = part.split_once('=') else {
-            // Bare `lazy` opts in without a value.
+            // Bare `lazy` / `rpc` opt in without a value.
             if part == "lazy" {
                 options.lazy = true;
+            } else if part == "rpc" {
+                options.rpc = true;
             }
             continue;
         };
@@ -113,6 +121,8 @@ fn parse_generate_options(parameter: Option<&str>) -> Result<GenerateOptions> {
             options.tonic_client = parse_bool_flag(key, value)?;
         } else if key == "tonic_server" {
             options.tonic_server = parse_bool_flag(key, value)?;
+        } else if key == "rpc" {
+            options.rpc = parse_bool_flag(key, value)?;
         }
     }
     Ok(options)
@@ -163,8 +173,10 @@ fn parse_crate_name(value: &str) -> Result<String> {
 /// `protoc` overwrites this file on every run. Dependency requirements come
 /// from [`GENERATED_DEPENDENCIES`]. When `lazy` is on, `puroro-rt` enables its
 /// experimental `lazy` feature. When `with_tonic` is on, an optional `tonic`
-/// dependency and feature gate the generated stub modules.
-fn cargo_manifest(crate_name: &str, lazy: bool, with_tonic: bool) -> ResponseFile {
+/// dependency and feature gate the generated stub modules. When `with_rpc` is
+/// on, a bare `rpc` feature gates `{service}_rpc` modules; consumers add a
+/// `puroro-rpc` dependency themselves (`publish = false` until a crates.io cut).
+fn cargo_manifest(crate_name: &str, lazy: bool, with_tonic: bool, with_rpc: bool) -> ResponseFile {
     let mut dependencies = String::new();
     for dep in GENERATED_DEPENDENCIES {
         if dep.name == "puroro-rt" && lazy {
@@ -194,6 +206,16 @@ tonic = [\"dep:tonic\", \"puroro/tonic\"]
     } else {
         ""
     };
+    let rpc_feature = if with_rpc {
+        "\
+# Enable generated `{service}_rpc` / `{service}_rpc_client` modules.
+# Add a `puroro-rpc` dependency yourself (workspace path / git); the crate is
+# not on crates.io yet (`publish = false`).
+rpc = []
+"
+    } else {
+        ""
+    };
     ResponseFile {
         name: "Cargo.toml".to_owned(),
         content: format!(
@@ -218,7 +240,7 @@ default = []
 # Embed encoded `FileDescriptorSet` (raw CodeGeneratorRequest.proto_file bodies)
 # as `descriptors::FILE_DESCRIPTOR_SET`. `Message::FULL_NAME` needs no feature.
 descriptors = []
-{tonic_feature}
+{tonic_feature}{rpc_feature}
 [dependencies]
 {dependencies}"
         ),
@@ -268,12 +290,23 @@ pub fn generate(request: &CodegenRequest) -> Result<CodeGeneratorResponse> {
 
     let storage = plan_message_storage(&file_set);
     let tonic_emit = options.tonic_emit();
-    let mut emitted_services = false;
+    let mut emitted_tonic = false;
+    let mut emitted_rpc = false;
     for file in &targets {
-        if tonic_emit.is_some() && file.services().next().is_some() {
-            emitted_services = true;
+        let has_services = file.services().next().is_some();
+        if tonic_emit.is_some() && has_services {
+            emitted_tonic = true;
         }
-        forest.install_file(prepare_file(file, &storage, options.lazy, tonic_emit)?);
+        if options.rpc && has_services {
+            emitted_rpc = true;
+        }
+        forest.install_file(prepare_file(
+            file,
+            &storage,
+            options.lazy,
+            tonic_emit,
+            options.rpc,
+        )?);
     }
 
     let file_descriptor_set = encode_file_descriptor_set(&request.proto_file_raw)?;
@@ -287,7 +320,12 @@ pub fn generate(request: &CodegenRequest) -> Result<CodeGeneratorResponse> {
     let file = files
         .pop()
         .ok_or_else(|| Error::internal("layout produced no files"))?;
-    let manifest = cargo_manifest(&options.crate_name, options.lazy, emitted_services);
+    let manifest = cargo_manifest(
+        &options.crate_name,
+        options.lazy,
+        emitted_tonic,
+        emitted_rpc,
+    );
     Ok(CodeGeneratorResponse::from_files(vec![file, manifest]))
 }
 
@@ -1345,6 +1383,88 @@ mod tests {
             !manifest.content.contains("tonic ="),
             "no tonic dep when neither stub side emits: {}",
             manifest.content
+        );
+    }
+
+    #[test]
+    fn rpc_false_by_default_skips_companion_modules() {
+        let request = greeter_service_request();
+        let response = generate(&request).expect("generate default");
+        let lib = response
+            .files
+            .iter()
+            .find(|f| f.name == "lib.rs")
+            .expect("lib.rs");
+        assert!(
+            !lib.content.contains("greeter_rpc"),
+            "rpc modules are opt-in"
+        );
+        assert!(!lib.content.contains("greeter_rpc_client"));
+        assert!(!lib.content.contains("cfg(feature = \"rpc\")"));
+        let manifest = response
+            .files
+            .iter()
+            .find(|f| f.name == "Cargo.toml")
+            .expect("Cargo.toml");
+        assert!(
+            !manifest.content.contains("\nrpc ="),
+            "no rpc feature without opt-in: {}",
+            manifest.content
+        );
+    }
+
+    #[test]
+    fn rpc_true_emits_companion_modules() {
+        let mut request = greeter_service_request();
+        request.meta.parameter = Some("tonic=false,rpc=true".into());
+        let response = generate(&request).expect("generate with rpc=true");
+        let lib = response
+            .files
+            .iter()
+            .find(|f| f.name == "lib.rs")
+            .expect("lib.rs");
+        assert!(
+            lib.content.contains("greeter_rpc"),
+            "missing greeter_rpc module: {}",
+            lib.content
+        );
+        assert!(
+            lib.content.contains("greeter_rpc_client"),
+            "missing greeter_rpc_client"
+        );
+        assert!(
+            lib.content.contains("cfg(feature = \"rpc\")"),
+            "rpc modules should be cfg-gated"
+        );
+        assert!(
+            lib.content.contains("::puroro_rpc::RoutedService"),
+            "server should implement RoutedService"
+        );
+        assert!(
+            lib.content.contains("/helloworld.Greeter/SayHello"),
+            "unary path should be registered"
+        );
+        assert!(
+            !lib.content.contains("PuroroCodec"),
+            "tonic stubs stay off when tonic=false"
+        );
+        assert!(
+            !lib.content.contains("greeter_client"),
+            "tonic greeter_client stays off when tonic=false"
+        );
+        let manifest = response
+            .files
+            .iter()
+            .find(|f| f.name == "Cargo.toml")
+            .expect("Cargo.toml");
+        assert!(
+            manifest.content.contains("rpc = []"),
+            "manifest should declare bare rpc feature: {}",
+            manifest.content
+        );
+        assert!(
+            !manifest.content.contains("tonic ="),
+            "no tonic dep when tonic=false"
         );
     }
 

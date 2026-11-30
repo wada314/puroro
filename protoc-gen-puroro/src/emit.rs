@@ -40,6 +40,7 @@ mod message;
 mod oneof;
 mod parse;
 mod service;
+mod service_rpc;
 mod type_path;
 
 /// Crate-level inner attributes (`//!` / `/*!` header and clippy allows).
@@ -100,7 +101,8 @@ pub(crate) struct PreparedFile {
     enums: Vec<PreparedEnum>,
     /// File-level messages — e.g. `[PreparedMessage` for `Foo]`.
     messages: Vec<PreparedMessage>,
-    /// cfg-gated tonic `{service}_client` / `{service}_server` modules.
+    /// cfg-gated tonic `{service}_client` / `{service}_server` and optional
+    /// `{service}_rpc` / `{service}_rpc_client` modules.
     service_items: Vec<Item>,
 }
 
@@ -167,15 +169,22 @@ pub(crate) fn prepare_file(
     storage: &MessageStoragePlan,
     emit_lazy: bool,
     tonic: Option<TonicEmitOptions>,
+    emit_rpc: bool,
 ) -> Result<PreparedFile> {
     let mut service_items = Vec::new();
-    if let Some(tonic) = tonic {
-        for service in file.services() {
+    for service in file.services() {
+        if let Some(tonic) = tonic {
             service_items.extend(service::render_service_items(
                 service,
                 file.package(),
                 tonic.build_client,
                 tonic.build_server,
+            )?);
+        }
+        if emit_rpc {
+            service_items.extend(service_rpc::render_rpc_service_items(
+                service,
+                file.package(),
             )?);
         }
     }
