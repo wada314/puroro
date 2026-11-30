@@ -824,6 +824,7 @@ dependencies = [
  "http",
  "puroro",
  "puroro-sample-generated",
+ "thiserror 2.0.19",
 ]
 
 [[package]]

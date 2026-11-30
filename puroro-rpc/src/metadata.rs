@@ -1,8 +1,7 @@
 //! HTTP/2 header / trailer map for the gRPC-facing surface.
 
-use ::core::fmt;
 use ::http::{HeaderMap, HeaderName, HeaderValue};
-use ::std::error::Error;
+use ::thiserror::Error;
 
 /// Headers or trailers. Thin wrapper; the concrete map is [`HeaderMap`].
 #[derive(Debug, Clone, Default)]
@@ -54,13 +53,6 @@ impl From<HeaderMap> for Metadata {
 }
 
 /// Name or value was not a valid HTTP header.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("invalid gRPC metadata name or value")]
 pub struct InvalidMetadata;
-
-impl fmt::Display for InvalidMetadata {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "invalid gRPC metadata name or value")
-    }
-}
-
-impl Error for InvalidMetadata {}

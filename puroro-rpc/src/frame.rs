@@ -2,38 +2,22 @@
 
 use crate::status::{Code, Status};
 use ::bytes::{Buf, BufMut};
-use ::core::fmt;
-use ::std::error::Error;
+use ::thiserror::Error;
 
 /// Compressed-flag + big-endian length prefix.
 pub const HEADER_LEN: usize = 5;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum FrameError {
+    #[error("truncated gRPC frame header")]
     TruncatedHeader,
+    #[error("truncated gRPC payload: expected {expected}, got {got}")]
     TruncatedPayload { expected: usize, got: usize },
+    #[error("compressed gRPC frames are not supported yet")]
     CompressedNotSupported,
+    #[error("trailing bytes after gRPC frame ({remaining})")]
     TrailingBytes { remaining: usize },
 }
-
-impl fmt::Display for FrameError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::TruncatedHeader => write!(f, "truncated gRPC frame header"),
-            Self::TruncatedPayload { expected, got } => {
-                write!(f, "truncated gRPC payload: expected {expected}, got {got}")
-            }
-            Self::CompressedNotSupported => {
-                write!(f, "compressed gRPC frames are not supported yet")
-            }
-            Self::TrailingBytes { remaining } => {
-                write!(f, "trailing bytes after gRPC frame ({remaining})")
-            }
-        }
-    }
-}
-
-impl Error for FrameError {}
 
 impl From<FrameError> for Status {
     fn from(value: FrameError) -> Self {
