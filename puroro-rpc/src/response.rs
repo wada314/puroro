@@ -2,8 +2,8 @@
 
 use crate::metadata::Metadata;
 
-/// A response message plus optional header metadata (trailers for status are
-/// produced by the unary layer).
+/// A response message plus optional initial gRPC response headers.
+/// Trailers (`grpc-status` / `grpc-message`) are produced by the unary layer.
 #[derive(Debug)]
 pub struct Response<M> {
     metadata: Metadata,

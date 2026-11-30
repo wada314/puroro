@@ -3,8 +3,8 @@
 use crate::metadata::Metadata;
 use ::puroro::Message;
 
-/// A decoded request message plus per-RPC metadata and the allocator used to
-/// build the message.
+/// A decoded request message plus inbound gRPC call metadata (request headers)
+/// and the allocator used to build the message.
 #[derive(Debug)]
 pub struct Request<M>
 where

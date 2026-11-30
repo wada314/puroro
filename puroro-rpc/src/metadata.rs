@@ -1,9 +1,15 @@
-//! HTTP/2 header / trailer map for the gRPC-facing surface.
+//! gRPC call metadata: custom key/value pairs carried on an RPC.
+//!
+//! In gRPC over HTTP/2 these are HTTP headers on the request, initial response
+//! headers, or trailing headers (`grpc-status` / `grpc-message` live here too
+//! when used as trailers). This type is the map wrapper for that payload; it is
+//! not message-field metadata or protobuf options.
 
 use ::http::{HeaderMap, HeaderName, HeaderValue};
 use ::thiserror::Error;
 
-/// Headers or trailers. Thin wrapper; the concrete map is [`HeaderMap`].
+/// Custom metadata for one gRPC call (request headers, response headers, or
+/// trailers). Thin wrapper; the concrete map is [`HeaderMap`].
 #[derive(Debug, Clone, Default)]
 pub struct Metadata {
     inner: HeaderMap,

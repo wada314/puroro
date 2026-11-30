@@ -11,12 +11,14 @@ use ::http::{HeaderName, HeaderValue};
 use ::puroro::Message;
 use ::std::vec::Vec;
 
-/// Result of a unary call: response headers, framed body, and trailers
+/// Result of a unary call: initial response headers, framed body, and trailers
 /// (including `grpc-status` / `grpc-message`).
 #[derive(Debug, Clone)]
 pub struct UnaryOutcome {
+    /// Initial response headers (gRPC call metadata before the data frame).
     pub headers: Metadata,
     pub body: Bytes,
+    /// Trailing headers for this call (`grpc-status`, optional `grpc-message`, …).
     pub trailers: Metadata,
 }
 
