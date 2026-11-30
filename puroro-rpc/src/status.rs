@@ -4,7 +4,13 @@ use ::core::fmt;
 use ::std::error::Error;
 use ::std::string::String;
 
-/// Canonical gRPC status code (numeric wire value).
+/// Canonical gRPC status code (numeric wire value of `grpc-status`).
+///
+/// Numbers and names match [`google.rpc.Code`] and the gRPC status-codes guide:
+/// - <https://github.com/googleapis/googleapis/blob/master/google/rpc/code.proto>
+/// - <https://grpc.io/docs/guides/status-codes/>
+///
+/// [`google.rpc.Code`]: https://github.com/googleapis/googleapis/blob/master/google/rpc/code.proto
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub enum Code {
