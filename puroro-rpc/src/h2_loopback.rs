@@ -118,7 +118,7 @@ async fn loopback_global_unary() {
     };
 
     let client_task = async move {
-        let mut client = Channel::connect(format!("http://{addr}"))
+        let client = Channel::connect(format!("http://{addr}"))
             .await
             .expect("connect");
         let mut req = Point::new();
@@ -156,7 +156,7 @@ async fn loopback_bump_server_global_client() {
     };
 
     let client = async move {
-        let mut client = Channel::connect(format!("http://{addr}"))
+        let client = Channel::connect(format!("http://{addr}"))
             .await
             .expect("connect");
         let mut req = Point::new();
@@ -171,6 +171,100 @@ async fn loopback_bump_server_global_client() {
         let reply = Point::<Global>::decode(payload).expect("decode");
         assert_eq!(reply.x(), 10);
         assert_eq!(reply.y(), 12);
+        drop(client);
+    };
+
+    tokio::join!(server, client);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn loopback_global_concurrent_streams() {
+    let (listener, addr) = bind_loopback().await;
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(PointEchoService)
+        .build();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        server.serve_h2_connection(tcp).await.expect("serve conn");
+    };
+
+    let client_task = async move {
+        let client = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+
+        let mut req_a = Point::new();
+        *req_a.x_mut() = 1;
+        *req_a.y_mut() = 2;
+        let mut req_b = Point::new();
+        *req_b.x_mut() = 3;
+        *req_b.y_mut() = 4;
+
+        let (outcome_a, outcome_b) = tokio::join!(
+            client.unary(ECHO_PATH, Metadata::new(), frame_point(&req_a)),
+            client.unary(ECHO_PATH, Metadata::new(), frame_point(&req_b)),
+        );
+        let outcome_a = outcome_a.expect("unary a");
+        let outcome_b = outcome_b.expect("unary b");
+        assert_eq!(outcome_a.grpc_status_code(), Code::Ok);
+        assert_eq!(outcome_b.grpc_status_code(), Code::Ok);
+
+        let reply_a = Point::<Global>::decode(decode_frame(&outcome_a.body).expect("frame a"))
+            .expect("decode a");
+        let reply_b = Point::<Global>::decode(decode_frame(&outcome_b.body).expect("frame b"))
+            .expect("decode b");
+        assert_eq!((reply_a.x(), reply_a.y()), (11, 12));
+        assert_eq!((reply_b.x(), reply_b.y()), (13, 14));
+        drop(client);
+    };
+
+    tokio::join!(server_task, client_task);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn loopback_bump_concurrent_streams() {
+    let (listener, addr) = bind_loopback().await;
+
+    let server = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut bump = Bump::new();
+        let server = Server::builder()
+            .request_allocator(&bump)
+            .add_service(PointEchoBumpToGlobal)
+            .build();
+        server.serve_h2_connection(tcp).await.expect("serve conn");
+        bump.reset();
+    };
+
+    let client = async move {
+        let client = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+
+        let mut req_a = Point::new();
+        *req_a.x_mut() = 5;
+        *req_a.y_mut() = 6;
+        let mut req_b = Point::new();
+        *req_b.x_mut() = 7;
+        *req_b.y_mut() = 8;
+
+        let (outcome_a, outcome_b) = tokio::join!(
+            client.unary(ECHO_PATH, Metadata::new(), frame_point(&req_a)),
+            client.unary(ECHO_PATH, Metadata::new(), frame_point(&req_b)),
+        );
+        let outcome_a = outcome_a.expect("unary a");
+        let outcome_b = outcome_b.expect("unary b");
+        assert_eq!(outcome_a.grpc_status_code(), Code::Ok);
+        assert_eq!(outcome_b.grpc_status_code(), Code::Ok);
+
+        let reply_a = Point::<Global>::decode(decode_frame(&outcome_a.body).expect("frame a"))
+            .expect("decode a");
+        let reply_b = Point::<Global>::decode(decode_frame(&outcome_b.body).expect("frame b"))
+            .expect("decode b");
+        assert_eq!((reply_a.x(), reply_a.y()), (10, 12));
+        assert_eq!((reply_b.x(), reply_b.y()), (14, 16));
         drop(client);
     };
 

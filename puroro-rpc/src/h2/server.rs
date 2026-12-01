@@ -10,7 +10,9 @@ use ::bytes::{Bytes, BytesMut};
 use ::h2::server::{self as h2_server, SendResponse};
 use ::h2::{RecvStream, server::Connection};
 use ::http::{Request, Response, header};
+use ::std::future::poll_fn;
 use ::std::net::SocketAddr;
+use ::std::task::Poll;
 use ::tokio::io::{AsyncRead, AsyncWrite};
 use ::tokio::net::{TcpListener, TcpStream};
 
@@ -47,17 +49,41 @@ where
     /// Run HTTP/2 unary streams for one TCP connection without spawning tasks.
     ///
     /// `AReq` need not be `Send`: keep the allocator on this task, build the
-    /// server with it, then call this. The connection is polled in-task with
-    /// stream body I/O (via `select!` on [`Connection::accept`]).
+    /// server with it, then call this. Concurrent streams on the connection are
+    /// accepted and their bodies are read concurrently; completed unaries are
+    /// dispatched one at a time on this task (sync handlers).
     pub async fn serve_h2_connection(&self, tcp: TcpStream) -> Result<(), H2Error> {
         let mut conn = h2_server::handshake(tcp).await?;
+        let mut inflight: Vec<InFlight> = Vec::new();
+        let mut accepting = true;
+
         loop {
-            match conn.accept().await {
-                Some(Ok((request, respond))) => {
-                    handle_unary_stream(&mut conn, request, respond, self).await?;
+            if !accepting && inflight.is_empty() {
+                return Ok(());
+            }
+
+            match next_connection_event(&mut conn, &mut inflight, accepting).await? {
+                ConnectionEvent::Accepted(accepted) => {
+                    let (request, respond) = *accepted;
+                    inflight.push(InFlight::from_request(request, respond));
                 }
-                Some(Err(e)) => return Err(e.into()),
-                None => return Ok(()),
+                ConnectionEvent::BodyChunk { index, chunk } => {
+                    let stream = &mut inflight[index];
+                    let len = chunk.len();
+                    stream.buf.extend_from_slice(&chunk);
+                    stream
+                        .body
+                        .flow_control()
+                        .release_capacity(len)
+                        .map_err(H2Error::from)?;
+                }
+                ConnectionEvent::BodyEnd { index } => {
+                    let stream = inflight.swap_remove(index);
+                    complete_unary(stream, self)?;
+                }
+                ConnectionEvent::AcceptClosed => {
+                    accepting = false;
+                }
             }
         }
     }
@@ -85,25 +111,85 @@ where
     Ok(())
 }
 
-async fn handle_unary_stream<T, AReq, S>(
+struct InFlight {
+    path: String,
+    metadata: Metadata,
+    body: RecvStream,
+    respond: SendResponse<Bytes>,
+    buf: BytesMut,
+}
+
+impl InFlight {
+    fn from_request(request: Request<RecvStream>, respond: SendResponse<Bytes>) -> Self {
+        let path = request.uri().path().to_owned();
+        let metadata = Metadata::from(request.headers().clone());
+        let body = request.into_body();
+        Self {
+            path,
+            metadata,
+            body,
+            respond,
+            buf: BytesMut::new(),
+        }
+    }
+}
+
+enum ConnectionEvent {
+    Accepted(Box<(Request<RecvStream>, SendResponse<Bytes>)>),
+    BodyChunk { index: usize, chunk: Bytes },
+    BodyEnd { index: usize },
+    AcceptClosed,
+}
+
+async fn next_connection_event<T>(
     conn: &mut Connection<T, Bytes>,
-    request: Request<RecvStream>,
-    mut respond: SendResponse<Bytes>,
-    server: &Server<AReq, S>,
-) -> Result<(), H2Error>
+    inflight: &mut [InFlight],
+    accepting: bool,
+) -> Result<ConnectionEvent, H2Error>
 where
     T: AsyncRead + AsyncWrite + Unpin,
+{
+    poll_fn(|cx| {
+        // Prefer draining existing stream bodies so flow-control windows move.
+        for (index, stream) in inflight.iter_mut().enumerate() {
+            if let Poll::Ready(ready) = stream.body.poll_data(cx) {
+                return match ready {
+                    Some(Ok(chunk)) => Poll::Ready(Ok(ConnectionEvent::BodyChunk { index, chunk })),
+                    Some(Err(e)) => Poll::Ready(Err(e.into())),
+                    None => Poll::Ready(Ok(ConnectionEvent::BodyEnd { index })),
+                };
+            }
+        }
+
+        // Always poll accept so the connection drives flow-control and writes.
+        match conn.poll_accept(cx) {
+            Poll::Ready(Some(Ok((request, respond)))) => {
+                Poll::Ready(Ok(ConnectionEvent::Accepted(Box::new((request, respond)))))
+            }
+            Poll::Ready(Some(Err(e))) => Poll::Ready(Err(e.into())),
+            Poll::Ready(None) => {
+                if accepting {
+                    Poll::Ready(Ok(ConnectionEvent::AcceptClosed))
+                } else {
+                    // Already closed; body polls above registered wakers if needed.
+                    Poll::Pending
+                }
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await
+}
+
+fn complete_unary<AReq, S>(mut stream: InFlight, server: &Server<AReq, S>) -> Result<(), H2Error>
+where
     AReq: Allocator + Clone,
     S: RoutedService<AReq>,
 {
-    let path = request.uri().path().to_owned();
-    let metadata = Metadata::from(request.headers().clone());
-    let mut body = request.into_body();
-    let framed = read_body_driven(conn, &mut body).await?;
-
-    let outcome = server.handle_unary(&path, metadata, &framed);
+    let framed = stream.buf.freeze();
+    let outcome = server.handle_unary(&stream.path, stream.metadata, &framed);
     let response = build_response(&outcome)?;
-    let mut send = respond.send_response(response, false)?;
+    let mut send = stream.respond.send_response(response, false)?;
     if !outcome.body.is_empty() {
         send.send_data(outcome.body, false)?;
     }
@@ -159,55 +245,4 @@ async fn read_body(body: &mut RecvStream) -> Result<Bytes, H2Error> {
             .map_err(H2Error::from)?;
     }
     Ok(buf.freeze())
-}
-
-/// Read a stream body while polling `conn.accept()` so the HTTP/2 connection
-/// keeps making progress (window updates, DATA frames).
-async fn read_body_driven<T>(
-    conn: &mut Connection<T, Bytes>,
-    body: &mut RecvStream,
-) -> Result<Bytes, H2Error>
-where
-    T: AsyncRead + AsyncWrite + Unpin,
-{
-    let mut buf = BytesMut::new();
-    loop {
-        ::tokio::select! {
-            biased;
-            chunk = body.data() => {
-                match chunk {
-                    Some(Ok(chunk)) => {
-                        let len = chunk.len();
-                        buf.extend_from_slice(&chunk);
-                        body.flow_control()
-                            .release_capacity(len)
-                            .map_err(H2Error::from)?;
-                    }
-                    Some(Err(e)) => return Err(e.into()),
-                    None => return Ok(buf.freeze()),
-                }
-            }
-            accepted = conn.accept() => {
-                match accepted {
-                    // Another stream during an in-flight unary: reject for v1.
-                    Some(Ok((_req, mut respond))) => {
-                        let response = Response::builder()
-                            .status(200)
-                            .header(header::CONTENT_TYPE, GRPC_CONTENT_TYPE)
-                            .body(())
-                            .map_err(H2Error::from)?;
-                        let mut send = respond.send_response(response, false)?;
-                        let mut trailers = ::http::HeaderMap::new();
-                        trailers.insert(
-                            ::http::HeaderName::from_static("grpc-status"),
-                            ::http::HeaderValue::from_static("8"), // resource exhausted
-                        );
-                        send.send_trailers(trailers)?;
-                    }
-                    Some(Err(e)) => return Err(e.into()),
-                    None => return Ok(buf.freeze()),
-                }
-            }
-        }
-    }
 }

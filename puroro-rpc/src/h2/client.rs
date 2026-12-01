@@ -50,7 +50,7 @@ impl Channel {
     ///
     /// Does not allocate protobuf messages — callers encode/decode with their `A`.
     pub async fn unary(
-        &mut self,
+        &self,
         path: &str,
         request_headers: Metadata,
         framed_request: Bytes,

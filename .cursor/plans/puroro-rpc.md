@@ -300,7 +300,10 @@ paths.
 2. **Core unary over mock transport** — traits + framing + `Request`/`Response`
    + hand-written Greeter; tests 1–6, 8.
 3. **Codegen `rpc` feature** — emit `greeter_rpc` / `greeter_rpc_client`; fixture.
-4. **Convenience `h2`** — `serve` / `connect`; tests 10–11.
+4. **Convenience `h2`** — `serve_h2` / `serve_h2_connection` / `connect`;
+   tests 10–11. `serve_h2_connection` multiplexes concurrent HTTP/2 stream
+   body I/O in-task (no reject-on-second-stream); handlers still run
+   sequentially on that task.
 5. **Server-streaming** — extend traits + tests 12.
 6. **Docs** — user-facing notes in DESIGN/README (not only `.cursor/plans`);
    tonic section stays “no custom alloc on tonic stubs”.
