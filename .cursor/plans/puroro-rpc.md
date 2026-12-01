@@ -317,6 +317,15 @@ paths.
 6. **Docs** — user-facing notes in DESIGN/README (not only `.cursor/plans`);
    tonic section stays “no custom alloc on tonic stubs”.
 
+## Known follow-ups (after phase 4)
+
+- **`serve_h2_connection` stalls sibling streams during sync handlers.** Body
+  assembly is multiplexed, but once a unary is complete, `serve_unary` runs to
+  completion before the connection is polled again. A slow/sync handler can
+  stop flow-control release for other in-flight streams. Fine for phase 4
+  (handlers are sync by design); overlapping / deferred handler dispatch is
+  future work — do not advertise true concurrent dispatch on the bump path.
+
 ## Decisions locked
 
 1. tonic stubs unchanged (`Global` only); companion is separate.

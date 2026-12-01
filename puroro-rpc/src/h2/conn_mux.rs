@@ -92,16 +92,21 @@ where
             }
 
             // Keep polling accept so the HTTP/2 connection drives reads/writes.
+            // `Ready(None)` means h2's connection is fully closed (`poll_closed`
+            // ready). Bodies still `Pending` after that will not be woken — fail
+            // instead of parking forever.
             match self.conn.poll_accept(cx) {
                 Poll::Ready(Some(Ok((request, respond)))) => {
                     Poll::Ready(Ok(ConnEvent::Accepted(Box::new((request, respond)))))
                 }
                 Poll::Ready(Some(Err(e))) => Poll::Ready(Err(e.into())),
                 Poll::Ready(None) => {
-                    if self.accepting {
+                    if self.inflight.is_empty() {
                         Poll::Ready(Ok(ConnEvent::AcceptClosed))
                     } else {
-                        Poll::Pending
+                        Poll::Ready(Err(H2Error::message(
+                            "HTTP/2 connection closed with incomplete request streams",
+                        )))
                     }
                 }
                 Poll::Pending => Poll::Pending,

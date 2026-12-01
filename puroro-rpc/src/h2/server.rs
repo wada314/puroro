@@ -44,6 +44,11 @@ where
 /// `AReq` need not be `Send`: keep the allocator on this task. Concurrent
 /// HTTP/2 streams are multiplexed in [`Http2UnaryConn`]; each completed HTTP
 /// body becomes a [`UnaryIncoming`] and is dispatched with `AReq`.
+///
+/// Handlers run sequentially on this task: while `serve_unary` is in a sync
+/// handler, the connection is not polled, so sibling-stream flow-control does
+/// not advance. That stall is accepted for phase 4; overlapping handler
+/// dispatch is future work (see `.cursor/plans/puroro-rpc.md`).
 pub async fn serve_h2_connection<AReq, S>(
     server: &Server<AReq, S>,
     tcp: TcpStream,

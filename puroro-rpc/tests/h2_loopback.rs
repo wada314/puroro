@@ -11,8 +11,10 @@ use ::puroro_rpc::{
 };
 use ::puroro_sample_generated::Point;
 use ::std::net::SocketAddr;
+use ::std::time::Duration;
 use ::std::vec::Vec;
 use ::tokio::net::TcpListener;
+use ::tokio::time::timeout;
 
 const ECHO_PATH: &str = "/sample.PointEcho/Echo";
 
@@ -274,4 +276,56 @@ async fn loopback_bump_concurrent_streams() {
     };
 
     tokio::join!(server, client);
+}
+
+/// Peer closes the TCP connection while a request body is still incomplete.
+/// `serve_h2_connection` must surface an error instead of hanging on Pending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn incomplete_body_on_peer_close_errors() {
+    use ::h2::client as h2_client;
+    use ::http::{Method, Request, header};
+    use ::tokio::net::TcpStream;
+
+    let (listener, addr) = bind_loopback().await;
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(PointEchoService)
+        .build();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        h2::serve_h2_connection(&server, tcp).await
+    };
+
+    let client_task = async move {
+        let tcp = TcpStream::connect(addr).await.expect("connect");
+        let (mut sender, conn) = h2_client::handshake(tcp).await.expect("handshake");
+        let conn_task = tokio::spawn(async move {
+            let _ = conn.await;
+        });
+
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(ECHO_PATH)
+            .header(header::CONTENT_TYPE, "application/grpc")
+            .header("te", "trailers")
+            .body(())
+            .expect("request");
+        let (_response, mut send_stream) = sender.send_request(request, false).expect("send");
+        // Partial DATA, no end-stream — then drop the connection.
+        send_stream
+            .send_data(Bytes::from_static(&[0, 0, 0, 0, 2, 1]), false)
+            .expect("partial data");
+        drop(sender);
+        drop(send_stream);
+        drop(conn_task);
+    };
+
+    let serve = timeout(Duration::from_secs(2), server_task);
+    let (serve_result, _) = tokio::join!(serve, client_task);
+    let serve_result = serve_result.expect("serve timed out (hung on closed connection)");
+    assert!(
+        serve_result.is_err(),
+        "expected error for incomplete streams, got {serve_result:?}"
+    );
 }
