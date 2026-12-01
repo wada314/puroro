@@ -6,9 +6,10 @@
 //! as `&Bump`. Handlers stay sync so work can run on the worker that owns `A`.
 //!
 //! Core surface: gRPC framing, [`Request`] / [`Response`] / [`Status`],
-//! type-state [`Server`], [`RoutedService`]. Feature `h2` adds dial/listen so
-//! those same `AReq` values reach a real HTTP/2 socket (`Server::serve_h2` /
-//! `h2::Channel` under feature `h2`). Prefer tonic if you only need `Global`.
+//! type-state [`Server`], [`RoutedService`], and [`UnaryIncoming`] (one inbound
+//! HTTP/2-stream-shaped unary). Feature `h2` is only a TCP/`h2`-crate adapter
+//! onto that surface (`h2::serve_h2_connection`, `h2::Channel`). Prefer tonic
+//! if you only need `Global`.
 //!
 //! Public entry points are re-exported below. Modules themselves are private.
 //! Prefer [`Server::builder`] over constructing [`Builder`] directly.
@@ -20,6 +21,7 @@ pub use crate::response::Response;
 pub use crate::server::{Builder, Server};
 pub use crate::service::{RoutedService, invoke_unary};
 pub use crate::status::{Code, Status};
+pub use crate::transport::UnaryIncoming;
 pub use crate::unary::UnaryOutcome;
 
 mod frame;
@@ -29,6 +31,7 @@ mod response;
 mod server;
 mod service;
 mod status;
+mod transport;
 mod unary;
 
 #[cfg(feature = "h2")]

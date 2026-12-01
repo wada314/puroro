@@ -7,9 +7,11 @@ use crate::response::Response;
 use crate::server::Server;
 use crate::service::{RoutedService, invoke_unary};
 use crate::status::{Code, Status};
+use crate::transport::UnaryIncoming;
 use crate::unary::UnaryOutcome;
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bumpalo::Bump;
+use ::bytes::Bytes;
 use ::core::marker::PhantomData;
 use ::core::mem;
 use ::core::ptr;
@@ -460,4 +462,59 @@ fn client_request_new_helper_global() {
         mem::size_of_val(request.get_ref().allocator()),
         mem::size_of::<Global>()
     );
+}
+
+/// In-memory [`UnaryIncoming`]: no TCP; response captured for assertions.
+struct MockIncoming<'a> {
+    path: String,
+    metadata: Metadata,
+    body: Bytes,
+    captured: &'a mut Option<UnaryOutcome>,
+}
+
+impl UnaryIncoming for MockIncoming<'_> {
+    type Error = ();
+
+    fn path(&self) -> &str {
+        &self.path
+    }
+
+    fn metadata(&self) -> &Metadata {
+        &self.metadata
+    }
+
+    fn body(&self) -> &[u8] {
+        &self.body
+    }
+
+    fn respond(self, outcome: UnaryOutcome) -> Result<(), Self::Error> {
+        *self.captured = Some(outcome);
+        Ok(())
+    }
+}
+
+#[test]
+fn serve_unary_mock_incoming_writes_trailers() {
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(PointEchoService)
+        .build();
+
+    let mut req = Point::new();
+    *req.x_mut() = 1;
+    *req.y_mut() = 2;
+    let framed = frame_point(&req);
+    let mut captured = None;
+    server
+        .serve_unary(MockIncoming {
+            path: ECHO_PATH.to_owned(),
+            metadata: Metadata::new(),
+            body: Bytes::from(framed),
+            captured: &mut captured,
+        })
+        .expect("serve_unary");
+    let out = captured.expect("responded");
+    assert_eq!(out.grpc_status_code(), Code::Ok);
+    let reply = Point::<Global>::decode(decode_frame(&out.body).unwrap()).unwrap();
+    assert_eq!((reply.x(), reply.y()), (11, 12));
 }

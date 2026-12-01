@@ -1,4 +1,4 @@
-//! HTTP/2 client channel for unary gRPC calls.
+//! Feature `h2` client adapter: dial TCP + HTTP/2, exchange framed unary bytes.
 
 use super::error::H2Error;
 use crate::metadata::Metadata;
@@ -11,11 +11,11 @@ use ::tokio::net::TcpStream;
 
 const GRPC_CONTENT_TYPE: &str = "application/grpc";
 
-/// Client handle over one HTTP/2 connection.
+/// Convenience client over one HTTP/2 TCP connection.
 ///
-/// Speaks framed bytes only: choose `A` when encoding the request and when
-/// decoding [`UnaryOutcome::body`](crate::UnaryOutcome::body). That keeps
-/// `AReq` / `AResp` off the transport type (same split as the server).
+/// Not the first-class transport surface — dial/`h2` only. Speaks framed bytes;
+/// choose `A` when encoding the request and when decoding
+/// [`UnaryOutcome::body`](crate::UnaryOutcome::body).
 pub struct Channel {
     sender: SendRequest<Bytes>,
 }

@@ -1,7 +1,8 @@
-//! Type-state server builder and sync unary dispatch over buffered frames.
+//! Type-state server builder and sync unary dispatch over the transport surface.
 
 use crate::metadata::Metadata;
 use crate::service::RoutedService;
+use crate::transport::UnaryIncoming;
 use crate::unary::UnaryOutcome;
 use ::allocator_api2::alloc::Allocator;
 
@@ -66,8 +67,9 @@ where
 
 /// Sync gRPC server value: shared request allocator + one routed service.
 ///
-/// Concrete HTTP/2 listen is a later `h2` feature. This type dispatches a
-/// complete unary body (mock / buffered transport) through [`RoutedService`].
+/// Core entry is [`serve_unary`](Self::serve_unary) / [`handle_unary`](Self::handle_unary)
+/// over an abstract inbound HTTP stream ([`UnaryIncoming`]). TCP listen/dial
+/// belongs in feature `h2`, not on this type.
 #[derive(Debug, Clone)]
 pub struct Server<AReq, S> {
     request_alloc: AReq,
@@ -92,7 +94,25 @@ where
     AReq: Allocator + Clone,
     S: RoutedService<AReq>,
 {
+    /// Dispatch one inbound unary HTTP stream: decode with `AReq`, run the
+    /// routed handler, write the [`UnaryOutcome`] (including trailers).
+    pub fn serve_unary<I>(&self, incoming: I) -> Result<(), I::Error>
+    where
+        I: UnaryIncoming,
+    {
+        let outcome = self.handle_unary(
+            incoming.path(),
+            incoming.metadata().clone(),
+            incoming.body(),
+        );
+        incoming.respond(outcome)
+    }
+
     /// Handles one unary RPC for `path` over a complete uncompressed gRPC frame.
+    ///
+    /// Prefer [`serve_unary`](Self::serve_unary) when the caller owns an
+    /// [`UnaryIncoming`] that can write the response. This method remains for
+    /// buffered / mock tests that only need the [`UnaryOutcome`] value.
     pub fn handle_unary(
         &self,
         path: &str,

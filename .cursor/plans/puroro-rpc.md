@@ -1,8 +1,9 @@
 # puroro-rpc — allocator-aware gRPC companion
 
-Status: **design locked**; **phase 4 in flight** — convenience feature `h2`
-(`h2` crate + Tokio): [`serve`](../../puroro-rpc/src/h2/server.rs) /
-[`Channel::connect`](../../puroro-rpc/src/h2/client.rs), loopback tests 10–11.
+Status: **design locked**; **phase 4 in flight** — core [`UnaryIncoming`] /
+`Server::serve_unary`; convenience feature `h2` is TCP adapter only
+([`serve_h2_connection`](../../puroro-rpc/src/h2/server.rs) /
+[`Channel::connect`](../../puroro-rpc/src/h2/client.rs)), loopback tests 10–11.
 Phases 2–3 on master. Next after merge: server-streaming (test 12), then docs.
 
 Depends on: [service-rpc-stub-codegen.md — tonic vs allocator-first](service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).
@@ -300,11 +301,12 @@ paths.
 2. **Core unary over mock transport** — traits + framing + `Request`/`Response`
    + hand-written Greeter; tests 1–6, 8.
 3. **Codegen `rpc` feature** — emit `greeter_rpc` / `greeter_rpc_client`; fixture.
-4. **Convenience `h2`** — `serve_h2` / `serve_h2_connection` / `connect`;
-   tests 10–11. Concurrent HTTP/2 stream body assembly for the `!Send` path
-   lives in `h2/conn_mux.rs` (HTTP/`Bytes` only); `AReq` enters only at gRPC
-   dispatch in `h2/server.rs`. Do not pull `hyper` just to tidy that loop
-   until the first-class transport trait needs it.
+4. **Convenience `h2`** — TCP adapter only: `h2::serve_h2` /
+   `h2::serve_h2_connection` / `h2::Channel::connect`; tests 10–11.
+   Core dispatch is [`Server::serve_unary`](../../puroro-rpc/src/server.rs) over
+   [`UnaryIncoming`](../../puroro-rpc/src/transport.rs) (no `TcpStream` in
+   core). Concurrent HTTP/2 stream body assembly for the `!Send` path lives in
+   `h2/conn_mux.rs` (HTTP/`Bytes` only); `AReq` enters at gRPC dispatch.
 5. **Server-streaming** — extend traits + tests 12.
 6. **Docs** — user-facing notes in DESIGN/README (not only `.cursor/plans`);
    tonic section stays “no custom alloc on tonic stubs”.

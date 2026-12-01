@@ -1,7 +1,7 @@
 //! Integration tests 10–11: HTTP/2 loopback under feature `h2`.
 
 use crate::frame::{decode_frame, encode_frame};
-use crate::h2::Channel;
+use crate::h2::{self, Channel};
 use crate::metadata::Metadata;
 use crate::response::Response;
 use crate::server::Server;
@@ -114,7 +114,9 @@ async fn loopback_global_unary() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        server.serve_h2_connection(tcp).await.expect("serve conn");
+        h2::serve_h2_connection(&server, tcp)
+            .await
+            .expect("serve conn");
     };
 
     let client_task = async move {
@@ -151,7 +153,9 @@ async fn loopback_bump_server_global_client() {
             .request_allocator(&bump)
             .add_service(PointEchoBumpToGlobal)
             .build();
-        server.serve_h2_connection(tcp).await.expect("serve conn");
+        h2::serve_h2_connection(&server, tcp)
+            .await
+            .expect("serve conn");
         bump.reset();
     };
 
@@ -187,7 +191,9 @@ async fn loopback_global_concurrent_streams() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        server.serve_h2_connection(tcp).await.expect("serve conn");
+        h2::serve_h2_connection(&server, tcp)
+            .await
+            .expect("serve conn");
     };
 
     let client_task = async move {
@@ -234,7 +240,9 @@ async fn loopback_bump_concurrent_streams() {
             .request_allocator(&bump)
             .add_service(PointEchoBumpToGlobal)
             .build();
-        server.serve_h2_connection(tcp).await.expect("serve conn");
+        h2::serve_h2_connection(&server, tcp)
+            .await
+            .expect("serve conn");
         bump.reset();
     };
 

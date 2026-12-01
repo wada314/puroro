@@ -1,14 +1,14 @@
-//! HTTP/2 dial/listen so custom `AReq` / `AResp` reach a real socket.
+//! Convenience TCP / `h2` adapter onto the first-class unary transport surface.
 //!
-//! Not a Global-only second stack — use tonic for that. Wire bytes stay
-//! allocator-agnostic; [`Server`](crate::Server) decodes with the configured
-//! `AReq`, and clients decode [`UnaryOutcome`](crate::UnaryOutcome) with
-//! whatever `A` they choose.
+//! Core gRPC dispatch is [`crate::Server::serve_unary`] over [`crate::UnaryIncoming`].
+//! This module only turns `TcpStream` / `Uri` into that shape:
 //!
-//! - [`Server::serve_h2`](crate::Server::serve_h2): spawn-per-connection when `AReq: Send + Sync`
-//! - [`Server::serve_h2_connection`](crate::Server::serve_h2_connection): one connection, any
-//!   `AReq`; multiplexes concurrent HTTP/2 streams in-task (no spawn)
-//! - [`Channel`]: connect + unary over framed bytes (trailers preserved)
+//! - [`serve_h2`] / [`serve_h2_connection`]: accept HTTP/2 streams, then
+//!   `serve_unary`
+//! - [`Channel`]: dial + unary over framed bytes (trailers preserved)
+//!
+//! Concurrent HTTP/2 stream body assembly for the `!Send` path lives in
+//! `conn_mux` (HTTP/`Bytes` only).
 
 mod client;
 mod conn_mux;
@@ -17,3 +17,4 @@ mod server;
 
 pub use client::Channel;
 pub use error::H2Error;
+pub use server::{serve_h2, serve_h2_connection};

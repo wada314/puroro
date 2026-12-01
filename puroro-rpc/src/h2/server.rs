@@ -1,10 +1,11 @@
-//! HTTP/2 server accept loop and per-connection unary dispatch.
+//! Feature `h2` adapter: TCP / `h2` crate → [`UnaryIncoming`] → gRPC.
 
 use super::conn_mux::{CompletedHttpUnary, Http2UnaryConn, read_stream_body};
 use super::error::H2Error;
 use crate::metadata::Metadata;
 use crate::server::Server;
 use crate::service::RoutedService;
+use crate::transport::UnaryIncoming;
 use crate::unary::UnaryOutcome;
 use ::allocator_api2::alloc::Allocator;
 use ::bytes::Bytes;
@@ -16,50 +17,49 @@ use ::tokio::net::{TcpListener, TcpStream};
 
 const GRPC_CONTENT_TYPE: &str = "application/grpc";
 
-impl<AReq, S> Server<AReq, S>
+/// Bind `addr` and serve over HTTP/2, spawning one Tokio task per TCP connection.
+///
+/// Adapter only: each completed HTTP/2 unary stream is handed to
+/// [`Server::serve_unary`](crate::Server::serve_unary). For `!Send` request
+/// allocators, accept TCP yourself and call [`serve_h2_connection`].
+pub async fn serve_h2<AReq, S>(server: Server<AReq, S>, addr: SocketAddr) -> Result<(), H2Error>
 where
     AReq: Allocator + Clone + Send + Sync + 'static,
     S: RoutedService<AReq> + Clone + Send + Sync + 'static,
 {
-    /// Bind `addr` and serve over HTTP/2, spawning one task per TCP connection.
-    ///
-    /// For `!Send` request allocators, accept on the owning task and call
-    /// [`serve_h2_connection`](Self::serve_h2_connection) instead.
-    pub async fn serve_h2(self, addr: SocketAddr) -> Result<(), H2Error> {
-        let listener = TcpListener::bind(addr).await?;
-        loop {
-            let (tcp, _) = listener.accept().await?;
-            let server = self.clone();
-            ::tokio::spawn(async move {
-                if let Err(e) = serve_h2_connection_spawned(tcp, server).await {
-                    ::std::eprintln!("puroro-rpc h2 connection error: {e}");
-                }
-            });
-        }
+    let listener = TcpListener::bind(addr).await?;
+    loop {
+        let (tcp, _) = listener.accept().await?;
+        let server = server.clone();
+        ::tokio::spawn(async move {
+            if let Err(e) = serve_h2_connection_spawned(tcp, server).await {
+                ::std::eprintln!("puroro-rpc h2 connection error: {e}");
+            }
+        });
     }
 }
 
-impl<AReq, S> Server<AReq, S>
+/// Drive one TCP connection's HTTP/2 streams into [`Server::serve_unary`].
+///
+/// `AReq` need not be `Send`: keep the allocator on this task. Concurrent
+/// HTTP/2 streams are multiplexed in [`Http2UnaryConn`]; each completed HTTP
+/// body becomes a [`UnaryIncoming`] and is dispatched with `AReq`.
+pub async fn serve_h2_connection<AReq, S>(
+    server: &Server<AReq, S>,
+    tcp: TcpStream,
+) -> Result<(), H2Error>
 where
     AReq: Allocator + Clone,
     S: RoutedService<AReq>,
 {
-    /// Run HTTP/2 unary streams for one TCP connection without spawning tasks.
-    ///
-    /// `AReq` need not be `Send`: keep the allocator on this task, build the
-    /// server with it, then call this. Concurrent HTTP/2 streams are multiplexed
-    /// in [`Http2UnaryConn`](super::conn_mux::Http2UnaryConn); each completed
-    /// HTTP body is dispatched here with `AReq` (sync handlers, one at a time).
-    pub async fn serve_h2_connection(&self, tcp: TcpStream) -> Result<(), H2Error> {
-        let mut conn = Http2UnaryConn::handshake(tcp).await?;
-        while let Some(completed) = conn.next_completed().await? {
-            dispatch_completed(completed, self)?;
-        }
-        Ok(())
+    let mut conn = Http2UnaryConn::handshake(tcp).await?;
+    while let Some(completed) = conn.next_completed().await? {
+        server.serve_unary(H2UnaryIncoming::from(completed))?;
     }
+    Ok(())
 }
 
-/// Like [`Server::serve_h2_connection`], but spawns each HTTP/2 stream (needs `Send`).
+/// Like [`serve_h2_connection`], but spawns one Tokio task per HTTP/2 stream.
 async fn serve_h2_connection_spawned<AReq, S>(
     tcp: TcpStream,
     server: Server<AReq, S>,
@@ -81,17 +81,43 @@ where
     Ok(())
 }
 
-fn dispatch_completed<AReq, S>(
-    completed: CompletedHttpUnary,
-    server: &Server<AReq, S>,
-) -> Result<(), H2Error>
-where
-    AReq: Allocator + Clone,
-    S: RoutedService<AReq>,
-{
-    let metadata = Metadata::from(completed.headers);
-    let outcome = server.handle_unary(&completed.path, metadata, &completed.body);
-    write_unary_outcome(completed.respond, outcome)
+/// [`UnaryIncoming`] adapter over one completed HTTP/2 unary stream from `h2`.
+struct H2UnaryIncoming {
+    path: String,
+    metadata: Metadata,
+    body: Bytes,
+    respond: SendResponse<Bytes>,
+}
+
+impl From<CompletedHttpUnary> for H2UnaryIncoming {
+    fn from(completed: CompletedHttpUnary) -> Self {
+        Self {
+            path: completed.path,
+            metadata: Metadata::from(completed.headers),
+            body: completed.body,
+            respond: completed.respond,
+        }
+    }
+}
+
+impl UnaryIncoming for H2UnaryIncoming {
+    type Error = H2Error;
+
+    fn path(&self) -> &str {
+        &self.path
+    }
+
+    fn metadata(&self) -> &Metadata {
+        &self.metadata
+    }
+
+    fn body(&self) -> &[u8] {
+        &self.body
+    }
+
+    fn respond(self, outcome: UnaryOutcome) -> Result<(), Self::Error> {
+        write_unary_outcome(self.respond, outcome)
+    }
 }
 
 async fn handle_unary_stream_detached<AReq, S>(
@@ -107,8 +133,12 @@ where
     let metadata = Metadata::from(request.headers().clone());
     let mut body = request.into_body();
     let framed = read_stream_body(&mut body).await?;
-    let outcome = server.handle_unary(&path, metadata, &framed);
-    write_unary_outcome(respond, outcome)
+    server.serve_unary(H2UnaryIncoming {
+        path,
+        metadata,
+        body: framed,
+        respond,
+    })
 }
 
 fn write_unary_outcome(
