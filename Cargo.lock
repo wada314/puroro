@@ -843,11 +843,13 @@ dependencies = [
  "allocator-api2",
  "bumpalo",
  "bytes",
+ "h2",
  "http",
  "num_enum",
  "puroro",
  "puroro-sample-generated",
  "thiserror 2.0.19",
+ "tokio",
 ]
 
 [[package]]

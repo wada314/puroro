@@ -11,6 +11,11 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+default = []
+# Concrete HTTP/2 dial/listen (`h2` + Tokio). No allocator crate pinned here.
+h2 = ["dep:h2", "dep:tokio"]
+
 [dependencies]
 allocator-api2 = "0.2"
 bytes = "1"
@@ -18,7 +23,26 @@ http = "1"
 num_enum = { version = "0.7", default-features = false }
 puroro = { path = ".." }
 thiserror = "2"
+h2 = { version = "0.4", optional = true }
+tokio = { version = "1", optional = true, default-features = false, features = [
+    "net",
+    "rt",
+    "macros",
+    "io-util",
+] }
 
 [dev-dependencies]
 bumpalo = { version = "3", features = ["allocator-api2"] }
 puroro-sample-generated = { path = "../sample-generated" }
+tokio = { version = "1", default-features = false, features = [
+    "net",
+    "rt",
+    "rt-multi-thread",
+    "macros",
+    "io-util",
+    "time",
+] }
+
+[[test]]
+name = "h2_loopback"
+required-features = ["h2"]

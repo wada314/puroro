@@ -1,10 +1,10 @@
 # puroro-rpc — allocator-aware gRPC companion
 
-Status: **design locked**; **phase 3 in flight** — `RoutedService` + opt-in
-codegen `{service}_rpc` / `{service}_rpc_client` (`--puroro_opt=rpc=true`).
-Phase 2 framing / `Server` / Global+bumpalo tests (1–6, 8) remain on master.
-Next after merge: convenience `h2` (tests 10–11). Concrete HTTP/2 library choice
-remains open.
+Status: **design locked**; **phase 4 in flight** — core [`UnaryIncoming`] /
+`Server::serve_unary`; convenience feature `h2` is TCP adapter only
+([`serve_h2_connection`](../../puroro-rpc/src/h2/server.rs) /
+[`Channel::connect`](../../puroro-rpc/src/h2/client.rs)), loopback tests 10–11.
+Phases 2–3 on master. Next after merge: server-streaming (test 12), then docs.
 
 Depends on: [service-rpc-stub-codegen.md — tonic vs allocator-first](service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).
 
@@ -22,9 +22,11 @@ Provide a gRPC client/server stack for puroro messages where:
   runtime allow it.
 - bumpalo works via `A = &Bump` (typically `!Send` / `!Sync`) on a
   worker-pinned / current-thread model.
-- The first-class I/O surface is a **minimal HTTP/2-facing trait** (only what
-  gRPC touches, including trailers / end-stream). IP/`Uri` + a concrete h2
-  library are a convenience wrapper behind a Cargo feature.
+- The first-class server I/O surface for unary is [`UnaryIncoming`]
+  (path, headers, complete request body, respond with headers/body/trailers).
+  IP/`Uri` + a concrete h2 library are a convenience wrapper behind a Cargo
+  feature. A thinner accept/open-stream trait set (for streaming) remains a
+  later phase.
 
 ## Non-goals (v1)
 
@@ -41,20 +43,21 @@ Provide a gRPC client/server stack for puroro messages where:
 
 ```text
 ┌──────────────────────────────────────────────────────────────┐
-│ Convenience (feature `h2` or similar)                        │
-│   Server::serve(SocketAddr) / Client::connect(Uri)           │
-│   Assumes a chosen HTTP/2 stack (e.g. hyper/h2)              │
+│ Convenience (feature `h2`)                                   │
+│   h2::serve_h2(SocketAddr) / h2::serve_h2_connection(Tcp)    │
+│   h2::Channel::connect(TryInto<Uri>)                         │
+│   Concrete stack: Tokio + h2 crate                           │
 └────────────────────────────┬─────────────────────────────────┘
                              │ builds impls of ↓
 ┌────────────────────────────▼─────────────────────────────────┐
-│ First-class transport surface (no concrete h2 crate)         │
-│   path, headers, trailers, body bytes, end-stream/half-close │
-│   Server accept / Client open-stream                         │
+│ First-class transport (unary, no concrete h2 crate)          │
+│   UnaryIncoming: path, headers, complete body, respond       │
+│   (trailers + end-stream on respond)                         │
 └────────────────────────────┬─────────────────────────────────┘
                              │
 ┌────────────────────────────▼─────────────────────────────────┐
 │ gRPC + puroro                                                │
-│   Framing, dispatch, Request/Response wrappers               │
+│   Framing, Server::serve_unary, Request/Response wrappers    │
 │   Decode with AReq, handler, encode with AResp               │
 │   Generated service traits (plugin feature `rpc`)            │
 └──────────────────────────────────────────────────────────────┘
@@ -137,62 +140,65 @@ Builder<AReq, S> --build()--> Server<AReq, S>
   **Bytes in / Bytes out** dispatcher boundary after encode, not at
   `Message<A>`.
 
-### Server startup (convenience)
+### Server startup (convenience `h2`)
 
 ```rust
-Server::builder()
+let server = Server::builder()
     .request_allocator(Global)
     .add_service(MyGreeter)
-    .build()
-    .serve("0.0.0.0:50051".parse()?)
-    .await?;
+    .build();
+h2::serve_h2(server, "0.0.0.0:50051".parse()?).await?;
+// !Send AReq: accept TcpStream yourself, then
+// h2::serve_h2_connection(&server, tcp).await?;
 ```
 
-### Server startup (first-class transport)
+### Server dispatch (first-class transport)
 
 ```rust
-Server::builder()
+let server = Server::builder()
     .request_allocator(Global)
     .add_service(MyGreeter)
-    .build()
-    .serve_http2(incoming)  // Incoming: first-class accept/stream trait
-    .await?;
+    .build();
+// `incoming` implements UnaryIncoming (path / headers / body / respond).
+server.serve_unary(incoming)?;
 ```
 
-### Client (convenience)
+### Client (convenience `h2`)
 
 ```rust
-let mut client = GreeterClient::connect("http://127.0.0.1:50051").await?;
-// response allocator configured on connect_in / with_response_allocator
+let channel = h2::Channel::connect("http://127.0.0.1:50051").await?;
+// Generated GreeterClient wraps Channel once client stubs land on this path.
 let mut req = HelloRequest::new_in(Global);
 req.name_mut().push_str("world");
-let reply = client.say_hello(Request::new(req)).await?.into_inner();
+let outcome = channel
+    .unary("/helloworld.Greeter/SayHello", Metadata::new(), frame)
+    .await?;
 ```
 
-Client destination for the convenience layer is a `Uri` / endpoint string
-(scheme required). `SocketAddr` alone is sugar that expands to `http://{addr}`.
+Client destination for the convenience layer is `TryInto<Uri>` (scheme
+required). A first-class client outgoing trait is deferred; `Channel` is the
+shipped h2 dial helper for now.
 
-## First-class HTTP/2-facing traits (sketch)
+## First-class transport surface (unary shipped)
 
-Surface area is intentionally small and must include what gRPC actually uses:
+Unary server I/O is [`UnaryIncoming`](../../puroro-rpc/src/transport.rs):
 
-- **Incoming (server):** `:path`, request headers, request body bytes; write
-  response headers, response body, **trailers**, and end-stream / half-close.
-- **Outgoing (client):** open stream with path + headers; write request body +
-  end-stream; read response headers, body, **trailers**.
+- **Incoming (server):** `:path`, request headers, complete request body
+  bytes; [`respond`](../../puroro-rpc/src/transport.rs) writes response
+  headers, body, **trailers**, and end-stream.
 - **Trailers:** gRPC status is normally carried as `grpc-status` /
-  `grpc-message` (and related) in **HTTP trailers**. The first-class surface
-  exposes trailers explicitly. Mapping trailers ↔ `puroro_rpc::Status` happens
-  in the gRPC layer (or a thin helper), not by pretending status lives only in
-  headers. Concrete h2 adapters must not drop trailers on the floor.
+  `grpc-message` (and related) in **HTTP trailers**. Mapping trailers ↔
+  `puroro_rpc::Status` happens in the gRPC layer. Concrete h2 adapters must
+  not drop trailers on the floor.
 - Errors mappable to gRPC `Status` / transport error.
 
-Out of trait: connection preface details, flow-control tuning, TLS, listener
-bind. Those live in the convenience `h2` feature implementation.
+Out of this trait (and of the core crate): connection accept loops,
+flow-control tuning, TLS, listener bind. Those live in the convenience `h2`
+feature (`h2::serve_h2` / `h2::serve_h2_connection` / `h2::Channel`).
 
-Prefer generics in the gRPC core (`S: Http2Incoming`) with a boxed/erased
-convenience for dyn where object safety allows. Do not pull `hyper`/`h2` into
-the default dependency set of the core crate.
+Streaming and a first-class **client** open-stream trait remain later phases;
+do not treat the old “accept / open-stream” sketch as the current public API.
+Do not pull `hyper`/`h2` into the default dependency set of the core crate.
 
 ## Codegen (names locked)
 
@@ -235,7 +241,7 @@ paths.
 
 1. **Framing round-trip** — encode/decode gRPC length-prefixed messages with
    puroro payloads under `Global`.
-2. **Unary dispatch in-memory** — mock first-class stream traits **including
+2. **Unary dispatch in-memory** — mock [`UnaryIncoming`] **including
    trailers**; call a generated (or hand-written mirror) `Greeter<Global, Global>`
    handler; assert response bytes + `grpc-status` trailers.
 3. **Unary bump request / Global response** — `AReq = &Bump`, handler builds
@@ -301,18 +307,33 @@ paths.
 2. **Core unary over mock transport** — traits + framing + `Request`/`Response`
    + hand-written Greeter; tests 1–6, 8.
 3. **Codegen `rpc` feature** — emit `greeter_rpc` / `greeter_rpc_client`; fixture.
-4. **Convenience `h2`** — `serve` / `connect`; tests 10–11.
+4. **Convenience `h2`** — TCP adapter only: `h2::serve_h2` /
+   `h2::serve_h2_connection` / `h2::Channel::connect`; tests 10–11.
+   Core dispatch is [`Server::serve_unary`](../../puroro-rpc/src/server.rs) over
+   [`UnaryIncoming`](../../puroro-rpc/src/transport.rs) (no `TcpStream` in
+   core). Concurrent HTTP/2 stream body assembly for the `!Send` path lives in
+   `h2/conn_mux.rs` (HTTP/`Bytes` only); `AReq` enters at gRPC dispatch.
 5. **Server-streaming** — extend traits + tests 12.
 6. **Docs** — user-facing notes in DESIGN/README (not only `.cursor/plans`);
    tonic section stays “no custom alloc on tonic stubs”.
+
+## Known follow-ups (after phase 4)
+
+- **`serve_h2_connection` stalls sibling streams during sync handlers.** Body
+  assembly is multiplexed, but once a unary is complete, `serve_unary` runs to
+  completion before the connection is polled again. A slow/sync handler can
+  stop flow-control release for other in-flight streams. Fine for phase 4
+  (handlers are sync by design); overlapping / deferred handler dispatch is
+  future work — do not advertise true concurrent dispatch on the bump path.
 
 ## Decisions locked
 
 1. tonic stubs unchanged (`Global` only); companion is separate.
 2. `AReq` and `AResp` are independent `Allocator + Clone` parameters.
-3. First-class connection target = minimal gRPC-facing HTTP/2 stream traits
-   (**headers + body + trailers + end-stream**); IP/`Uri` APIs wrap a concrete
-   library behind a feature.
+3. First-class unary server target = [`UnaryIncoming`]
+   (**path + headers + complete body + respond with trailers/end-stream**);
+   `h2::serve_h2` / `Uri` APIs wrap a concrete library behind a feature.
+   Broader accept/open-stream traits stay deferred until streaming.
 4. `Send` / `Sync` are properties of chosen `A` + runtime mode, not mandatory
    bounds on the core companion API.
 5. bumpalo is supported as `A = &Bump` on worker-pinned / current-thread
