@@ -5,7 +5,7 @@ use crate::descriptor::ProtoFqn;
 use crate::error::{Error, Result};
 use crate::module_tree::type_name_to_module_ident;
 use crate::resolved::{Enum, Message};
-use ::proc_macro2::{Ident, Span};
+use ::quote::format_ident;
 use ::syn::parse_quote;
 use ::syn::{Path, PathSegment};
 
@@ -18,7 +18,7 @@ pub fn fqn_to_root_path(fqn: &ProtoFqn) -> Result<Path> {
     let mut path = root_path();
     for seg in package_segments {
         path.segments
-            .push(PathSegment::from(Ident::new(seg, Span::call_site())));
+            .push(PathSegment::from(format_ident!("{}", seg)));
     }
     path.segments
         .push(PathSegment::from(escape_ident(type_name)));
@@ -59,7 +59,7 @@ pub fn fqn_to_message_lazy_path<'a>(message: &'a Message<'a>) -> Result<Path> {
 
 fn message_sibling_path<'a>(message: &'a Message<'a>, suffix: &str) -> Result<Path> {
     let mut path = parent_module_path(message)?;
-    let ident = Ident::new(&format!("{}{suffix}", message.name()), Span::call_site());
+    let ident = format_ident!("{}{suffix}", message.name());
     path.segments.push(PathSegment::from(ident));
     Ok(path)
 }
@@ -103,7 +103,7 @@ fn module_path_from_package(package: Vec<&str>, fqn: &str) -> Result<Path> {
             )));
         }
         path.segments
-            .push(PathSegment::from(Ident::new(seg, Span::call_site())));
+            .push(PathSegment::from(format_ident!("{}", seg)));
     }
     Ok(path)
 }
