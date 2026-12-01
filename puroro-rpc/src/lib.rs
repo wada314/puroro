@@ -38,7 +38,4 @@ mod unary;
 pub mod h2;
 
 #[cfg(test)]
-mod unary_alloc;
-
-#[cfg(all(test, feature = "h2"))]
-mod h2_loopback;
+mod test;

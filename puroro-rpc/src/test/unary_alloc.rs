@@ -1,6 +1,4 @@
-//! Test-only: phase-2/3 allocator matrix via [`Server`] + hand-written
-//! [`RoutedService`]. Not part of the public `puroro-rpc` API
-//! (`#[cfg(test)]` in `lib.rs`).
+//! Phase-2/3 allocator matrix via [`Server`] + hand-written [`RoutedService`].
 
 use crate::frame::{decode_frame, encode_frame};
 use crate::metadata::Metadata;
