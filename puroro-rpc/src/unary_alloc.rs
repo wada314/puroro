@@ -1,4 +1,6 @@
-//! Phase-2/3 allocator matrix via [`Server`] + hand-written [`RoutedService`].
+//! Test-only: phase-2/3 allocator matrix via [`Server`] + hand-written
+//! [`RoutedService`]. Not part of the public `puroro-rpc` API
+//! (`#[cfg(test)]` in `lib.rs`).
 
 use crate::frame::{decode_frame, encode_frame};
 use crate::metadata::Metadata;
@@ -464,37 +466,37 @@ fn client_request_new_helper_global() {
     );
 }
 
-/// In-memory [`UnaryIncoming`]: no TCP; response captured for assertions.
-struct MockIncoming<'a> {
-    path: String,
-    metadata: Metadata,
-    body: Bytes,
-    captured: &'a mut Option<UnaryOutcome>,
-}
-
-impl UnaryIncoming for MockIncoming<'_> {
-    type Error = ();
-
-    fn path(&self) -> &str {
-        &self.path
-    }
-
-    fn metadata(&self) -> &Metadata {
-        &self.metadata
-    }
-
-    fn body(&self) -> &[u8] {
-        &self.body
-    }
-
-    fn respond(self, outcome: UnaryOutcome) -> Result<(), Self::Error> {
-        *self.captured = Some(outcome);
-        Ok(())
-    }
-}
-
 #[test]
 fn serve_unary_mock_incoming_writes_trailers() {
+    /// Test-only in-memory [`UnaryIncoming`] (no TCP); captures the response.
+    struct MockIncoming<'a> {
+        path: String,
+        metadata: Metadata,
+        body: Bytes,
+        captured: &'a mut Option<UnaryOutcome>,
+    }
+
+    impl UnaryIncoming for MockIncoming<'_> {
+        type Error = ();
+
+        fn path(&self) -> &str {
+            &self.path
+        }
+
+        fn metadata(&self) -> &Metadata {
+            &self.metadata
+        }
+
+        fn body(&self) -> &[u8] {
+            &self.body
+        }
+
+        fn respond(self, outcome: UnaryOutcome) -> Result<(), Self::Error> {
+            *self.captured = Some(outcome);
+            Ok(())
+        }
+    }
+
     let server = Server::builder()
         .request_allocator(Global)
         .add_service(PointEchoService)
