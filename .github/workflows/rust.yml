@@ -25,9 +25,10 @@ jobs:
       - name: Install protoc
         run: |
           # Edition 2024 fixtures need protoc >= 32.1.
+          # GitHub Releases occasionally returns transient HTTP 618; retry.
           PROTOC_VER=32.1
           PROTOC_ZIP=protoc-${PROTOC_VER}-linux-x86_64.zip
-          curl -fsSL -o "$PROTOC_ZIP" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "$PROTOC_ZIP" \
             "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VER}/$PROTOC_ZIP"
           sudo unzip -o "$PROTOC_ZIP" -d /usr/local bin/protoc
           sudo unzip -o "$PROTOC_ZIP" -d /usr/local 'include/*'
