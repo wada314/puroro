@@ -52,7 +52,7 @@ where
                 return Ok(None);
             }
 
-            match next_event(&mut self.conn, &mut self.inflight, self.accepting).await? {
+            match self.next_event().await? {
                 ConnEvent::Accepted(accepted) => {
                     let (request, respond) = *accepted;
                     self.inflight.push(InFlight::from_request(request, respond));
@@ -76,6 +76,38 @@ where
                 }
             }
         }
+    }
+
+    async fn next_event(&mut self) -> Result<ConnEvent, H2Error> {
+        poll_fn(|cx| {
+            // Prefer draining existing HTTP/2 stream bodies so flow-control moves.
+            for (index, stream) in self.inflight.iter_mut().enumerate() {
+                if let Poll::Ready(ready) = stream.body.poll_data(cx) {
+                    return match ready {
+                        Some(Ok(chunk)) => Poll::Ready(Ok(ConnEvent::BodyChunk { index, chunk })),
+                        Some(Err(e)) => Poll::Ready(Err(e.into())),
+                        None => Poll::Ready(Ok(ConnEvent::BodyEnd { index })),
+                    };
+                }
+            }
+
+            // Keep polling accept so the HTTP/2 connection drives reads/writes.
+            match self.conn.poll_accept(cx) {
+                Poll::Ready(Some(Ok((request, respond)))) => {
+                    Poll::Ready(Ok(ConnEvent::Accepted(Box::new((request, respond)))))
+                }
+                Poll::Ready(Some(Err(e))) => Poll::Ready(Err(e.into())),
+                Poll::Ready(None) => {
+                    if self.accepting {
+                        Poll::Ready(Ok(ConnEvent::AcceptClosed))
+                    } else {
+                        Poll::Pending
+                    }
+                }
+                Poll::Pending => Poll::Pending,
+            }
+        })
+        .await
     }
 }
 
@@ -130,43 +162,4 @@ enum ConnEvent {
     BodyChunk { index: usize, chunk: Bytes },
     BodyEnd { index: usize },
     AcceptClosed,
-}
-
-async fn next_event<T>(
-    conn: &mut Connection<T, Bytes>,
-    inflight: &mut [InFlight],
-    accepting: bool,
-) -> Result<ConnEvent, H2Error>
-where
-    T: AsyncRead + AsyncWrite + Unpin,
-{
-    poll_fn(|cx| {
-        // Prefer draining existing HTTP/2 stream bodies so flow-control moves.
-        for (index, stream) in inflight.iter_mut().enumerate() {
-            if let Poll::Ready(ready) = stream.body.poll_data(cx) {
-                return match ready {
-                    Some(Ok(chunk)) => Poll::Ready(Ok(ConnEvent::BodyChunk { index, chunk })),
-                    Some(Err(e)) => Poll::Ready(Err(e.into())),
-                    None => Poll::Ready(Ok(ConnEvent::BodyEnd { index })),
-                };
-            }
-        }
-
-        // Keep polling accept so the HTTP/2 connection drives reads/writes.
-        match conn.poll_accept(cx) {
-            Poll::Ready(Some(Ok((request, respond)))) => {
-                Poll::Ready(Ok(ConnEvent::Accepted(Box::new((request, respond)))))
-            }
-            Poll::Ready(Some(Err(e))) => Poll::Ready(Err(e.into())),
-            Poll::Ready(None) => {
-                if accepting {
-                    Poll::Ready(Ok(ConnEvent::AcceptClosed))
-                } else {
-                    Poll::Pending
-                }
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    })
-    .await
 }
