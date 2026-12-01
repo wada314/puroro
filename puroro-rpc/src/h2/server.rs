@@ -1,19 +1,17 @@
 //! HTTP/2 server accept loop and per-connection unary dispatch.
 
+use super::conn_mux::{CompletedHttpUnary, Http2UnaryConn, read_stream_body};
 use super::error::H2Error;
 use crate::metadata::Metadata;
 use crate::server::Server;
 use crate::service::RoutedService;
 use crate::unary::UnaryOutcome;
 use ::allocator_api2::alloc::Allocator;
-use ::bytes::{Bytes, BytesMut};
+use ::bytes::Bytes;
+use ::h2::RecvStream;
 use ::h2::server::{self as h2_server, SendResponse};
-use ::h2::{RecvStream, server::Connection};
 use ::http::{Request, Response, header};
-use ::std::future::poll_fn;
 use ::std::net::SocketAddr;
-use ::std::task::Poll;
-use ::tokio::io::{AsyncRead, AsyncWrite};
 use ::tokio::net::{TcpListener, TcpStream};
 
 const GRPC_CONTENT_TYPE: &str = "application/grpc";
@@ -49,47 +47,19 @@ where
     /// Run HTTP/2 unary streams for one TCP connection without spawning tasks.
     ///
     /// `AReq` need not be `Send`: keep the allocator on this task, build the
-    /// server with it, then call this. Concurrent streams on the connection are
-    /// accepted and their bodies are read concurrently; completed unaries are
-    /// dispatched one at a time on this task (sync handlers).
+    /// server with it, then call this. Concurrent HTTP/2 streams are multiplexed
+    /// in [`Http2UnaryConn`](super::conn_mux::Http2UnaryConn); each completed
+    /// HTTP body is dispatched here with `AReq` (sync handlers, one at a time).
     pub async fn serve_h2_connection(&self, tcp: TcpStream) -> Result<(), H2Error> {
-        let mut conn = h2_server::handshake(tcp).await?;
-        let mut inflight: Vec<InFlight> = Vec::new();
-        let mut accepting = true;
-
-        loop {
-            if !accepting && inflight.is_empty() {
-                return Ok(());
-            }
-
-            match next_connection_event(&mut conn, &mut inflight, accepting).await? {
-                ConnectionEvent::Accepted(accepted) => {
-                    let (request, respond) = *accepted;
-                    inflight.push(InFlight::from_request(request, respond));
-                }
-                ConnectionEvent::BodyChunk { index, chunk } => {
-                    let stream = &mut inflight[index];
-                    let len = chunk.len();
-                    stream.buf.extend_from_slice(&chunk);
-                    stream
-                        .body
-                        .flow_control()
-                        .release_capacity(len)
-                        .map_err(H2Error::from)?;
-                }
-                ConnectionEvent::BodyEnd { index } => {
-                    let stream = inflight.swap_remove(index);
-                    complete_unary(stream, self)?;
-                }
-                ConnectionEvent::AcceptClosed => {
-                    accepting = false;
-                }
-            }
+        let mut conn = Http2UnaryConn::handshake(tcp).await?;
+        while let Some(completed) = conn.next_completed().await? {
+            dispatch_completed(completed, self)?;
         }
+        Ok(())
     }
 }
 
-/// Like [`Server::serve_h2_connection`], but spawns each unary (needs `Send`).
+/// Like [`Server::serve_h2_connection`], but spawns each HTTP/2 stream (needs `Send`).
 async fn serve_h2_connection_spawned<AReq, S>(
     tcp: TcpStream,
     server: Server<AReq, S>,
@@ -111,95 +81,22 @@ where
     Ok(())
 }
 
-struct InFlight {
-    path: String,
-    metadata: Metadata,
-    body: RecvStream,
-    respond: SendResponse<Bytes>,
-    buf: BytesMut,
-}
-
-impl InFlight {
-    fn from_request(request: Request<RecvStream>, respond: SendResponse<Bytes>) -> Self {
-        let path = request.uri().path().to_owned();
-        let metadata = Metadata::from(request.headers().clone());
-        let body = request.into_body();
-        Self {
-            path,
-            metadata,
-            body,
-            respond,
-            buf: BytesMut::new(),
-        }
-    }
-}
-
-enum ConnectionEvent {
-    Accepted(Box<(Request<RecvStream>, SendResponse<Bytes>)>),
-    BodyChunk { index: usize, chunk: Bytes },
-    BodyEnd { index: usize },
-    AcceptClosed,
-}
-
-async fn next_connection_event<T>(
-    conn: &mut Connection<T, Bytes>,
-    inflight: &mut [InFlight],
-    accepting: bool,
-) -> Result<ConnectionEvent, H2Error>
-where
-    T: AsyncRead + AsyncWrite + Unpin,
-{
-    poll_fn(|cx| {
-        // Prefer draining existing stream bodies so flow-control windows move.
-        for (index, stream) in inflight.iter_mut().enumerate() {
-            if let Poll::Ready(ready) = stream.body.poll_data(cx) {
-                return match ready {
-                    Some(Ok(chunk)) => Poll::Ready(Ok(ConnectionEvent::BodyChunk { index, chunk })),
-                    Some(Err(e)) => Poll::Ready(Err(e.into())),
-                    None => Poll::Ready(Ok(ConnectionEvent::BodyEnd { index })),
-                };
-            }
-        }
-
-        // Always poll accept so the connection drives flow-control and writes.
-        match conn.poll_accept(cx) {
-            Poll::Ready(Some(Ok((request, respond)))) => {
-                Poll::Ready(Ok(ConnectionEvent::Accepted(Box::new((request, respond)))))
-            }
-            Poll::Ready(Some(Err(e))) => Poll::Ready(Err(e.into())),
-            Poll::Ready(None) => {
-                if accepting {
-                    Poll::Ready(Ok(ConnectionEvent::AcceptClosed))
-                } else {
-                    // Already closed; body polls above registered wakers if needed.
-                    Poll::Pending
-                }
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    })
-    .await
-}
-
-fn complete_unary<AReq, S>(mut stream: InFlight, server: &Server<AReq, S>) -> Result<(), H2Error>
+fn dispatch_completed<AReq, S>(
+    completed: CompletedHttpUnary,
+    server: &Server<AReq, S>,
+) -> Result<(), H2Error>
 where
     AReq: Allocator + Clone,
     S: RoutedService<AReq>,
 {
-    let framed = stream.buf.freeze();
-    let outcome = server.handle_unary(&stream.path, stream.metadata, &framed);
-    let response = build_response(&outcome)?;
-    let mut send = stream.respond.send_response(response, false)?;
-    if !outcome.body.is_empty() {
-        send.send_data(outcome.body, false)?;
-    }
-    send.send_trailers(outcome.trailers.into_header_map())?;
-    Ok(())
+    let metadata = Metadata::from(completed.headers);
+    let outcome = server.handle_unary(&completed.path, metadata, &completed.body);
+    write_unary_outcome(completed.respond, outcome)
 }
 
 async fn handle_unary_stream_detached<AReq, S>(
     request: Request<RecvStream>,
-    mut respond: SendResponse<Bytes>,
+    respond: SendResponse<Bytes>,
     server: &Server<AReq, S>,
 ) -> Result<(), H2Error>
 where
@@ -209,9 +106,15 @@ where
     let path = request.uri().path().to_owned();
     let metadata = Metadata::from(request.headers().clone());
     let mut body = request.into_body();
-    let framed = read_body(&mut body).await?;
-
+    let framed = read_stream_body(&mut body).await?;
     let outcome = server.handle_unary(&path, metadata, &framed);
+    write_unary_outcome(respond, outcome)
+}
+
+fn write_unary_outcome(
+    mut respond: SendResponse<Bytes>,
+    outcome: UnaryOutcome,
+) -> Result<(), H2Error> {
     let response = build_response(&outcome)?;
     let mut send = respond.send_response(response, false)?;
     if !outcome.body.is_empty() {
@@ -232,17 +135,4 @@ fn build_response(outcome: &UnaryOutcome) -> Result<Response<()>, H2Error> {
         builder = builder.header(name, value);
     }
     builder.body(()).map_err(H2Error::from)
-}
-
-async fn read_body(body: &mut RecvStream) -> Result<Bytes, H2Error> {
-    let mut buf = BytesMut::new();
-    while let Some(chunk) = body.data().await {
-        let chunk = chunk?;
-        let len = chunk.len();
-        buf.extend_from_slice(&chunk);
-        body.flow_control()
-            .release_capacity(len)
-            .map_err(H2Error::from)?;
-    }
-    Ok(buf.freeze())
 }

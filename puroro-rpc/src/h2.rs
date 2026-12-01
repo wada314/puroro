@@ -11,6 +11,7 @@
 //! - [`Channel`]: connect + unary over framed bytes (trailers preserved)
 
 mod client;
+mod conn_mux;
 mod error;
 mod server;
 
