@@ -36,6 +36,3 @@ mod unary;
 
 #[cfg(feature = "h2")]
 pub mod h2;
-
-#[cfg(test)]
-mod test;

@@ -1,14 +1,5 @@
 //! Phase-2/3 allocator matrix via [`Server`] + hand-written [`RoutedService`].
 
-use crate::frame::{decode_frame, encode_frame};
-use crate::metadata::Metadata;
-use crate::request::Request;
-use crate::response::Response;
-use crate::server::Server;
-use crate::service::{RoutedService, invoke_unary};
-use crate::status::{Code, Status};
-use crate::transport::UnaryIncoming;
-use crate::unary::UnaryOutcome;
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bumpalo::Bump;
 use ::bytes::Bytes;
@@ -16,6 +7,10 @@ use ::core::marker::PhantomData;
 use ::core::mem;
 use ::core::ptr;
 use ::puroro::Message;
+use ::puroro_rpc::{
+    Code, Metadata, Request, Response, RoutedService, Server, Status, UnaryIncoming, UnaryOutcome,
+    decode_frame, encode_frame, invoke_unary,
+};
 use ::puroro_sample_generated::Point;
 use ::std::cell::Cell;
 use ::std::vec::Vec;

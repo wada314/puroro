@@ -1,17 +1,14 @@
 //! Integration tests 10–11: HTTP/2 loopback under feature `h2`.
 
-use crate::frame::{decode_frame, encode_frame};
-use crate::h2::{self, Channel};
-use crate::metadata::Metadata;
-use crate::response::Response;
-use crate::server::Server;
-use crate::service::{RoutedService, invoke_unary};
-use crate::status::{Code, Status};
-use crate::unary::UnaryOutcome;
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bumpalo::Bump;
 use ::bytes::Bytes;
 use ::puroro::Message;
+use ::puroro_rpc::h2::{self, Channel};
+use ::puroro_rpc::{
+    Code, Metadata, Response, RoutedService, Server, Status, UnaryOutcome, decode_frame,
+    encode_frame, invoke_unary,
+};
 use ::puroro_sample_generated::Point;
 use ::std::net::SocketAddr;
 use ::std::vec::Vec;
