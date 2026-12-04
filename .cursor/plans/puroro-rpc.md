@@ -1,10 +1,10 @@
 # puroro-rpc — allocator-aware gRPC companion
 
-Status: **design locked**; **phase 4 in flight** — core [`UnaryIncoming`] /
+Status: **design locked**; **phases 2–4 on master** — core [`UnaryIncoming`] /
 `Server::serve_unary`; convenience feature `h2` is TCP adapter only
 ([`serve_h2_connection`](../../puroro-rpc/src/h2/server.rs) /
 [`Channel::connect`](../../puroro-rpc/src/h2/client.rs)), loopback tests 10–11.
-Phases 2–3 on master. Next after merge: server-streaming (test 12), then docs.
+Next: server-streaming (test 12), then docs.
 
 Depends on: [service-rpc-stub-codegen.md — tonic vs allocator-first](service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).
 
