@@ -11,8 +11,12 @@ use ::http::{HeaderName, HeaderValue};
 use ::puroro::Message;
 use ::std::vec::Vec;
 
-/// Result of a unary call: initial response headers, framed body, and trailers
+/// Wire result of a call: initial response headers, framed body, and trailers
 /// (including `grpc-status` / `grpc-message`).
+///
+/// For server-streaming the body holds consecutive gRPC frames drained from
+/// the handler [`crate::Stream`] ([`crate::decode_frames`]); unary still has
+/// exactly one.
 #[derive(Debug, Clone)]
 pub struct UnaryOutcome {
     /// Initial response headers (gRPC call metadata before the data frame).
@@ -42,7 +46,7 @@ impl UnaryOutcome {
     }
 }
 
-fn status_trailers(status: &Status) -> Metadata {
+pub(crate) fn status_trailers(status: &Status) -> Metadata {
     let mut trailers = Metadata::new();
     let code = HeaderValue::from_str(&status.code().to_i32().to_string())
         .unwrap_or_else(|_| HeaderValue::from_static("2"));
@@ -88,9 +92,9 @@ where
     match handler(request) {
         Ok(response) => {
             let headers = response.metadata().clone();
-            let message = response.into_inner();
+            let body = response.into_body();
             let mut payload = Vec::new();
-            Message::encode(&message, &mut payload);
+            Message::encode(&body, &mut payload);
             let mut body = Vec::with_capacity(frame::HEADER_LEN + payload.len());
             encode_frame(&payload, &mut body);
             UnaryOutcome {

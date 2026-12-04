@@ -4,19 +4,25 @@ use crate::metadata::Metadata;
 use crate::request::Request;
 use crate::response::Response;
 use crate::status::Status;
+use crate::streaming::call_server_streaming;
 use crate::unary::{UnaryOutcome, call_unary};
 use ::allocator_api2::alloc::Allocator;
+use ::core::future::Future;
+use ::futures_core::Stream;
 use ::puroro::Message;
 
-/// gRPC service that routes unary calls by `:path`.
+/// gRPC service that routes calls by `:path`.
 ///
 /// Generated `{service}_rpc::{Service}Server` wrappers implement this. Prefer
-/// that over implementing the trait by hand.
+/// that over implementing the trait by hand. Unary and server-streaming methods
+/// both return a [`UnaryOutcome`] from this sync entry (streaming handlers are
+/// async; the router `block_on`s them and drains the response [`crate::Stream`]
+/// into consecutive frames for today's transport).
 pub trait RoutedService<AReq>
 where
     AReq: Allocator + Clone,
 {
-    /// Dispatches one unary RPC for `path` over a complete uncompressed frame.
+    /// Dispatches one RPC for `path` over a complete uncompressed request frame.
     fn call_unary(
         &self,
         path: &str,
@@ -44,4 +50,37 @@ where
     H: FnOnce(Request<Req>) -> Result<Response<Resp>, Status>,
 {
     call_unary(request_alloc, metadata, framed_request, handler)
+}
+
+/// Runs one server-streaming handler after decode (for generated routers).
+///
+/// `handler` returns a [`Future`] that resolves to
+/// [`Response`]`<S>` where `S: `[`Stream`](crate::Stream)`<Item = Result<Resp, Status>>`.
+/// Initial metadata lives on [`Response`]; messages live on the stream.
+/// No `Send` bound — `&Bump` streams stay on the calling worker.
+///
+/// Uses [`futures_executor::block_on`] so sync [`RoutedService::call_unary`] can
+/// drive the async method. Streams that need a Tokio reactor must be polled on
+/// a Tokio runtime by a future adapter; plain iterators / ready streams are fine.
+pub fn invoke_server_streaming<AReq, Req, Resp, S, Fut, H>(
+    request_alloc: AReq,
+    metadata: Metadata,
+    framed_request: &[u8],
+    handler: H,
+) -> UnaryOutcome
+where
+    AReq: Allocator + Clone,
+    Req: Message<Alloc = AReq>,
+    Resp: Message,
+    Resp::Alloc: Clone,
+    S: Stream<Item = Result<Resp, Status>>,
+    Fut: Future<Output = Result<Response<S>, Status>>,
+    H: FnOnce(Request<Req>) -> Fut,
+{
+    ::futures_executor::block_on(call_server_streaming(
+        request_alloc,
+        metadata,
+        framed_request,
+        handler,
+    ))
 }

@@ -1,13 +1,14 @@
-//! Integration tests 10–11: HTTP/2 loopback under feature `h2`.
+//! Integration tests 10–12: HTTP/2 loopback under feature `h2`.
 
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bumpalo::Bump;
 use ::bytes::Bytes;
+use ::futures::stream;
 use ::puroro::Message;
 use ::puroro_rpc::h2::{self, Channel};
 use ::puroro_rpc::{
     Code, Metadata, Response, RoutedService, Server, Status, UnaryOutcome, decode_frame,
-    encode_frame, invoke_unary,
+    decode_frames, encode_frame, invoke_server_streaming, invoke_unary,
 };
 use ::puroro_sample_generated::Point;
 use ::std::net::SocketAddr;
@@ -17,6 +18,7 @@ use ::tokio::net::TcpListener;
 use ::tokio::time::timeout;
 
 const ECHO_PATH: &str = "/sample.PointEcho/Echo";
+const STREAM_PATH: &str = "/sample.PointEcho/Stream";
 
 struct PointEchoService;
 
@@ -31,25 +33,41 @@ where
         metadata: Metadata,
         framed_request: &[u8],
     ) -> UnaryOutcome {
-        if path != ECHO_PATH {
-            return UnaryOutcome::from_status(Status::new(
+        match path {
+            ECHO_PATH => invoke_unary::<_, Point<_>, Point<_>, _>(
+                request_alloc,
+                metadata,
+                framed_request,
+                |request| {
+                    let alloc = request.alloc();
+                    let inner = request.into_inner();
+                    let mut reply = Point::new_in(alloc);
+                    *reply.x_mut() = inner.x() + 10;
+                    *reply.y_mut() = inner.y() + 10;
+                    Ok(Response::new(reply))
+                },
+            ),
+            STREAM_PATH => invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
+                request_alloc,
+                metadata,
+                framed_request,
+                |request| async move {
+                    let alloc = request.alloc();
+                    let inner = request.into_inner();
+                    let messages = (0..3).map(move |i| {
+                        let mut reply = Point::new_in(alloc.clone());
+                        *reply.x_mut() = inner.x() + i;
+                        *reply.y_mut() = inner.y() + i;
+                        Ok(reply)
+                    });
+                    Ok(Response::new(stream::iter(messages)))
+                },
+            ),
+            _ => UnaryOutcome::from_status(Status::new(
                 Code::Unimplemented,
                 format!("unknown method {path}"),
-            ));
+            )),
         }
-        invoke_unary::<_, Point<_>, Point<_>, _>(
-            request_alloc,
-            metadata,
-            framed_request,
-            |request| {
-                let alloc = request.alloc();
-                let inner = request.into_inner();
-                let mut reply = Point::new_in(alloc);
-                *reply.x_mut() = inner.x() + 10;
-                *reply.y_mut() = inner.y() + 10;
-                Ok(Response::new(reply))
-            },
-        )
     }
 }
 
@@ -63,24 +81,39 @@ impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
         metadata: Metadata,
         framed_request: &[u8],
     ) -> UnaryOutcome {
-        if path != ECHO_PATH {
-            return UnaryOutcome::from_status(Status::new(
+        match path {
+            ECHO_PATH => invoke_unary::<_, Point<_>, Point<_>, _>(
+                request_alloc,
+                metadata,
+                framed_request,
+                |request| {
+                    let inner = request.into_inner();
+                    let mut reply = Point::new();
+                    *reply.x_mut() = inner.x() * 2;
+                    *reply.y_mut() = inner.y() * 2;
+                    Ok(Response::new(reply))
+                },
+            ),
+            STREAM_PATH => invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
+                request_alloc,
+                metadata,
+                framed_request,
+                |request| async move {
+                    let inner = request.into_inner();
+                    let messages = (0..3).map(move |i| {
+                        let mut reply = Point::new();
+                        *reply.x_mut() = inner.x() * 2 + i;
+                        *reply.y_mut() = inner.y() * 2 + i;
+                        Ok(reply)
+                    });
+                    Ok(Response::new(stream::iter(messages)))
+                },
+            ),
+            _ => UnaryOutcome::from_status(Status::new(
                 Code::Unimplemented,
                 format!("unknown method {path}"),
-            ));
+            )),
         }
-        invoke_unary::<_, Point<_>, Point<_>, _>(
-            request_alloc,
-            metadata,
-            framed_request,
-            |request| {
-                let inner = request.into_inner();
-                let mut reply = Point::new();
-                *reply.x_mut() = inner.x() * 2;
-                *reply.y_mut() = inner.y() * 2;
-                Ok(Response::new(reply))
-            },
-        )
     }
 }
 
@@ -272,6 +305,92 @@ async fn loopback_bump_concurrent_streams() {
             .expect("decode b");
         assert_eq!((reply_a.x(), reply_a.y()), (10, 12));
         assert_eq!((reply_b.x(), reply_b.y()), (14, 16));
+        drop(client);
+    };
+
+    tokio::join!(server, client);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn loopback_global_server_streaming() {
+    let (listener, addr) = bind_loopback().await;
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(PointEchoService)
+        .build();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        h2::serve_h2_connection(&server, tcp)
+            .await
+            .expect("serve conn");
+    };
+
+    let client_task = async move {
+        let client = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let mut req = Point::new();
+        *req.x_mut() = 10;
+        *req.y_mut() = 20;
+        let outcome = client
+            .unary(STREAM_PATH, Metadata::new(), frame_point(&req))
+            .await
+            .expect("stream");
+        assert_eq!(outcome.grpc_status_code(), Code::Ok);
+        let frames = decode_frames(&outcome.body).expect("frames");
+        assert_eq!(frames.len(), 3);
+        let replies: Vec<_> = frames
+            .into_iter()
+            .map(|payload| Point::<Global>::decode(payload).expect("decode"))
+            .collect();
+        assert_eq!((replies[0].x(), replies[0].y()), (10, 20));
+        assert_eq!((replies[1].x(), replies[1].y()), (11, 21));
+        assert_eq!((replies[2].x(), replies[2].y()), (12, 22));
+        drop(client);
+    };
+
+    tokio::join!(server_task, client_task);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn loopback_bump_server_streaming() {
+    let (listener, addr) = bind_loopback().await;
+
+    let server = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut bump = Bump::new();
+        let server = Server::builder()
+            .request_allocator(&bump)
+            .add_service(PointEchoBumpToGlobal)
+            .build();
+        h2::serve_h2_connection(&server, tcp)
+            .await
+            .expect("serve conn");
+        bump.reset();
+    };
+
+    let client = async move {
+        let client = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let mut req = Point::new();
+        *req.x_mut() = 5;
+        *req.y_mut() = 6;
+        let outcome = client
+            .unary(STREAM_PATH, Metadata::new(), frame_point(&req))
+            .await
+            .expect("stream");
+        assert_eq!(outcome.grpc_status_code(), Code::Ok);
+        let frames = decode_frames(&outcome.body).expect("frames");
+        assert_eq!(frames.len(), 3);
+        let replies: Vec<_> = frames
+            .into_iter()
+            .map(|payload| Point::<Global>::decode(payload).expect("decode"))
+            .collect();
+        assert_eq!((replies[0].x(), replies[0].y()), (10, 12));
+        assert_eq!((replies[1].x(), replies[1].y()), (11, 13));
+        assert_eq!((replies[2].x(), replies[2].y()), (12, 14));
         drop(client);
     };
 
