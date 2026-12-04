@@ -24,11 +24,12 @@ mod rpc_stubs {
     use crate::grpc_helloworld::helloworld::greeter_rpc::{Greeter, GreeterServer};
     use crate::grpc_helloworld::helloworld::greeter_rpc_client::GreeterClient;
     use ::allocator_api2::alloc::Global;
+    use ::futures::stream;
     use ::puroro_rpc::{
-        Code, Metadata, Request, Response, Server, Status, StreamingResponse, decode_frame,
-        decode_frames, encode_frame,
+        Code, Metadata, Request, Response, Server, Status, decode_frame, decode_frames,
+        encode_frame,
     };
-    use ::std::vec::Vec;
+    use ::std::vec::{self, Vec};
 
     struct TestGreeter;
 
@@ -45,10 +46,13 @@ mod rpc_stubs {
             Ok(Response::new(reply))
         }
 
-        fn say_hello_stream(
+        type SayHelloStreamStream =
+            stream::Iter<vec::IntoIter<Result<HelloReply<Global>, Status>>>;
+
+        async fn say_hello_stream(
             &self,
             request: Request<HelloRequest<Global>>,
-        ) -> Result<StreamingResponse<HelloReply<Global>>, Status> {
+        ) -> Result<Response<Self::SayHelloStreamStream>, Status> {
             let name = request.into_inner().name().to_owned();
             let messages = (1..=3)
                 .map(|i| {
@@ -56,10 +60,10 @@ mod rpc_stubs {
                     reply
                         .message_mut()
                         .push_str(&format!("Hello {name} #{i}"));
-                    reply
+                    Ok(reply)
                 })
-                .collect();
-            Ok(StreamingResponse::new(messages))
+                .collect::<Vec<_>>();
+            Ok(Response::new(stream::iter(messages)))
         }
     }
 

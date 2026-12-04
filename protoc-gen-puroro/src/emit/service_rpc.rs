@@ -67,7 +67,17 @@ pub(super) fn render_rpc_service_items(service: &Service<'_>, package: &str) -> 
         pub mod #rpc_mod {
             #root
 
-            /// Generated sync service trait for `#service_ident`.
+            /// Generated service trait for `#service_ident`.
+            ///
+            /// Unary methods are sync. Server-streaming methods are async and
+            /// return [`::puroro_rpc::Response`]`<Stream>` — initial metadata on
+            /// the response, messages on the stream. The stream type is **not**
+            /// required to be `Send` (bump / current-thread friendly).
+            ///
+            /// `async_fn_in_trait` is allowed on purpose: we must not bake
+            /// `Send` into the returned `Future` (unlike the lint's default
+            /// suggestion).
+            #[allow(async_fn_in_trait)]
             pub trait #service_ident <AReq, AResp = AReq>
             where
                 AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
@@ -174,12 +184,18 @@ fn push_method(
     let grpc_path = grpc_path(package, service_name, method.name());
 
     if server_streaming {
+        let stream_assoc = format_ident!("{}Stream", method.name());
         trait_methods.push(quote! {
-            fn #fn_name(
+            /// Response message stream for `#fn_name` (not `Send`-bounded).
+            type #stream_assoc: ::puroro_rpc::Stream<
+                Item = ::core::result::Result<#resp_path <AResp>, ::puroro_rpc::Status>,
+            >;
+
+            async fn #fn_name(
                 &self,
                 request: ::puroro_rpc::Request<#req_path <AReq>>,
             ) -> ::core::result::Result<
-                ::puroro_rpc::StreamingResponse<#resp_path <AResp>>,
+                ::puroro_rpc::Response<Self::#stream_assoc>,
                 ::puroro_rpc::Status,
             >;
         });

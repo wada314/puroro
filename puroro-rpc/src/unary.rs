@@ -14,8 +14,9 @@ use ::std::vec::Vec;
 /// Wire result of a call: initial response headers, framed body, and trailers
 /// (including `grpc-status` / `grpc-message`).
 ///
-/// For buffered server-streaming the body holds consecutive gRPC frames
-/// ([`crate::decode_frames`]); unary still has exactly one.
+/// For server-streaming the body holds consecutive gRPC frames drained from
+/// the handler [`crate::Stream`] ([`crate::decode_frames`]); unary still has
+/// exactly one.
 #[derive(Debug, Clone)]
 pub struct UnaryOutcome {
     /// Initial response headers (gRPC call metadata before the data frame).

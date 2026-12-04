@@ -1,10 +1,11 @@
-//! Phase-5 server-streaming (buffered): Global/Global and bump request paths.
+//! Phase-5 server-streaming: async `Response<Stream>` (Global + bump request).
 
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bumpalo::Bump;
+use ::futures::stream;
 use ::puroro::Message;
 use ::puroro_rpc::{
-    Code, Metadata, RoutedService, Server, Status, StreamingResponse, UnaryOutcome, decode_frame,
+    Code, Metadata, Response, RoutedService, Server, Status, UnaryOutcome, decode_frame,
     decode_frames, encode_frame, invoke_server_streaming,
 };
 use ::puroro_sample_generated::Point;
@@ -31,22 +32,20 @@ where
                 format!("unknown method {path}"),
             ));
         }
-        invoke_server_streaming::<_, Point<_>, Point<_>, _>(
+        invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
             request_alloc,
             metadata,
             framed_request,
-            |request| {
+            |request| async move {
                 let alloc = request.alloc();
                 let inner = request.into_inner();
-                let messages = (0..3)
-                    .map(|i| {
-                        let mut reply = Point::new_in(alloc.clone());
-                        *reply.x_mut() = inner.x() + i;
-                        *reply.y_mut() = inner.y() + i;
-                        reply
-                    })
-                    .collect();
-                Ok(StreamingResponse::new(messages))
+                let messages = (0..3).map(move |i| {
+                    let mut reply = Point::new_in(alloc.clone());
+                    *reply.x_mut() = inner.x() + i;
+                    *reply.y_mut() = inner.y() + i;
+                    Ok(reply)
+                });
+                Ok(Response::new(stream::iter(messages)))
             },
         )
     }
@@ -68,21 +67,19 @@ impl<'a> RoutedService<&'a Bump> for PointStreamBumpToGlobal {
                 format!("unknown method {path}"),
             ));
         }
-        invoke_server_streaming::<_, Point<_>, Point<_>, _>(
+        invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
             request_alloc,
             metadata,
             framed_request,
-            |request| {
+            |request| async move {
                 let inner = request.into_inner();
-                let messages = (0..3)
-                    .map(|i| {
-                        let mut reply = Point::new();
-                        *reply.x_mut() = inner.x() * 2 + i;
-                        *reply.y_mut() = inner.y() * 2 + i;
-                        reply
-                    })
-                    .collect();
-                Ok(StreamingResponse::new(messages))
+                let messages = (0..3).map(move |i| {
+                    let mut reply = Point::new();
+                    *reply.x_mut() = inner.x() * 2 + i;
+                    *reply.y_mut() = inner.y() * 2 + i;
+                    Ok(reply)
+                });
+                Ok(Response::new(stream::iter(messages)))
             },
         )
     }

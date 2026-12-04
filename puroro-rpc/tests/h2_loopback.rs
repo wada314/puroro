@@ -3,11 +3,12 @@
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bumpalo::Bump;
 use ::bytes::Bytes;
+use ::futures::stream;
 use ::puroro::Message;
 use ::puroro_rpc::h2::{self, Channel};
 use ::puroro_rpc::{
-    Code, Metadata, Response, RoutedService, Server, Status, StreamingResponse, UnaryOutcome,
-    decode_frame, decode_frames, encode_frame, invoke_server_streaming, invoke_unary,
+    Code, Metadata, Response, RoutedService, Server, Status, UnaryOutcome, decode_frame,
+    decode_frames, encode_frame, invoke_server_streaming, invoke_unary,
 };
 use ::puroro_sample_generated::Point;
 use ::std::net::SocketAddr;
@@ -46,22 +47,20 @@ where
                     Ok(Response::new(reply))
                 },
             ),
-            STREAM_PATH => invoke_server_streaming::<_, Point<_>, Point<_>, _>(
+            STREAM_PATH => invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
                 request_alloc,
                 metadata,
                 framed_request,
-                |request| {
+                |request| async move {
                     let alloc = request.alloc();
                     let inner = request.into_inner();
-                    let messages = (0..3)
-                        .map(|i| {
-                            let mut reply = Point::new_in(alloc.clone());
-                            *reply.x_mut() = inner.x() + i;
-                            *reply.y_mut() = inner.y() + i;
-                            reply
-                        })
-                        .collect();
-                    Ok(StreamingResponse::new(messages))
+                    let messages = (0..3).map(move |i| {
+                        let mut reply = Point::new_in(alloc.clone());
+                        *reply.x_mut() = inner.x() + i;
+                        *reply.y_mut() = inner.y() + i;
+                        Ok(reply)
+                    });
+                    Ok(Response::new(stream::iter(messages)))
                 },
             ),
             _ => UnaryOutcome::from_status(Status::new(
@@ -95,21 +94,19 @@ impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
                     Ok(Response::new(reply))
                 },
             ),
-            STREAM_PATH => invoke_server_streaming::<_, Point<_>, Point<_>, _>(
+            STREAM_PATH => invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
                 request_alloc,
                 metadata,
                 framed_request,
-                |request| {
+                |request| async move {
                     let inner = request.into_inner();
-                    let messages = (0..3)
-                        .map(|i| {
-                            let mut reply = Point::new();
-                            *reply.x_mut() = inner.x() * 2 + i;
-                            *reply.y_mut() = inner.y() * 2 + i;
-                            reply
-                        })
-                        .collect();
-                    Ok(StreamingResponse::new(messages))
+                    let messages = (0..3).map(move |i| {
+                        let mut reply = Point::new();
+                        *reply.x_mut() = inner.x() * 2 + i;
+                        *reply.y_mut() = inner.y() * 2 + i;
+                        Ok(reply)
+                    });
+                    Ok(Response::new(stream::iter(messages)))
                 },
             ),
             _ => UnaryOutcome::from_status(Status::new(

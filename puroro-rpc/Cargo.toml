@@ -19,6 +19,9 @@ h2 = ["dep:h2", "dep:tokio"]
 [dependencies]
 allocator-api2 = "0.2"
 bytes = "1"
+futures-core = "0.3"
+futures-executor = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http = "1"
 num_enum = { version = "0.7", default-features = false }
 puroro = { path = ".." }
@@ -33,6 +36,7 @@ tokio = { version = "1", optional = true, default-features = false, features = [
 
 [dev-dependencies]
 bumpalo = { version = "3", features = ["allocator-api2"] }
+futures = { version = "0.3", default-features = false, features = ["std"] }
 puroro-sample-generated = { path = "../sample-generated" }
 tokio = { version = "1", default-features = false, features = [
     "net",

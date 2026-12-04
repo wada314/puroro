@@ -1463,8 +1463,16 @@ mod tests {
             "server-streaming should use invoke_server_streaming"
         );
         assert!(
-            lib.content.contains("StreamingResponse"),
-            "server-streaming trait methods should return StreamingResponse"
+            lib.content.contains("SayHelloStreamStream"),
+            "server-streaming should declare an associated Stream type"
+        );
+        assert!(
+            lib.content.contains("async fn say_hello_stream"),
+            "server-streaming methods should be async"
+        );
+        assert!(
+            lib.content.contains("::puroro_rpc::Stream"),
+            "server-streaming should use puroro_rpc::Stream (no Send bound)"
         );
         assert!(
             !lib.content.contains("PuroroCodec"),
