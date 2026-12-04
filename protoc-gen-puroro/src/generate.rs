@@ -1329,11 +1329,21 @@ mod tests {
             ],
             services: vec![desc::service(
                 "Greeter",
-                vec![desc::method(
-                    "SayHello",
-                    ProtoFqn::parse(".helloworld.HelloRequest"),
-                    ProtoFqn::parse(".helloworld.HelloReply"),
-                )],
+                vec![
+                    desc::method(
+                        "SayHello",
+                        ProtoFqn::parse(".helloworld.HelloRequest"),
+                        ProtoFqn::parse(".helloworld.HelloReply"),
+                    ),
+                    MethodDesc {
+                        server_streaming: true,
+                        ..desc::method(
+                            "SayHelloStream",
+                            ProtoFqn::parse(".helloworld.HelloRequest"),
+                            ProtoFqn::parse(".helloworld.HelloReply"),
+                        )
+                    },
+                ],
             )],
             ..desc::proto_file("greeter.proto", "helloworld")
         }])
@@ -1443,6 +1453,18 @@ mod tests {
         assert!(
             lib.content.contains("/helloworld.Greeter/SayHello"),
             "unary path should be registered"
+        );
+        assert!(
+            lib.content.contains("/helloworld.Greeter/SayHelloStream"),
+            "server-streaming path should be registered"
+        );
+        assert!(
+            lib.content.contains("invoke_server_streaming"),
+            "server-streaming should use invoke_server_streaming"
+        );
+        assert!(
+            lib.content.contains("StreamingResponse"),
+            "server-streaming trait methods should return StreamingResponse"
         );
         assert!(
             !lib.content.contains("PuroroCodec"),

@@ -1,10 +1,12 @@
 # puroro-rpc — allocator-aware gRPC companion
 
-Status: **design locked**; **phases 2–4 on master** — core [`UnaryIncoming`] /
+Status: **design locked**; **phases 2–5 on master** — core [`UnaryIncoming`] /
 `Server::serve_unary`; convenience feature `h2` is TCP adapter only
 ([`serve_h2_connection`](../../puroro-rpc/src/h2/server.rs) /
-[`Channel::connect`](../../puroro-rpc/src/h2/client.rs)), loopback tests 10–11.
-Next: server-streaming (test 12), then docs.
+[`Channel::connect`](../../puroro-rpc/src/h2/client.rs)); sync buffered
+server-streaming ([`StreamingResponse`](../../puroro-rpc/src/response.rs) /
+[`invoke_server_streaming`](../../puroro-rpc/src/service.rs), tests 12).
+Next: docs.
 
 Depends on: [service-rpc-stub-codegen.md — tonic vs allocator-first](service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).
 
@@ -313,7 +315,13 @@ paths.
    [`UnaryIncoming`](../../puroro-rpc/src/transport.rs) (no `TcpStream` in
    core). Concurrent HTTP/2 stream body assembly for the `!Send` path lives in
    `h2/conn_mux.rs` (HTTP/`Bytes` only); `AReq` enters at gRPC dispatch.
-5. **Server-streaming** — extend traits + tests 12.
+5. **Server-streaming** — sync buffered responses via
+   [`StreamingResponse`](../../puroro-rpc/src/response.rs) /
+   [`invoke_server_streaming`](../../puroro-rpc/src/service.rs) on the same
+   [`UnaryIncoming`](../../puroro-rpc/src/transport.rs) surface; codegen emits
+   server-streaming trait methods; tests 12 (Global + bump request, in-memory
+   and `h2` loopback). Incremental per-message flush / open-stream traits stay
+   deferred.
 6. **Docs** — user-facing notes in DESIGN/README (not only `.cursor/plans`);
    tonic section stays “no custom alloc on tonic stubs”.
 

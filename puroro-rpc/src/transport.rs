@@ -1,14 +1,18 @@
-//! First-class unary transport surface (HTTP/gRPC boundary, no TCP).
+//! First-class inbound transport surface (HTTP/gRPC boundary, no TCP).
 //!
 //! Callers (or a convenience adapter such as feature `h2`) obtain one inbound
 //! HTTP/2 stream's path, headers, and complete request body, then hand it to
 //! [`Server::serve_unary`](crate::Server::serve_unary). Concrete dial/listen
 //! (`SocketAddr`, `TcpStream`, `h2` crate) stays out of this module.
+//!
+//! Sync server-streaming reuses this surface: the request is still one complete
+//! frame; the response body may hold several concatenated gRPC frames before
+//! trailers. Incremental accept/open-stream traits stay deferred.
 
 use crate::metadata::Metadata;
 use crate::unary::UnaryOutcome;
 
-/// One inbound unary call ready for gRPC dispatch.
+/// One inbound call ready for gRPC dispatch (unary or buffered server-streaming).
 ///
 /// This is the HTTP/2-stream-shaped input to the core server: `:path`, request
 /// headers (as [`Metadata`]), and the complete request body bytes (gRPC
