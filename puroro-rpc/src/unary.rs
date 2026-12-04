@@ -92,9 +92,9 @@ where
     match handler(request) {
         Ok(response) => {
             let headers = response.metadata().clone();
-            let message = response.into_inner();
+            let body = response.into_body();
             let mut payload = Vec::new();
-            Message::encode(&message, &mut payload);
+            Message::encode(&body, &mut payload);
             let mut body = Vec::with_capacity(frame::HEADER_LEN + payload.len());
             encode_frame(&payload, &mut body);
             UnaryOutcome {

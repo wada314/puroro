@@ -2,28 +2,28 @@
 
 use crate::metadata::Metadata;
 
-/// Initial response headers plus a response body value.
+/// Initial response headers plus a response body.
 ///
 /// For unary RPCs the body is one message. For server-streaming it is a
 /// [`crate::Stream`] of `Result<message, Status>` (metadata stays outside the
 /// stream). Trailers (`grpc-status` / `grpc-message`) are produced by the
 /// invoke layer after the body finishes.
 #[derive(Debug)]
-pub struct Response<M> {
+pub struct Response<T> {
     metadata: Metadata,
-    message: M,
+    body: T,
 }
 
-impl<M> Response<M> {
-    pub fn new(message: M) -> Self {
+impl<T> Response<T> {
+    pub fn new(body: T) -> Self {
         Self {
             metadata: Metadata::new(),
-            message,
+            body,
         }
     }
 
-    pub fn from_parts(metadata: Metadata, message: M) -> Self {
-        Self { metadata, message }
+    pub fn from_parts(metadata: Metadata, body: T) -> Self {
+        Self { metadata, body }
     }
 
     pub fn metadata(&self) -> &Metadata {
@@ -34,11 +34,25 @@ impl<M> Response<M> {
         &mut self.metadata
     }
 
-    pub fn get_ref(&self) -> &M {
-        &self.message
+    pub fn body(&self) -> &T {
+        &self.body
     }
 
-    pub fn into_inner(self) -> M {
-        self.message
+    pub fn body_mut(&mut self) -> &mut T {
+        &mut self.body
+    }
+
+    pub fn into_body(self) -> T {
+        self.body
+    }
+
+    /// Alias for [`body`](Self::body).
+    pub fn get_ref(&self) -> &T {
+        self.body()
+    }
+
+    /// Alias for [`into_body`](Self::into_body).
+    pub fn into_inner(self) -> T {
+        self.into_body()
     }
 }

@@ -64,7 +64,7 @@ where
     S: Stream<Item = Result<Resp, Status>>,
 {
     let headers = response.metadata().clone();
-    let mut stream = pin!(response.into_inner());
+    let mut stream = pin!(response.into_body());
     let mut body = Vec::new();
     while let Some(item) = stream.next().await {
         match item {
