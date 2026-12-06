@@ -49,12 +49,20 @@ jobs:
         run: cargo test --locked --workspace --exclude puroro-codegen-tests --exclude puroro-types --exclude puroro-benches
       - name: Test tonic feature
         run: cargo test --locked -p puroro --features tonic
+      - name: puroro-rpc h2 loopback (+ Send-boundary UI tests)
+        # Workspace `cargo test` covers default-feature puroro-rpc only.
+        # Feature `h2` runs tests 10–12 and plan test 9 (trybuild ui).
+        run: cargo test --locked -p puroro-rpc --features h2
       - name: Codegen fixture tests
         run: cargo test --locked -p puroro-codegen-tests
       - name: Codegen fixture tests (tonic stubs)
         # Compiles cfg(feature = "tonic") stub modules (e.g. grpc_helloworld).
         # The default codegen-tests job above does not cover those modules.
         run: cargo test --locked -p puroro-codegen-tests --features tonic
+      - name: Codegen fixture tests (rpc companion stubs)
+        # Compiles cfg(feature = "rpc") modules (e.g. greeter_rpc) and their
+        # RoutedService round-trips. Independent of the tonic easy path.
+        run: cargo test --locked -p puroro-codegen-tests --features rpc
       - name: puroro-types (descriptors + WKTs)
         run: cargo test --locked -p puroro-types
       - name: Docs

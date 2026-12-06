@@ -46,7 +46,15 @@ tokio = { version = "1", default-features = false, features = [
     "io-util",
     "time",
 ] }
+trybuild = { version = "1", features = ["diff"] }
 
 [[test]]
 name = "h2_loopback"
+required-features = ["h2"]
+
+# Plan test 9: Send-boundary UI tests (pass + compile_fail). The h2 rejection
+# case needs feature `h2`; run with `cargo test -p puroro-rpc --features h2`.
+[[test]]
+name = "ui"
+path = "tests/ui.rs"
 required-features = ["h2"]
