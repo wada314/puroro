@@ -23,7 +23,7 @@ where
     AReq: Allocator + Clone,
 {
     /// Dispatches one RPC for `path` over a complete uncompressed request frame.
-    fn call_unary(
+    fn call(
         &self,
         path: &str,
         request_alloc: AReq,
@@ -34,7 +34,7 @@ where
 
 /// Runs one unary handler after decode (for generated routers).
 ///
-/// Application code should use [`Server::handle_unary`](crate::Server::handle_unary)
+/// Application code should use [`Server::handle`](crate::Server::handle)
 /// rather than calling this directly.
 pub fn invoke_unary<AReq, Req, Resp, H>(
     request_alloc: AReq,
@@ -59,9 +59,18 @@ where
 /// Initial metadata lives on [`Response`]; messages live on the stream.
 /// No `Send` bound — `&Bump` streams stay on the calling worker.
 ///
-/// Uses [`futures_executor::block_on`] so sync [`RoutedService::call_unary`] can
-/// drive the async method. Streams that need a Tokio reactor must be polled on
-/// a Tokio runtime by a future adapter; plain iterators / ready streams are fine.
+/// ## Executor / transport limits (today)
+///
+/// Uses [`futures_executor::block_on`] so sync [`RoutedService::call`] can drive
+/// the async method and drain the stream into consecutive gRPC frames. That
+/// means:
+///
+/// - Ready / iterator-backed streams (`futures::stream::iter`, …) work.
+/// - A stream that `.await`s Tokio I/O (timers, sockets, …) will **not** make
+///   progress under this executor — “async `Stream`” here is not
+///   “Tokio-reactor-backed streaming” yet.
+/// - While draining, the calling task does not poll the HTTP/2 connection, so
+///   sibling streams can stall (same caveat as phase-4 sync handlers).
 pub fn invoke_server_streaming<AReq, Req, Resp, S, Fut, H>(
     request_alloc: AReq,
     metadata: Metadata,

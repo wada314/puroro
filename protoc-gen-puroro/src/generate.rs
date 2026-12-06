@@ -210,7 +210,8 @@ tonic = [\"dep:tonic\", \"puroro/tonic\"]
         "\
 # Enable generated `{service}_rpc` / `{service}_rpc_client` modules.
 # Add a `puroro-rpc` dependency yourself (workspace path / git); the crate is
-# not on crates.io yet (`publish = false`).
+# not on crates.io yet (`publish = false`). For server-streaming handlers you
+# typically also need `futures` (or another Stream / stream::iter provider).
 rpc = []
 "
     } else {

@@ -26,7 +26,7 @@ impl<AReq> RoutedService<AReq> for PointEchoService
 where
     AReq: Allocator + Clone,
 {
-    fn call_unary(
+    fn call(
         &self,
         path: &str,
         request_alloc: AReq,
@@ -74,7 +74,7 @@ where
 struct PointEchoBumpToGlobal;
 
 impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
-    fn call_unary(
+    fn call(
         &self,
         path: &str,
         request_alloc: &'a Bump,

@@ -61,7 +61,7 @@ pub(crate) fn status_trailers(status: &Status) -> Metadata {
 
 /// Runs one unary RPC against a sync handler.
 ///
-/// Used by [`Server::handle_unary`](crate::Server::handle_unary); not a public
+/// Used by [`Server::handle`](crate::Server::handle); not a public
 /// entry point.
 pub(crate) fn call_unary<AReq, Req, Resp, H>(
     request_alloc: AReq,

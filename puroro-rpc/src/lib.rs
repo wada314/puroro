@@ -10,10 +10,11 @@
 //! HTTP/2-stream-shaped call with a complete request body). Unary handlers are
 //! sync. Server-streaming handlers are **async** and return
 //! [`Response`]`<`[`Stream`]`>` — initial metadata on [`Response`], messages on
-//! the stream (`Send` is not required). Today's transport still drains that
-//! stream into consecutive gRPC frames before respond; incremental flush is
-//! deferred. Feature `h2` is only a TCP/`h2`-crate adapter. Prefer tonic if you
-//! only need `Global`.
+//! the stream (`Send` is not required). Today's transport still `block_on`s
+//! (via `futures_executor`) and drains that stream into consecutive gRPC
+//! frames before respond — ready / iterator streams only, not
+//! Tokio-reactor-backed yet. Incremental flush is deferred. Feature `h2` is
+//! only a TCP/`h2`-crate adapter. Prefer tonic if you only need `Global`.
 //!
 //! Public entry points are re-exported below. Modules themselves are private.
 //! Prefer [`Server::builder`] over constructing [`Builder`] directly.

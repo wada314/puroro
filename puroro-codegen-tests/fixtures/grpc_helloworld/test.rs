@@ -88,7 +88,7 @@ mod rpc_stubs {
         let mut framed = Vec::new();
         encode_frame(&payload, &mut framed);
         let outcome =
-            server.handle_unary("/helloworld.Greeter/SayHello", Metadata::new(), &framed);
+            server.handle("/helloworld.Greeter/SayHello", Metadata::new(), &framed);
         assert_eq!(outcome.grpc_status_code(), Code::Ok);
         let body = decode_frame(&outcome.body).expect("decode frame");
         let reply = HelloReply::<Global>::decode(body).expect("decode reply");
@@ -104,7 +104,7 @@ mod rpc_stubs {
         let mut framed = Vec::new();
         encode_frame(&[], &mut framed);
         let outcome =
-            server.handle_unary("/helloworld.Greeter/Missing", Metadata::new(), &framed);
+            server.handle("/helloworld.Greeter/Missing", Metadata::new(), &framed);
         assert_eq!(outcome.grpc_status_code(), Code::Unimplemented);
     }
 
@@ -120,7 +120,7 @@ mod rpc_stubs {
         let payload = Message::encode_to_vec(&req);
         let mut framed = Vec::new();
         encode_frame(&payload, &mut framed);
-        let outcome = server.handle_unary(
+        let outcome = server.handle(
             "/helloworld.Greeter/SayHelloStream",
             Metadata::new(),
             &framed,

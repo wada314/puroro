@@ -19,7 +19,7 @@ impl<AReq> RoutedService<AReq> for PointStreamService
 where
     AReq: Allocator + Clone,
 {
-    fn call_unary(
+    fn call(
         &self,
         path: &str,
         request_alloc: AReq,
@@ -54,7 +54,7 @@ where
 struct PointStreamBumpToGlobal;
 
 impl<'a> RoutedService<&'a Bump> for PointStreamBumpToGlobal {
-    fn call_unary(
+    fn call(
         &self,
         path: &str,
         request_alloc: &'a Bump,
@@ -130,7 +130,7 @@ fn server_streaming_global_global() {
     let mut req = Point::new();
     *req.x_mut() = 10;
     *req.y_mut() = 20;
-    let out = server.handle_unary(STREAM_PATH, Metadata::new(), &frame_point(&req));
+    let out = server.handle(STREAM_PATH, Metadata::new(), &frame_point(&req));
     assert_eq!(out.grpc_status_code(), Code::Ok);
     let replies = decode_point_stream(&out.body);
     assert_eq!(replies.len(), 3);
@@ -151,7 +151,7 @@ fn server_streaming_bump_request_global_response() {
     *req.x_mut() = 5;
     *req.y_mut() = 6;
     let framed = frame_point(&req);
-    let out = server.handle_unary(STREAM_PATH, Metadata::new(), &framed);
+    let out = server.handle(STREAM_PATH, Metadata::new(), &framed);
     assert_eq!(out.grpc_status_code(), Code::Ok);
     let body = out.body.clone();
     drop(req);

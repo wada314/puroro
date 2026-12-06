@@ -2,7 +2,7 @@
 //!
 //! Callers (or a convenience adapter such as feature `h2`) obtain one inbound
 //! HTTP/2 stream's path, headers, and complete request body, then hand it to
-//! [`Server::serve_unary`](crate::Server::serve_unary). Concrete dial/listen
+//! [`Server::serve`](crate::Server::serve). Concrete dial/listen
 //! (`SocketAddr`, `TcpStream`, `h2` crate) stays out of this module.
 //!
 //! Server-streaming reuses this surface for now: the request is still one

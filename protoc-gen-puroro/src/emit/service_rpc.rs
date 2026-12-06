@@ -74,6 +74,9 @@ pub(super) fn render_rpc_service_items(service: &Service<'_>, package: &str) -> 
             /// the response, messages on the stream. The stream type is **not**
             /// required to be `Send` (bump / current-thread friendly).
             ///
+            /// Implementors typically depend on `futures` (or another
+            /// `Stream`/`stream::iter` provider) in addition to `puroro-rpc`.
+            ///
             /// `async_fn_in_trait` is allowed on purpose: we must not bake
             /// `Send` into the returned `Future` (unlike the lint's default
             /// suggestion).
@@ -127,7 +130,7 @@ pub(super) fn render_rpc_service_items(service: &Service<'_>, package: &str) -> 
                 AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
                 T: #service_ident <AReq, AResp>,
             {
-                fn call_unary(
+                fn call(
                     &self,
                     path: &str,
                     request_alloc: AReq,
@@ -153,8 +156,10 @@ pub(super) fn render_rpc_service_items(service: &Service<'_>, package: &str) -> 
         pub mod #client_mod {
             /// Client for `#service_ident`.
             ///
-            /// Dial/connect over HTTP/2 lands with the companion `h2` feature;
-            /// this type is a compile-time placeholder until then.
+            /// Placeholder only: no dial / unary / streaming call API yet.
+            /// Do not treat this as an end-to-end streaming client. Wire a
+            /// `puroro_rpc::h2::Channel` by hand for framed bytes until stubs
+            /// land.
             pub struct #client_ident {
                 _private: (),
             }

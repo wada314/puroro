@@ -1,7 +1,7 @@
 # puroro-rpc — allocator-aware gRPC companion
 
 Status: **design locked**; **phases 2–5 on master** — core [`UnaryIncoming`] /
-`Server::serve_unary`; convenience feature `h2` is TCP adapter only
+`Server::serve`; convenience feature `h2` is TCP adapter only
 ([`serve_h2_connection`](../../puroro-rpc/src/h2/server.rs) /
 [`Channel::connect`](../../puroro-rpc/src/h2/client.rs)); server-streaming
 user API is **async** [`Response`](../../puroro-rpc/src/response.rs)`<`[`Stream`](../../puroro-rpc/src/lib.rs)`>`
@@ -60,7 +60,7 @@ Provide a gRPC client/server stack for puroro messages where:
                              │
 ┌────────────────────────────▼─────────────────────────────────┐
 │ gRPC + puroro                                                │
-│   Framing, Server::serve_unary, Request/Response wrappers    │
+│   Framing, Server::serve, Request/Response wrappers    │
 │   Decode with AReq, handler, encode with AResp               │
 │   Generated service traits (plugin feature `rpc`)            │
 └──────────────────────────────────────────────────────────────┘
@@ -172,7 +172,7 @@ let server = Server::builder()
     .add_service(MyGreeter)
     .build();
 // `incoming` implements UnaryIncoming (path / headers / body / respond).
-server.serve_unary(incoming)?;
+server.serve(incoming)?;
 ```
 
 ### Client (convenience `h2`)
@@ -321,7 +321,7 @@ paths.
 3. **Codegen `rpc` feature** — emit `greeter_rpc` / `greeter_rpc_client`; fixture.
 4. **Convenience `h2`** — TCP adapter only: `h2::serve_h2` /
    `h2::serve_h2_connection` / `h2::Channel::connect`; tests 10–11.
-   Core dispatch is [`Server::serve_unary`](../../puroro-rpc/src/server.rs) over
+   Core dispatch is [`Server::serve`](../../puroro-rpc/src/server.rs) over
    [`UnaryIncoming`](../../puroro-rpc/src/transport.rs) (no `TcpStream` in
    core). Concurrent HTTP/2 stream body assembly for the `!Send` path lives in
    `h2/conn_mux.rs` (HTTP/`Bytes` only); `AReq` enters at gRPC dispatch.
@@ -335,14 +335,25 @@ paths.
 6. **Docs** — user-facing notes in DESIGN/README (not only `.cursor/plans`);
    tonic section stays “no custom alloc on tonic stubs”.
 
-## Known follow-ups (after phase 4)
+## Known follow-ups (after phase 4 / 5)
 
-- **`serve_h2_connection` stalls sibling streams during sync handlers.** Body
-  assembly is multiplexed, but once a unary is complete, `serve_unary` runs to
-  completion before the connection is polled again. A slow/sync handler can
-  stop flow-control release for other in-flight streams. Fine for phase 4
-  (handlers are sync by design); overlapping / deferred handler dispatch is
-  future work — do not advertise true concurrent dispatch on the bump path.
+- **`serve_h2_connection` stalls sibling streams during handlers.** Body
+  assembly is multiplexed, but once a call is dispatched, `Server::serve`
+  (including `block_on` drain of a server-streaming `Stream`) runs to
+  completion before the connection is polled again. A slow handler can stop
+  flow-control release for other in-flight streams. Overlapping / deferred
+  handler dispatch is future work — do not advertise true concurrent dispatch
+  on the bump path.
+- **`invoke_server_streaming` uses `futures_executor::block_on`.** Ready /
+  iterator-backed streams work; streams that await Tokio I/O will not progress.
+  Document in user-facing docs (phase 6); reactor-aware polling / incremental
+  flush is separate work.
+- **Associated `Stream` type has no lifetime / GAT.** Borrowing `&Bump` or
+  request data into the returned stream is awkward today (owned streams work).
+  A GAT may be needed later and could be a small break if callers depend on the
+  current associated-type shape for borrows.
+- **`{service}_rpc_client` is still a placeholder.** Do not advertise
+  end-to-end companion streaming clients until stubs exist.
 
 ## Decisions locked
 

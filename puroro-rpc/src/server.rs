@@ -67,7 +67,7 @@ where
 
 /// Sync gRPC server value: shared request allocator + one routed service.
 ///
-/// Core entry is [`serve_unary`](Self::serve_unary) / [`handle_unary`](Self::handle_unary)
+/// Core entry is [`serve`](Self::serve) / [`handle`](Self::handle)
 /// over an abstract inbound HTTP stream ([`UnaryIncoming`]). TCP listen/dial
 /// belongs in feature `h2`, not on this type.
 #[derive(Debug, Clone)]
@@ -94,13 +94,17 @@ where
     AReq: Allocator + Clone,
     S: RoutedService<AReq>,
 {
-    /// Dispatch one inbound unary HTTP stream: decode with `AReq`, run the
-    /// routed handler, write the [`UnaryOutcome`] (including trailers).
-    pub fn serve_unary<I>(&self, incoming: I) -> Result<(), I::Error>
+    /// Dispatch one inbound RPC over [`UnaryIncoming`]: route by path, then
+    /// write the [`UnaryOutcome`] (including trailers).
+    ///
+    /// Covers unary and server-streaming. Streaming handlers are async; the
+    /// router still drains their [`crate::Stream`] into the outcome body before
+    /// `respond` (see [`crate::invoke_server_streaming`]).
+    pub fn serve<I>(&self, incoming: I) -> Result<(), I::Error>
     where
         I: UnaryIncoming,
     {
-        let outcome = self.handle_unary(
+        let outcome = self.handle(
             incoming.path(),
             incoming.metadata().clone(),
             incoming.body(),
@@ -108,18 +112,13 @@ where
         incoming.respond(outcome)
     }
 
-    /// Handles one unary RPC for `path` over a complete uncompressed gRPC frame.
+    /// Handles one RPC for `path` over a complete uncompressed gRPC request frame.
     ///
-    /// Prefer [`serve_unary`](Self::serve_unary) when the caller owns an
+    /// Prefer [`serve`](Self::serve) when the caller owns an
     /// [`UnaryIncoming`] that can write the response. This method remains for
     /// buffered / mock tests that only need the [`UnaryOutcome`] value.
-    pub fn handle_unary(
-        &self,
-        path: &str,
-        metadata: Metadata,
-        framed_request: &[u8],
-    ) -> UnaryOutcome {
+    pub fn handle(&self, path: &str, metadata: Metadata, framed_request: &[u8]) -> UnaryOutcome {
         self.service
-            .call_unary(path, self.request_alloc.clone(), metadata, framed_request)
+            .call(path, self.request_alloc.clone(), metadata, framed_request)
     }
 }

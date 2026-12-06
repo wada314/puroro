@@ -25,7 +25,7 @@ impl<AReq> RoutedService<AReq> for PointEchoService
 where
     AReq: Allocator + Clone,
 {
-    fn call_unary(
+    fn call(
         &self,
         path: &str,
         request_alloc: AReq,
@@ -70,7 +70,7 @@ where
 struct PointEchoBumpToGlobal;
 
 impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
-    fn call_unary(
+    fn call(
         &self,
         path: &str,
         request_alloc: &'a Bump,
@@ -104,7 +104,7 @@ struct PointEchoGlobalToBump<'b> {
 }
 
 impl<'b> RoutedService<Global> for PointEchoGlobalToBump<'b> {
-    fn call_unary(
+    fn call(
         &self,
         path: &str,
         request_alloc: Global,
@@ -134,7 +134,7 @@ impl<'b> RoutedService<Global> for PointEchoGlobalToBump<'b> {
 struct RejectingEcho;
 
 impl RoutedService<Global> for RejectingEcho {
-    fn call_unary(
+    fn call(
         &self,
         path: &str,
         request_alloc: Global,
@@ -191,7 +191,7 @@ fn unary_dispatch_global_global() {
     *req.y_mut() = 2;
     let framed = frame_point(&req);
 
-    let out = server.handle_unary(ECHO_PATH, Metadata::new(), &framed);
+    let out = server.handle(ECHO_PATH, Metadata::new(), &framed);
     assert_eq!(out.grpc_status_code(), Code::Ok);
     let payload = decode_frame(&out.body).expect("response frame");
     let reply = Point::<Global>::decode(payload).expect("decode reply");
@@ -208,7 +208,7 @@ fn multi_method_ping_path() {
     let mut req = Point::new();
     *req.x_mut() = 5;
     *req.y_mut() = 9;
-    let out = server.handle_unary(PING_PATH, Metadata::new(), &frame_point(&req));
+    let out = server.handle(PING_PATH, Metadata::new(), &frame_point(&req));
     assert_eq!(out.grpc_status_code(), Code::Ok);
     let reply = Point::<Global>::decode(decode_frame(&out.body).unwrap()).unwrap();
     assert_eq!(reply.x(), 5);
@@ -228,7 +228,7 @@ fn unary_bump_request_global_response() {
     *req.y_mut() = 6;
     let framed = frame_point(&req);
 
-    let out = server.handle_unary(ECHO_PATH, Metadata::new(), &framed);
+    let out = server.handle(ECHO_PATH, Metadata::new(), &framed);
     assert_eq!(out.grpc_status_code(), Code::Ok);
     let payload = decode_frame(&out.body).expect("response frame");
     drop(req);
@@ -252,7 +252,7 @@ fn unary_bump_bump_encoded_survives_reset() {
     *req.y_mut() = 4;
     let framed = frame_point(&req);
 
-    let out = server.handle_unary(ECHO_PATH, Metadata::new(), &framed);
+    let out = server.handle(ECHO_PATH, Metadata::new(), &framed);
     assert_eq!(out.grpc_status_code(), Code::Ok);
     let body = out.body.clone();
     drop(req);
@@ -276,7 +276,7 @@ fn unary_global_request_bump_response() {
     *req.x_mut() = 9;
     let framed = frame_point(&req);
 
-    let out = server.handle_unary(ECHO_PATH, Metadata::new(), &framed);
+    let out = server.handle(ECHO_PATH, Metadata::new(), &framed);
     assert_eq!(out.grpc_status_code(), Code::Ok);
     let payload = decode_frame(&out.body).expect("frame");
     let reply = Point::<Global>::decode(payload).expect("decode");
@@ -290,7 +290,7 @@ fn request_alloc_matches_framework_global() {
     }
 
     impl RoutedService<Global> for CaptureSize {
-        fn call_unary(
+        fn call(
             &self,
             path: &str,
             request_alloc: Global,
@@ -321,7 +321,7 @@ fn request_alloc_matches_framework_global() {
         .build();
 
     let framed = frame_point(&Point::new());
-    let _ = server.handle_unary(ECHO_PATH, Metadata::new(), &framed);
+    let _ = server.handle(ECHO_PATH, Metadata::new(), &framed);
     assert_eq!(server.service().seen.get(), Some(mem::size_of::<Global>()));
 }
 
@@ -333,7 +333,7 @@ fn request_alloc_matches_bump_ref() {
     }
 
     impl<'a> RoutedService<&'a Bump> for CapturePtr<'a> {
-        fn call_unary(
+        fn call(
             &self,
             path: &str,
             request_alloc: &'a Bump,
@@ -367,7 +367,7 @@ fn request_alloc_matches_bump_ref() {
         .build();
 
     let framed = frame_point(&Point::new_in(&bump));
-    let _ = server.handle_unary(ECHO_PATH, Metadata::new(), &framed);
+    let _ = server.handle(ECHO_PATH, Metadata::new(), &framed);
     assert!(server.service().same.get());
 }
 
@@ -377,7 +377,7 @@ fn unary_handler_status_becomes_trailers() {
         .request_allocator(Global)
         .add_service(RejectingEcho)
         .build();
-    let out = server.handle_unary(ECHO_PATH, Metadata::new(), &frame_point(&Point::new()));
+    let out = server.handle(ECHO_PATH, Metadata::new(), &frame_point(&Point::new()));
     assert_eq!(out.grpc_status_code(), Code::InvalidArgument);
     assert!(out.body.is_empty());
     assert_eq!(
@@ -394,7 +394,7 @@ fn unknown_path_is_unimplemented() {
         .request_allocator(Global)
         .add_service(PointEchoService)
         .build();
-    let out = server.handle_unary("/nope", Metadata::new(), &frame_point(&Point::new()));
+    let out = server.handle("/nope", Metadata::new(), &frame_point(&Point::new()));
     assert_eq!(out.grpc_status_code(), Code::Unimplemented);
 }
 
@@ -406,7 +406,7 @@ fn bump_unary_on_calling_thread_without_send_bound() {
     }
 
     impl<'a> RoutedService<&'a Bump> for NotSendEcho {
-        fn call_unary(
+        fn call(
             &self,
             path: &str,
             request_alloc: &'a Bump,
@@ -441,7 +441,7 @@ fn bump_unary_on_calling_thread_without_send_bound() {
     let mut req = Point::new_in(&bump);
     *req.x_mut() = 42;
     let framed = frame_point(&req);
-    let out = server.handle_unary(ECHO_PATH, Metadata::new(), &framed);
+    let out = server.handle(ECHO_PATH, Metadata::new(), &framed);
     assert_eq!(out.grpc_status_code(), Code::Ok);
     let payload = decode_frame(&out.body).unwrap();
     assert_eq!(Point::<Global>::decode(payload).unwrap().x(), 42);
@@ -460,7 +460,7 @@ fn client_request_new_helper_global() {
 }
 
 #[test]
-fn serve_unary_mock_incoming_writes_trailers() {
+fn serve_mock_incoming_writes_trailers() {
     /// Test-only in-memory [`UnaryIncoming`] (no TCP); captures the response.
     struct MockIncoming<'a> {
         path: String,
@@ -501,13 +501,13 @@ fn serve_unary_mock_incoming_writes_trailers() {
     let framed = frame_point(&req);
     let mut captured = None;
     server
-        .serve_unary(MockIncoming {
+        .serve(MockIncoming {
             path: ECHO_PATH.to_owned(),
             metadata: Metadata::new(),
             body: Bytes::from(framed),
             captured: &mut captured,
         })
-        .expect("serve_unary");
+        .expect("serve");
     let out = captured.expect("responded");
     assert_eq!(out.grpc_status_code(), Code::Ok);
     let reply = Point::<Global>::decode(decode_frame(&out.body).unwrap()).unwrap();
