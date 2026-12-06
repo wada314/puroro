@@ -19,8 +19,8 @@ const GRPC_CONTENT_TYPE: &str = "application/grpc";
 
 /// Bind `addr` and serve over HTTP/2, spawning one Tokio task per TCP connection.
 ///
-/// Adapter only: each completed HTTP/2 unary stream is handed to
-/// [`Server::serve_unary`](crate::Server::serve_unary). For `!Send` request
+/// Adapter only: each completed HTTP/2 stream is handed to
+/// [`Server::serve`](crate::Server::serve). For `!Send` request
 /// allocators, accept TCP yourself and call [`serve_h2_connection`].
 pub async fn serve_h2<AReq, S>(server: Server<AReq, S>, addr: SocketAddr) -> Result<(), H2Error>
 where
@@ -39,16 +39,16 @@ where
     }
 }
 
-/// Drive one TCP connection's HTTP/2 streams into [`Server::serve_unary`].
+/// Drive one TCP connection's HTTP/2 streams into [`Server::serve`].
 ///
 /// `AReq` need not be `Send`: keep the allocator on this task. Concurrent
 /// HTTP/2 streams are multiplexed in [`Http2UnaryConn`]; each completed HTTP
 /// body becomes a [`UnaryIncoming`] and is dispatched with `AReq`.
 ///
-/// Handlers run sequentially on this task: while `serve_unary` is in a sync
-/// handler, the connection is not polled, so sibling-stream flow-control does
-/// not advance. That stall is accepted for phase 4; overlapping handler
-/// dispatch is future work (see `.cursor/plans/puroro-rpc.md`).
+/// Handlers run sequentially on this task: while [`Server::serve`] runs
+/// (including `block_on` drain of a server-streaming [`crate::Stream`]), the
+/// connection is not polled, so sibling-stream flow-control does not advance.
+/// Overlapping handler dispatch is future work (see `.cursor/plans/puroro-rpc.md`).
 pub async fn serve_h2_connection<AReq, S>(
     server: &Server<AReq, S>,
     tcp: TcpStream,
@@ -59,7 +59,7 @@ where
 {
     let mut conn = Http2UnaryConn::handshake(tcp).await?;
     while let Some(completed) = conn.next_completed().await? {
-        server.serve_unary(H2UnaryIncoming::from(completed))?;
+        server.serve(H2UnaryIncoming::from(completed))?;
     }
     Ok(())
 }
@@ -78,7 +78,7 @@ where
         let (request, respond) = result?;
         let server = server.clone();
         ::tokio::spawn(async move {
-            if let Err(e) = handle_unary_stream_detached(request, respond, &server).await {
+            if let Err(e) = handle_stream_detached(request, respond, &server).await {
                 ::std::eprintln!("puroro-rpc h2 stream error: {e}");
             }
         });
@@ -125,7 +125,7 @@ impl UnaryIncoming for H2UnaryIncoming {
     }
 }
 
-async fn handle_unary_stream_detached<AReq, S>(
+async fn handle_stream_detached<AReq, S>(
     request: Request<RecvStream>,
     respond: SendResponse<Bytes>,
     server: &Server<AReq, S>,
@@ -138,7 +138,7 @@ where
     let metadata = Metadata::from(request.headers().clone());
     let mut body = request.into_body();
     let framed = read_stream_body(&mut body).await?;
-    server.serve_unary(H2UnaryIncoming {
+    server.serve(H2UnaryIncoming {
         path,
         metadata,
         body: framed,

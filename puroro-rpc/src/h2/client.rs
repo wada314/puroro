@@ -46,8 +46,11 @@ impl Channel {
         Ok(Self { sender })
     }
 
-    /// Send one unary RPC: gRPC-framed body in, [`UnaryOutcome`] out (incl. trailers).
+    /// Send one RPC with a complete request body: gRPC-framed bytes in,
+    /// [`UnaryOutcome`] out (incl. trailers).
     ///
+    /// Also used for sync buffered server-streaming: the response [`UnaryOutcome::body`]
+    /// may contain multiple consecutive frames ([`crate::decode_frames`]).
     /// Does not allocate protobuf messages — callers encode/decode with their `A`.
     pub async fn unary(
         &self,

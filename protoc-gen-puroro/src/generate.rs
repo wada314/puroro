@@ -210,7 +210,8 @@ tonic = [\"dep:tonic\", \"puroro/tonic\"]
         "\
 # Enable generated `{service}_rpc` / `{service}_rpc_client` modules.
 # Add a `puroro-rpc` dependency yourself (workspace path / git); the crate is
-# not on crates.io yet (`publish = false`).
+# not on crates.io yet (`publish = false`). For server-streaming handlers you
+# typically also need `futures` (or another Stream / stream::iter provider).
 rpc = []
 "
     } else {
@@ -1329,11 +1330,21 @@ mod tests {
             ],
             services: vec![desc::service(
                 "Greeter",
-                vec![desc::method(
-                    "SayHello",
-                    ProtoFqn::parse(".helloworld.HelloRequest"),
-                    ProtoFqn::parse(".helloworld.HelloReply"),
-                )],
+                vec![
+                    desc::method(
+                        "SayHello",
+                        ProtoFqn::parse(".helloworld.HelloRequest"),
+                        ProtoFqn::parse(".helloworld.HelloReply"),
+                    ),
+                    MethodDesc {
+                        server_streaming: true,
+                        ..desc::method(
+                            "SayHelloStream",
+                            ProtoFqn::parse(".helloworld.HelloRequest"),
+                            ProtoFqn::parse(".helloworld.HelloReply"),
+                        )
+                    },
+                ],
             )],
             ..desc::proto_file("greeter.proto", "helloworld")
         }])
@@ -1443,6 +1454,26 @@ mod tests {
         assert!(
             lib.content.contains("/helloworld.Greeter/SayHello"),
             "unary path should be registered"
+        );
+        assert!(
+            lib.content.contains("/helloworld.Greeter/SayHelloStream"),
+            "server-streaming path should be registered"
+        );
+        assert!(
+            lib.content.contains("invoke_server_streaming"),
+            "server-streaming should use invoke_server_streaming"
+        );
+        assert!(
+            lib.content.contains("SayHelloStreamStream"),
+            "server-streaming should declare an associated Stream type"
+        );
+        assert!(
+            lib.content.contains("async fn say_hello_stream"),
+            "server-streaming methods should be async"
+        );
+        assert!(
+            lib.content.contains("::puroro_rpc::Stream"),
+            "server-streaming should use puroro_rpc::Stream (no Send bound)"
         );
         assert!(
             !lib.content.contains("PuroroCodec"),

@@ -24,10 +24,12 @@ mod rpc_stubs {
     use crate::grpc_helloworld::helloworld::greeter_rpc::{Greeter, GreeterServer};
     use crate::grpc_helloworld::helloworld::greeter_rpc_client::GreeterClient;
     use ::allocator_api2::alloc::Global;
+    use ::futures::stream;
     use ::puroro_rpc::{
-        Code, Metadata, Request, Response, Server, Status, decode_frame, encode_frame,
+        Code, Metadata, Request, Response, Server, Status, decode_frame, decode_frames,
+        encode_frame,
     };
-    use ::std::vec::Vec;
+    use ::std::vec::{self, Vec};
 
     struct TestGreeter;
 
@@ -42,6 +44,26 @@ mod rpc_stubs {
                 .message_mut()
                 .push_str(&format!("Hello {name}"));
             Ok(Response::new(reply))
+        }
+
+        type SayHelloStreamStream =
+            stream::Iter<vec::IntoIter<Result<HelloReply<Global>, Status>>>;
+
+        async fn say_hello_stream(
+            &self,
+            request: Request<HelloRequest<Global>>,
+        ) -> Result<Response<Self::SayHelloStreamStream>, Status> {
+            let name = request.into_inner().name().to_owned();
+            let messages = (1..=3)
+                .map(|i| {
+                    let mut reply = HelloReply::new();
+                    reply
+                        .message_mut()
+                        .push_str(&format!("Hello {name} #{i}"));
+                    Ok(reply)
+                })
+                .collect::<Vec<_>>();
+            Ok(Response::new(stream::iter(messages)))
         }
     }
 
@@ -66,7 +88,7 @@ mod rpc_stubs {
         let mut framed = Vec::new();
         encode_frame(&payload, &mut framed);
         let outcome =
-            server.handle_unary("/helloworld.Greeter/SayHello", Metadata::new(), &framed);
+            server.handle("/helloworld.Greeter/SayHello", Metadata::new(), &framed);
         assert_eq!(outcome.grpc_status_code(), Code::Ok);
         let body = decode_frame(&outcome.body).expect("decode frame");
         let reply = HelloReply::<Global>::decode(body).expect("decode reply");
@@ -82,8 +104,37 @@ mod rpc_stubs {
         let mut framed = Vec::new();
         encode_frame(&[], &mut framed);
         let outcome =
-            server.handle_unary("/helloworld.Greeter/Missing", Metadata::new(), &framed);
+            server.handle("/helloworld.Greeter/Missing", Metadata::new(), &framed);
         assert_eq!(outcome.grpc_status_code(), Code::Unimplemented);
+    }
+
+    #[test]
+    fn server_streaming_say_hello_over_routed_server() {
+        let server = Server::builder()
+            .request_allocator(Global)
+            .add_service(GreeterServer::new(TestGreeter))
+            .build();
+
+        let mut req = HelloRequest::new();
+        req.name_mut().push_str("world");
+        let payload = Message::encode_to_vec(&req);
+        let mut framed = Vec::new();
+        encode_frame(&payload, &mut framed);
+        let outcome = server.handle(
+            "/helloworld.Greeter/SayHelloStream",
+            Metadata::new(),
+            &framed,
+        );
+        assert_eq!(outcome.grpc_status_code(), Code::Ok);
+        let frames = decode_frames(&outcome.body).expect("frames");
+        assert_eq!(frames.len(), 3);
+        let messages: Vec<_> = frames
+            .into_iter()
+            .map(|payload| HelloReply::<Global>::decode(payload).expect("decode"))
+            .collect();
+        assert_eq!(messages[0].message(), "Hello world #1");
+        assert_eq!(messages[1].message(), "Hello world #2");
+        assert_eq!(messages[2].message(), "Hello world #3");
     }
 }
 

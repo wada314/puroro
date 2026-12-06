@@ -1,10 +1,13 @@
 # puroro-rpc — allocator-aware gRPC companion
 
-Status: **design locked**; **phases 2–4 on master** — core [`UnaryIncoming`] /
-`Server::serve_unary`; convenience feature `h2` is TCP adapter only
+Status: **design locked**; **phases 2–5 on master** — core [`UnaryIncoming`] /
+`Server::serve`; convenience feature `h2` is TCP adapter only
 ([`serve_h2_connection`](../../puroro-rpc/src/h2/server.rs) /
-[`Channel::connect`](../../puroro-rpc/src/h2/client.rs)), loopback tests 10–11.
-Next: server-streaming (test 12), then docs.
+[`Channel::connect`](../../puroro-rpc/src/h2/client.rs)); server-streaming
+user API is **async** [`Response`](../../puroro-rpc/src/response.rs)`<`[`Stream`](../../puroro-rpc/src/lib.rs)`>`
+(metadata separate from the message stream; no `Send` bound) via
+[`invoke_server_streaming`](../../puroro-rpc/src/service.rs); transport still
+drains the stream into frames (tests 12). Next: docs.
 
 Depends on: [service-rpc-stub-codegen.md — tonic vs allocator-first](service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).
 
@@ -57,7 +60,7 @@ Provide a gRPC client/server stack for puroro messages where:
                              │
 ┌────────────────────────────▼─────────────────────────────────┐
 │ gRPC + puroro                                                │
-│   Framing, Server::serve_unary, Request/Response wrappers    │
+│   Framing, Server::serve, Request/Response wrappers    │
 │   Decode with AReq, handler, encode with AResp               │
 │   Generated service traits (plugin feature `rpc`)            │
 └──────────────────────────────────────────────────────────────┘
@@ -93,12 +96,14 @@ Rules:
 
 ## User-facing callee API
 
-### Handler shape (v1 default: sync)
+### Handler shape
 
-v1 generated traits are **synchronous**. Async-without-`Send` can be added later
-as an opt-in or v1.1 without changing the transport/`AReq`/`AResp` story.
-Sync keeps the first codegen surface small and matches “run handler on the
-worker that owns the bump.”
+Unary methods stay **synchronous**. Server-streaming methods are **async** and
+return [`Response`]`<Stream>` so initial response metadata stays outside the
+message stream. The stream type is **not** `Send`-bounded (bump /
+current-thread). Today's transport still drains the stream into consecutive
+gRPC frames before `respond`; incremental flush can improve later without
+changing this user signature.
 
 ```rust
 pub trait Greeter<AReq, AResp = AReq>
@@ -110,6 +115,13 @@ where
         &self,
         request: Request<HelloRequest<AReq>>,
     ) -> Result<Response<HelloReply<AResp>>, Status>;
+
+    type SayHelloStreamStream: Stream<Item = Result<HelloReply<AResp>, Status>>;
+
+    async fn say_hello_stream(
+        &self,
+        request: Request<HelloRequest<AReq>>,
+    ) -> Result<Response<Self::SayHelloStreamStream>, Status>;
 }
 ```
 
@@ -160,7 +172,7 @@ let server = Server::builder()
     .add_service(MyGreeter)
     .build();
 // `incoming` implements UnaryIncoming (path / headers / body / respond).
-server.serve_unary(incoming)?;
+server.serve(incoming)?;
 ```
 
 ### Client (convenience `h2`)
@@ -309,22 +321,39 @@ paths.
 3. **Codegen `rpc` feature** — emit `greeter_rpc` / `greeter_rpc_client`; fixture.
 4. **Convenience `h2`** — TCP adapter only: `h2::serve_h2` /
    `h2::serve_h2_connection` / `h2::Channel::connect`; tests 10–11.
-   Core dispatch is [`Server::serve_unary`](../../puroro-rpc/src/server.rs) over
+   Core dispatch is [`Server::serve`](../../puroro-rpc/src/server.rs) over
    [`UnaryIncoming`](../../puroro-rpc/src/transport.rs) (no `TcpStream` in
    core). Concurrent HTTP/2 stream body assembly for the `!Send` path lives in
    `h2/conn_mux.rs` (HTTP/`Bytes` only); `AReq` enters at gRPC dispatch.
-5. **Server-streaming** — extend traits + tests 12.
+5. **Server-streaming** — async
+   [`Response`](../../puroro-rpc/src/response.rs)`<`[`Stream`](../../puroro-rpc/src/lib.rs)`>`
+   (no `Send`) via [`invoke_server_streaming`](../../puroro-rpc/src/service.rs);
+   codegen emits associated stream type + `async fn`; transport still drains
+   into frames on [`UnaryIncoming`](../../puroro-rpc/src/transport.rs); tests 12
+   (Global + bump request, in-memory and `h2` loopback). Incremental flush /
+   open-stream traits stay deferred.
 6. **Docs** — user-facing notes in DESIGN/README (not only `.cursor/plans`);
    tonic section stays “no custom alloc on tonic stubs”.
 
-## Known follow-ups (after phase 4)
+## Known follow-ups (after phase 4 / 5)
 
-- **`serve_h2_connection` stalls sibling streams during sync handlers.** Body
-  assembly is multiplexed, but once a unary is complete, `serve_unary` runs to
-  completion before the connection is polled again. A slow/sync handler can
-  stop flow-control release for other in-flight streams. Fine for phase 4
-  (handlers are sync by design); overlapping / deferred handler dispatch is
-  future work — do not advertise true concurrent dispatch on the bump path.
+- **`serve_h2_connection` stalls sibling streams during handlers.** Body
+  assembly is multiplexed, but once a call is dispatched, `Server::serve`
+  (including `block_on` drain of a server-streaming `Stream`) runs to
+  completion before the connection is polled again. A slow handler can stop
+  flow-control release for other in-flight streams. Overlapping / deferred
+  handler dispatch is future work — do not advertise true concurrent dispatch
+  on the bump path.
+- **`invoke_server_streaming` uses `futures_executor::block_on`.** Ready /
+  iterator-backed streams work; streams that await Tokio I/O will not progress.
+  Document in user-facing docs (phase 6); reactor-aware polling / incremental
+  flush is separate work.
+- **Associated `Stream` type has no lifetime / GAT.** Borrowing `&Bump` or
+  request data into the returned stream is awkward today (owned streams work).
+  A GAT may be needed later and could be a small break if callers depend on the
+  current associated-type shape for borrows.
+- **`{service}_rpc_client` is still a placeholder.** Do not advertise
+  end-to-end companion streaming clients until stubs exist.
 
 ## Decisions locked
 
@@ -341,7 +370,9 @@ paths.
 6. Builder takes generic allocator arguments (type-state) + optional bump
    factory; no `dyn Greeter<A>` erasure of message-typed services in v1.
 7. Generated modules: `{service}_rpc` / `{service}_rpc_client`; feature `rpc`.
-8. v1 handlers are **sync**; async-without-`Send` is a later addition.
+8. Unary handlers are **sync**. Server-streaming handlers are **async** and
+   return `Response<Stream>` without a `Send` bound on the stream; transport
+   drain/flush can evolve behind that signature.
 
 ## Open choices (not blockers for starting phase 2)
 
