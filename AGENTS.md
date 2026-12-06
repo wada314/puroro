@@ -39,7 +39,8 @@ cargo build
 cargo test
 cargo test -p puroro-sample-generated
 cargo test -p puroro-rpc             # sync unary + async server-streaming + Global/bumpalo matrix
-cargo test -p puroro-rpc --features h2  # HTTP/2 loopback (tests 10–12)
+cargo test -p puroro-rpc --features h2  # HTTP/2 loopback (tests 10–12) + trybuild Send-boundary UI (test 9)
+cargo test -p puroro-codegen-tests --features rpc  # companion `{service}_rpc` stubs
 cargo test -p puroro-codegen-tests   # needs `protoc` ≥ 32.1 (or `PROTOC=`); plugin via bindeps
 cargo test -p puroro-types           # needs `protoc`; plugin via bindeps; features `descriptors`/`wkt`
 cargo doc --no-deps -p puroro-types --all-features  # GitHub Pages publishes this on master

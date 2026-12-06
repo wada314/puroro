@@ -1,0 +1,23 @@
+error[E0277]: `Cell<NonNull<bumpalo::ChunkFooter>>` cannot be shared between threads safely
+  --> tests/ui/fail_serve_h2_rejects_bump.rs:33:25
+   |
+33 |     let _fut = serve_h2(server, addr);
+   |                -------- ^^^^^^ `Cell<NonNull<bumpalo::ChunkFooter>>` cannot be shared between threads safely
+   |                |
+   |                required by a bound introduced by this call
+   |
+   = help: within `Bump`, the trait `Sync` is not implemented for `Cell<NonNull<bumpalo::ChunkFooter>>`
+   = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock`
+note: required because it appears within the type `Bump`
+  --> $CARGO/bumpalo-$VERSION/src/lib.rs
+   |
+   | pub struct Bump<const MIN_ALIGN: usize = 1> {
+   |            ^^^^
+   = note: required for `&Bump` to implement `Send`
+note: required by a bound in `serve_h2`
+  --> src/h2/server.rs
+   |
+   | pub async fn serve_h2<AReq, S>(server: Server<AReq, S>, addr: SocketAddr) -> Result<(), H2Error>
+   | where
+   |     AReq: Allocator + Clone + Send + Sync + 'static,
+   |                               ^^^^ required by this bound in `serve_h2`

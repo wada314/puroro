@@ -306,7 +306,7 @@ paths.
 
 | PR / phase | Required tests |
 |---|---|
-| Core unary over **mock** transport (phase 2) | **1–6, 8** (bump in-memory). 9 as soon as the `Send` boundary exists |
+| Core unary over **mock** transport (phase 2) | **1–6, 8** (bump in-memory). **9** via trybuild under feature `h2` (`tests/ui`) |
 | Codegen `rpc` (phase 3) | Phase 2 bar + generated trait compiles in a fixture; 13 still green |
 | Convenience **`h2` feature** (phase 4) | Phase 2/3 + **10 and 11** (Global loopback **and** bump server loopback). Do not advertise bump-over-h2 without 11 |
 | Multi-thread Global convenience | **7** before documenting work-stealing / multi-thread serve |
