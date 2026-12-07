@@ -362,6 +362,22 @@ paths.
 - **Client body is drained, not incremental.** `GreeterClient` server-streaming
   returns [`MessageStream`](../../puroro-rpc/src/streaming.rs) after reading the
   full HTTP/2 body (same phase-5 transport limit as the server drain).
+- **Generate-time clash guard for parent / leaf stub modules.** `pub mod tonic`
+  / `pub mod rpc` (and leaf `{service}_client` / `{service}_server`) can collide
+  with a message companion of the same snake name. README warns; a codegen error
+  naming both entities is still deferred (same class as the tonic stub clash).
+- **Trailers-only OK unary responses.** `Channel::call_unary` assumes a
+  length-prefixed response frame after `grpc-status: 0` (payload may be empty).
+  A peer that sends trailers-only / zero DATA on OK surfaces as `Internal` from
+  `decode_frame`. Empty-friendly tolerance is deferred.
+- **Phase 6 user docs.** Expand the root README companion walkthrough beyond the
+  short experimental note (full-path vs glob, `GreeterClient::new(Channel)`,
+  allocator matrix, drained streaming limits). Tonic section stays “no custom
+  alloc on tonic stubs”.
+- **Mechanical `puroro-rpc/h2` wiring.** Generated `rpc = []` cannot inject the
+  path/git dep while `publish = false`. Manifest comments + README require
+  `features = ["h2"]` by hand; once crates.io-cut, prefer encoding that in the
+  generated feature graph.
 
 ## Decisions locked
 

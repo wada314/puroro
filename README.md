@@ -236,6 +236,15 @@ Avoid naming a message so its companion module collides with a stub leaf
 (`message GreeterClient` → `mod greeter_client`) or with the parent modules
 `tonic` / `rpc`.
 
+### Allocator-aware companion (experimental)
+
+Opt in at generate time with `--puroro_opt=rpc=true`. Stubs live under
+`helloworld::rpc::{greeter_client, greeter_server}` and are also glob-imported
+into the package module (same short names as tonic). Enable the generated
+crate feature `rpc`, and depend on unpublished `puroro-rpc` **with feature
+`h2`** — generated clients use `puroro_rpc::h2::Channel` unconditionally.
+Design notes: [`.cursor/plans/puroro-rpc.md`](.cursor/plans/puroro-rpc.md).
+
 ## Build the plugin from a checkout
 
 This is for people changing puroro. The install command above is enough for other users.

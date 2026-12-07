@@ -26,8 +26,12 @@ use ::std::vec::{self, Vec};
 /// Owned message stream built from a drained multi-frame response body.
 ///
 /// Used by generated `{service}_client` server-streaming methods after
-/// [`crate::h2::Channel`] reads the full body. Item is always `Ok` once the
-/// call has already mapped transport / status errors.
+/// [`crate::h2::Channel`] reads the full body.
+///
+/// The item type is `Result<M, Status>` to mirror server-handler streams.
+/// Successful client calls only ever yield `Ok(M)`: transport / `grpc-status`
+/// / decode failures fail the whole RPC before this stream is built.
+/// Mid-stream `Err` is reserved and unused today.
 #[derive(Debug)]
 pub struct MessageStream<M> {
     inner: vec::IntoIter<M>,

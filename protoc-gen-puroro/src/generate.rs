@@ -211,9 +211,12 @@ tonic = [\"dep:tonic\", \"puroro/tonic\"]
     let rpc_feature = if with_rpc {
         "\
 # Enable `pub mod rpc` stubs + package glob re-exports.
-# Add `puroro-rpc` yourself with feature `h2` (workspace path / git); the crate
-# is not on crates.io yet (`publish = false`). Server-streaming handlers also
-# typically need `futures` (or another Stream / stream::iter provider).
+#
+# REQUIRED dependency (not injected here; puroro-rpc is publish = false):
+#   puroro-rpc = {{ path = \"…\", features = [\"h2\"] }}
+# Without feature `h2`, generated clients fail to compile on
+# `::puroro_rpc::h2::Channel`. Server-streaming handlers also typically need
+# `futures` (or another Stream / stream::iter provider).
 rpc = []
 "
     } else {
@@ -1513,6 +1516,11 @@ mod tests {
         assert!(
             manifest.content.contains("rpc = []"),
             "manifest should declare bare rpc feature: {}",
+            manifest.content
+        );
+        assert!(
+            manifest.content.contains("features = [\"h2\"]"),
+            "manifest comment should require puroro-rpc feature h2: {}",
             manifest.content
         );
         assert!(

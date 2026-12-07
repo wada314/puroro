@@ -26,7 +26,7 @@ Comma-separated `key=value` pairs (a bare `lazy` also works):
 | `tonic` | on when services exist | Emit `pub mod tonic` stubs + package glob re-exports; `false` suppresses |
 | `tonic_client` | on | Emit `{service}_client` under `tonic` when `tonic` is on |
 | `tonic_server` | on | Emit `{service}_server` under `tonic` when `tonic` is on |
-| `rpc` | off | Emit `pub mod rpc` companion stubs + package globs (`puroro-rpc` / `h2`) |
+| `rpc` | off | Emit `pub mod rpc` companion stubs + package globs; consumer must depend on `puroro-rpc` with feature `h2` |
 
 The generate → depend → implement → call walkthrough for those stubs lives in the
 [puroro README — gRPC stubs (tonic)](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic)
