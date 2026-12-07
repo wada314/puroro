@@ -36,6 +36,17 @@ impl UnaryOutcome {
             .unwrap_or(Code::Unknown)
     }
 
+    /// Builds a [`Status`] from trailers (`grpc-status` / `grpc-message`).
+    pub fn grpc_status(&self) -> Status {
+        let message = self
+            .trailers
+            .get("grpc-message")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        Status::new(self.grpc_status_code(), message)
+    }
+
     /// Outcome with empty body and status trailers (unknown path, handler `Err`, …).
     pub fn from_status(status: Status) -> Self {
         Self {

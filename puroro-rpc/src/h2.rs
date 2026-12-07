@@ -10,6 +10,7 @@
 //! Concurrent HTTP/2 stream body assembly for the `!Send` path lives in
 //! `conn_mux` (HTTP/`Bytes` only).
 
+mod call;
 mod client;
 mod conn_mux;
 mod error;

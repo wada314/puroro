@@ -20,9 +20,9 @@ descriptors = []
 # in plugin output) and runs the in-process unary round-trip. Also enables
 # `puroro/tonic` for `PuroroCodec`.
 tonic = ["dep:tonic", "dep:tokio", "puroro/tonic"]
-# Compiles generated `{service}_rpc` / `{service}_rpc_client` modules (cfg-gated
-# in plugin output when `--puroro_opt=rpc=true`).
-rpc = ["dep:puroro-rpc", "dep:futures"]
+# Compiles generated `pub mod rpc` stubs (cfg-gated when `--puroro_opt=rpc=true`)
+# and runs typed client round-trips over `puroro-rpc` feature `h2`.
+rpc = ["dep:puroro-rpc", "dep:futures", "dep:tokio", "puroro-rpc/h2"]
 
 [dependencies]
 allocator-api2 = "0.2"

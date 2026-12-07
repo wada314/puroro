@@ -26,6 +26,7 @@ pub use crate::response::Response;
 pub use crate::server::{Builder, Server};
 pub use crate::service::{RoutedService, invoke_server_streaming, invoke_unary};
 pub use crate::status::{Code, Status};
+pub use crate::streaming::MessageStream;
 pub use crate::transport::UnaryIncoming;
 pub use crate::unary::UnaryOutcome;
 /// Message stream for server-streaming responses (`futures_core::Stream`).

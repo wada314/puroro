@@ -7,7 +7,8 @@ Status: **design locked**; **phases 2–5 on master** — core [`UnaryIncoming`]
 user API is **async** [`Response`](../../puroro-rpc/src/response.rs)`<`[`Stream`](../../puroro-rpc/src/lib.rs)`>`
 (metadata separate from the message stream; no `Send` bound) via
 [`invoke_server_streaming`](../../puroro-rpc/src/service.rs); transport still
-drains the stream into frames (tests 12). Next: docs.
+drains the stream into frames (tests 12); typed `{service}_client` over
+`h2::Channel` with `tonic`/`rpc` parent modules + package globs. Next: docs.
 
 Depends on: [service-rpc-stub-codegen.md — tonic vs allocator-first](service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).
 
@@ -216,19 +217,24 @@ Do not pull `hyper`/`h2` into the default dependency set of the core crate.
 
 Generated crate feature: `rpc` (independent of `tonic`; both may be enabled).
 
-Module naming (must not collide with tonic’s `{snake}_client` /
-`{snake}_server`):
+Both stacks use the same leaf module names as tonic
+(`{snake}_client` / `{snake}_server`). They sit under distinct parents, and the
+package module glob-reexports each leaf’s public names:
 
 | Role | Module | Example (`service Greeter`) |
 |---|---|---|
-| Server trait + router glue | `{snake_service}_rpc` | `helloworld::greeter_rpc` |
-| Client | `{snake_service}_rpc_client` | `helloworld::greeter_rpc_client` |
+| tonic parent | `tonic` | `helloworld::tonic::greeter_server` |
+| rpc parent | `rpc` | `helloworld::rpc::greeter_server` |
+| Short names | package glob | `helloworld::{Greeter, GreeterServer, GreeterClient}` |
 
-Contents sketch:
+Ambiguous short names (both features on) are fine until the user names one;
+full paths through `tonic::` / `rpc::` always work.
 
-- `greeter_rpc::Greeter` — service trait over `AReq` / `AResp`
-- `greeter_rpc::GreeterServer` (or equivalent) — registration with `puroro-rpc`
-- `greeter_rpc_client::GreeterClient` — client over the companion transport
+Contents sketch (under `rpc`):
+
+- `greeter_server::Greeter` — service trait over `AReq` / `AResp`
+- `greeter_server::GreeterServer` — registration with `puroro-rpc`
+- `greeter_client::GreeterClient` — wraps `puroro_rpc::h2::Channel`
 
 Emit traits generic over `AReq` / `AResp`; path registration metadata for the
 dispatcher. Do not use tonic-build for this path.
@@ -318,7 +324,8 @@ paths.
    trailers, `add_service` type-state, codegen names, sync handlers, test bars.
 2. **Core unary over mock transport** — traits + framing + `Request`/`Response`
    + hand-written Greeter; tests 1–6, 8.
-3. **Codegen `rpc` feature** — emit `greeter_rpc` / `greeter_rpc_client`; fixture.
+3. **Codegen `rpc` feature** — emit `rpc::{greeter_server, greeter_client}` +
+   package globs; fixture.
 4. **Convenience `h2`** — TCP adapter only: `h2::serve_h2` /
    `h2::serve_h2_connection` / `h2::Channel::connect`; tests 10–11.
    Core dispatch is [`Server::serve`](../../puroro-rpc/src/server.rs) over
@@ -352,8 +359,25 @@ paths.
   request data into the returned stream is awkward today (owned streams work).
   A GAT may be needed later and could be a small break if callers depend on the
   current associated-type shape for borrows.
-- **`{service}_rpc_client` is still a placeholder.** Do not advertise
-  end-to-end companion streaming clients until stubs exist.
+- **Client body is drained, not incremental.** `GreeterClient` server-streaming
+  returns [`MessageStream`](../../puroro-rpc/src/streaming.rs) after reading the
+  full HTTP/2 body (same phase-5 transport limit as the server drain).
+- **Generate-time clash guard for parent / leaf stub modules.** `pub mod tonic`
+  / `pub mod rpc` (and leaf `{service}_client` / `{service}_server`) can collide
+  with a message companion of the same snake name. README warns; a codegen error
+  naming both entities is still deferred (same class as the tonic stub clash).
+- **Trailers-only OK unary responses.** `Channel::call_unary` assumes a
+  length-prefixed response frame after `grpc-status: 0` (payload may be empty).
+  A peer that sends trailers-only / zero DATA on OK surfaces as `Internal` from
+  `decode_frame`. Empty-friendly tolerance is deferred.
+- **Phase 6 user docs.** Expand the root README companion walkthrough beyond the
+  short experimental note (full-path vs glob, `GreeterClient::new(Channel)`,
+  allocator matrix, drained streaming limits). Tonic section stays “no custom
+  alloc on tonic stubs”.
+- **Mechanical `puroro-rpc/h2` wiring.** Generated `rpc = []` cannot inject the
+  path/git dep while `publish = false`. Manifest comments + README require
+  `features = ["h2"]` by hand; once crates.io-cut, prefer encoding that in the
+  generated feature graph.
 
 ## Decisions locked
 
@@ -369,7 +393,8 @@ paths.
    execution; proved by the mandatory test matrix above.
 6. Builder takes generic allocator arguments (type-state) + optional bump
    factory; no `dyn Greeter<A>` erasure of message-typed services in v1.
-7. Generated modules: `{service}_rpc` / `{service}_rpc_client`; feature `rpc`.
+7. Generated modules: `rpc::{service}_client` / `rpc::{service}_server` (and
+   tonic under `tonic::…`) with package glob re-exports; feature `rpc`.
 8. Unary handlers are **sync**. Server-streaming handlers are **async** and
    return `Response<Stream>` without a `Send` bound on the stream; transport
    drain/flush can evolve behind that signature.

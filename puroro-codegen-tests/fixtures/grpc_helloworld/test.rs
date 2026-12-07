@@ -21,15 +21,23 @@ fn hello_messages_round_trip_without_tonic_feature() {
 #[cfg(feature = "rpc")]
 mod rpc_stubs {
     use super::*;
-    use crate::grpc_helloworld::helloworld::greeter_rpc::{Greeter, GreeterServer};
-    use crate::grpc_helloworld::helloworld::greeter_rpc_client::GreeterClient;
+    // Nested path (always unambiguous) plus package glob short names.
+    use crate::grpc_helloworld::helloworld::rpc::greeter_client::GreeterClient as NestedGreeterClient;
+    use crate::grpc_helloworld::helloworld::rpc::greeter_server::{
+        Greeter as NestedGreeter, GreeterServer as NestedGreeterServer,
+    };
+    use crate::grpc_helloworld::helloworld::{Greeter, GreeterClient, GreeterServer};
     use ::allocator_api2::alloc::Global;
     use ::futures::stream;
+    use ::futures::StreamExt as _;
+    use ::puroro_rpc::h2::{self, Channel};
     use ::puroro_rpc::{
         Code, Metadata, Request, Response, Server, Status, decode_frame, decode_frames,
         encode_frame,
     };
+    use ::std::net::SocketAddr;
     use ::std::vec::{self, Vec};
+    use ::tokio::net::TcpListener;
 
     struct TestGreeter;
 
@@ -71,7 +79,10 @@ mod rpc_stubs {
     fn rpc_stub_types_are_public() {
         let _ = ::std::any::type_name::<GreeterClient>();
         let _ = ::std::any::type_name::<GreeterServer<TestGreeter>>();
+        let _ = ::std::any::type_name::<NestedGreeterClient>();
+        let _ = ::std::any::type_name::<NestedGreeterServer<TestGreeter>>();
         fn _trait_bound<T: Greeter<Global>>() {}
+        fn _nested_trait_bound<T: NestedGreeter<Global>>() {}
         let _ = <HelloRequest<Global> as Message>::FULL_NAME;
     }
 
@@ -136,13 +147,67 @@ mod rpc_stubs {
         assert_eq!(messages[1].message(), "Hello world #2");
         assert_eq!(messages[2].message(), "Hello world #3");
     }
+
+    #[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn typed_client_unary_and_server_streaming_loopback() {
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        let server = Server::builder()
+            .request_allocator(Global)
+            .add_service(GreeterServer::new(TestGreeter))
+            .build();
+
+        let serve = ::tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            h2::serve_h2_connection(&server, tcp)
+                .await
+                .expect("serve");
+        });
+
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let client = GreeterClient::new(channel);
+
+        let mut req = HelloRequest::new();
+        req.name_mut().push_str("world");
+        let reply = client
+            .say_hello(Request::new(req), Global)
+            .await
+            .expect("SayHello")
+            .into_body();
+        assert_eq!(reply.message(), "Hello world");
+
+        let mut req = HelloRequest::new();
+        req.name_mut().push_str("world");
+        let mut stream = client
+            .say_hello_stream(Request::new(req), Global)
+            .await
+            .expect("SayHelloStream")
+            .into_body();
+        let mut messages = Vec::new();
+        while let Some(item) = stream.next().await {
+            messages.push(item.expect("item").message().to_owned());
+        }
+        assert_eq!(
+            messages,
+            ["Hello world #1", "Hello world #2", "Hello world #3"]
+        );
+
+        serve.abort();
+    }
 }
 
 #[cfg(feature = "tonic")]
 mod tonic_stubs {
     use super::*;
-    use crate::grpc_helloworld::helloworld::greeter_client::GreeterClient;
-    use crate::grpc_helloworld::helloworld::greeter_server::{Greeter, GreeterServer};
+    use crate::grpc_helloworld::helloworld::tonic::greeter_client::GreeterClient as NestedGreeterClient;
+    use crate::grpc_helloworld::helloworld::tonic::greeter_server::{
+        Greeter as NestedGreeter, GreeterServer as NestedGreeterServer,
+    };
+    use crate::grpc_helloworld::helloworld::{Greeter, GreeterClient, GreeterServer};
     use ::allocator_api2::alloc::Global;
     use ::std::net::SocketAddr;
     use ::std::pin::Pin;
@@ -156,7 +221,10 @@ mod tonic_stubs {
         // Touch the names so a missing emit fails this fixture under `--features tonic`.
         let _ = std::any::type_name::<GreeterClient<Channel>>();
         let _ = std::any::type_name::<GreeterServer<()>>();
+        let _ = std::any::type_name::<NestedGreeterClient<Channel>>();
+        let _ = std::any::type_name::<NestedGreeterServer<()>>();
         fn _server_trait_bound<T: Greeter>() {}
+        fn _nested_server_trait_bound<T: NestedGreeter>() {}
         let _ = <HelloRequest<Global> as Message>::FULL_NAME;
         let _ = <HelloReply<Global> as Message>::FULL_NAME;
     }

@@ -16,7 +16,7 @@ Draft pull requests #101 and #102 are leftover environment-setup changes from Au
 | `puroro-types` | Generated `google.protobuf` descriptors + WKTs (`descriptors` / `wkt` features); leaf crate, not depended on by `puroro` / `puroro-rt`. Vendored `.proto` pin in `puroro-types/proto/UPSTREAM`; refresh with `puroro-types/scripts/vendor-google-protos.sh`. Rustdoc is on GitHub Pages (`.github/workflows/update-doc.yml`), not docs.rs |
 | `sample-generated` | Hand-written reference (`Task` / `Address`) on the plugin's `*Fields` + `Record` shell |
 | `puroro-codegen-tests` | Live plugin fixtures (`fixtures/<case>/`) |
-| `puroro-rpc` | Experimental allocator-aware gRPC companion (`publish = false`); sync unary + async `Response<Stream>` server-streaming + optional feature `h2` ([plan](.cursor/plans/puroro-rpc.md)) |
+| `puroro-rpc` | Experimental allocator-aware gRPC companion (`publish = false`); sync unary + async `Response<Stream>` server-streaming + typed `h2` client helpers + optional feature `h2` ([plan](.cursor/plans/puroro-rpc.md)) |
 | `protobuf-core` | Git submodule — wire primitives |
 | `unmanaged` | Git submodule — allocator-less containers that panic on implicit `Drop` |
 
