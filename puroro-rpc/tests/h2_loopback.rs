@@ -3,8 +3,6 @@
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bumpalo::Bump;
 use ::bytes::Bytes;
-use ::core::future::Future;
-use ::core::pin::Pin;
 use ::futures::stream;
 use ::puroro::Message;
 use ::puroro_rpc::h2::{self, Channel};
@@ -30,50 +28,56 @@ impl<AReq> RoutedService<AReq> for PointEchoService
 where
     AReq: Allocator + Clone,
 {
-    fn call<'c>(
+    async fn call<'c>(
         &'c self,
         path: &'c str,
         request_alloc: AReq,
         metadata: Metadata,
         chunks: ByteChunkStream,
         writer: Box<dyn GrpcWrite + 'c>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'c>>
+    ) -> Result<(), Status>
     where
         AReq: 'c,
     {
         match path {
-            ECHO_PATH => invoke_unary::<_, Point<_>, Point<_>, _>(
-                request_alloc,
-                metadata,
-                chunks,
-                writer,
-                |request| {
-                    let alloc = request.alloc();
-                    let inner = request.into_inner();
-                    let mut reply = Point::new_in(alloc);
-                    *reply.x_mut() = inner.x() + 10;
-                    *reply.y_mut() = inner.y() + 10;
-                    Ok(Response::new(reply))
-                },
-            ),
-            STREAM_PATH => invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
-                request_alloc,
-                metadata,
-                chunks,
-                writer,
-                |request| async move {
-                    let alloc = request.alloc();
-                    let inner = request.into_inner();
-                    let messages = (0..3).map(move |i| {
-                        let mut reply = Point::new_in(alloc.clone());
-                        *reply.x_mut() = inner.x() + i;
-                        *reply.y_mut() = inner.y() + i;
-                        Ok(reply)
-                    });
-                    Ok(Response::new(stream::iter(messages)))
-                },
-            ),
-            _ => invoke_unimplemented(path, writer),
+            ECHO_PATH => {
+                invoke_unary::<_, Point<_>, Point<_>, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| {
+                        let alloc = request.alloc();
+                        let inner = request.into_inner();
+                        let mut reply = Point::new_in(alloc);
+                        *reply.x_mut() = inner.x() + 10;
+                        *reply.y_mut() = inner.y() + 10;
+                        Ok(Response::new(reply))
+                    },
+                )
+                .await
+            }
+            STREAM_PATH => {
+                invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| async move {
+                        let alloc = request.alloc();
+                        let inner = request.into_inner();
+                        let messages = (0..3).map(move |i| {
+                            let mut reply = Point::new_in(alloc.clone());
+                            *reply.x_mut() = inner.x() + i;
+                            *reply.y_mut() = inner.y() + i;
+                            Ok(reply)
+                        });
+                        Ok(Response::new(stream::iter(messages)))
+                    },
+                )
+                .await
+            }
+            _ => invoke_unimplemented(path, writer).await,
         }
     }
 }
@@ -81,48 +85,54 @@ where
 struct PointEchoBumpToGlobal;
 
 impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
-    fn call<'c>(
+    async fn call<'c>(
         &'c self,
         path: &'c str,
         request_alloc: &'a Bump,
         metadata: Metadata,
         chunks: ByteChunkStream,
         writer: Box<dyn GrpcWrite + 'c>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'c>>
+    ) -> Result<(), Status>
     where
         &'a Bump: 'c,
     {
         match path {
-            ECHO_PATH => invoke_unary::<_, Point<_>, Point<_>, _>(
-                request_alloc,
-                metadata,
-                chunks,
-                writer,
-                |request| {
-                    let inner = request.into_inner();
-                    let mut reply = Point::new();
-                    *reply.x_mut() = inner.x() * 2;
-                    *reply.y_mut() = inner.y() * 2;
-                    Ok(Response::new(reply))
-                },
-            ),
-            STREAM_PATH => invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
-                request_alloc,
-                metadata,
-                chunks,
-                writer,
-                |request| async move {
-                    let inner = request.into_inner();
-                    let messages = (0..3).map(move |i| {
+            ECHO_PATH => {
+                invoke_unary::<_, Point<_>, Point<_>, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| {
+                        let inner = request.into_inner();
                         let mut reply = Point::new();
-                        *reply.x_mut() = inner.x() * 2 + i;
-                        *reply.y_mut() = inner.y() * 2 + i;
-                        Ok(reply)
-                    });
-                    Ok(Response::new(stream::iter(messages)))
-                },
-            ),
-            _ => invoke_unimplemented(path, writer),
+                        *reply.x_mut() = inner.x() * 2;
+                        *reply.y_mut() = inner.y() * 2;
+                        Ok(Response::new(reply))
+                    },
+                )
+                .await
+            }
+            STREAM_PATH => {
+                invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| async move {
+                        let inner = request.into_inner();
+                        let messages = (0..3).map(move |i| {
+                            let mut reply = Point::new();
+                            *reply.x_mut() = inner.x() * 2 + i;
+                            *reply.y_mut() = inner.y() * 2 + i;
+                            Ok(reply)
+                        });
+                        Ok(Response::new(stream::iter(messages)))
+                    },
+                )
+                .await
+            }
+            _ => invoke_unimplemented(path, writer).await,
         }
     }
 }

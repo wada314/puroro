@@ -137,26 +137,20 @@ pub(super) fn render_rpc_service_items(
                 AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
                 T: #service_ident <AReq, AResp>,
             {
-                fn call<'a>(
+                async fn call<'a>(
                     &'a self,
                     path: &'a str,
                     request_alloc: AReq,
                     metadata: ::puroro_rpc::Metadata,
                     chunks: ::puroro_rpc::ByteChunkStream,
                     writer: ::std::boxed::Box<dyn ::puroro_rpc::GrpcWrite + 'a>,
-                ) -> ::std::pin::Pin<
-                    ::std::boxed::Box<
-                        dyn ::core::future::Future<
-                                Output = ::core::result::Result<(), ::puroro_rpc::Status>,
-                            > + 'a,
-                    >,
-                >
+                ) -> ::core::result::Result<(), ::puroro_rpc::Status>
                 where
                     AReq: 'a,
                 {
                     match path {
                         #(#call_arms)*
-                        _ => ::puroro_rpc::invoke_unimplemented(path, writer),
+                        _ => ::puroro_rpc::invoke_unimplemented(path, writer).await,
                     }
                 }
             }
@@ -244,7 +238,8 @@ fn push_method(
                     chunks,
                     writer,
                     |request| self.inner.#fn_name(request),
-                ),
+                )
+                .await,
             });
             client_methods.push(quote! {
                 pub async fn #fn_name <AReq, AResp>(
@@ -289,7 +284,8 @@ fn push_method(
                     chunks,
                     writer,
                     |request| self.inner.#fn_name(request),
-                ),
+                )
+                .await,
             });
             client_methods.push(quote! {
                 pub async fn #fn_name <ReqStream, AReq, AResp>(
@@ -333,7 +329,8 @@ fn push_method(
                     chunks,
                     writer,
                     |request| self.inner.#fn_name(request),
-                ),
+                )
+                .await,
             });
             client_methods.push(quote! {
                 pub async fn #fn_name <AReq, AResp>(

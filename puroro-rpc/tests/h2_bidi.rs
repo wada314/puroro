@@ -8,8 +8,6 @@
 //! - a concurrent unary Cancel can finish with `Code::Cancelled` while bidi runs
 
 use ::allocator_api2::alloc::Global;
-use ::core::future::Future;
-use ::core::pin::Pin;
 use ::futures::channel::mpsc;
 use ::futures::stream::StreamExt as _;
 use ::puroro_rpc::h2::{self, Channel};
@@ -30,84 +28,93 @@ const ECHO_PATH: &str = "/sample.PointEcho/Echo";
 struct PointEchoService;
 
 impl RoutedService<Global> for PointEchoService {
-    fn call<'a>(
+    async fn call<'a>(
         &'a self,
         path: &'a str,
         request_alloc: Global,
         metadata: Metadata,
         chunks: ByteChunkStream,
         writer: Box<dyn GrpcWrite + 'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>>
+    ) -> Result<(), Status>
     where
         Global: 'a,
     {
         match path {
-            ECHO_PATH => invoke_unary::<_, Point<_>, Point<_>, _>(
-                request_alloc,
-                metadata,
-                chunks,
-                writer,
-                |request| {
-                    let alloc = request.alloc();
-                    let inner = request.into_inner();
-                    let mut reply = Point::new_in(alloc);
-                    *reply.x_mut() = inner.x() + 10;
-                    *reply.y_mut() = inner.y() + 10;
-                    Ok(Response::new(reply))
-                },
-            ),
-            CANCEL_PATH => invoke_unary::<_, Point<Global>, Point<Global>, _>(
-                request_alloc,
-                metadata,
-                chunks,
-                writer,
-                |_request| {
-                    Err::<Response<Point<Global>>, _>(Status::new(
-                        Code::Cancelled,
-                        "cancelled by Cancel RPC",
-                    ))
-                },
-            ),
-            BIDI_PATH => invoke_bidi::<_, Point<_>, Point<_>, _, _, _>(
-                request_alloc,
-                metadata,
-                chunks,
-                writer,
-                |request| async move {
-                    let mut inbound = request.into_inner();
-                    let (tx, rx) = mpsc::unbounded::<Result<Point<Global>, Status>>();
+            ECHO_PATH => {
+                invoke_unary::<_, Point<_>, Point<_>, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| {
+                        let alloc = request.alloc();
+                        let inner = request.into_inner();
+                        let mut reply = Point::new_in(alloc);
+                        *reply.x_mut() = inner.x() + 10;
+                        *reply.y_mut() = inner.y() + 10;
+                        Ok(Response::new(reply))
+                    },
+                )
+                .await
+            }
+            CANCEL_PATH => {
+                invoke_unary::<_, Point<Global>, Point<Global>, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |_request| {
+                        Err::<Response<Point<Global>>, _>(Status::new(
+                            Code::Cancelled,
+                            "cancelled by Cancel RPC",
+                        ))
+                    },
+                )
+                .await
+            }
+            BIDI_PATH => {
+                invoke_bidi::<_, Point<_>, Point<_>, _, _, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| async move {
+                        let mut inbound = request.into_inner();
+                        let (tx, rx) = mpsc::unbounded::<Result<Point<Global>, Status>>();
 
-                    // First response before any further request traffic is required.
-                    let mut hello = Point::new();
-                    *hello.x_mut() = 1;
-                    *hello.y_mut() = 1;
-                    tx.unbounded_send(Ok(hello)).expect("hello");
+                        // First response before any further request traffic is required.
+                        let mut hello = Point::new();
+                        *hello.x_mut() = 1;
+                        *hello.y_mut() = 1;
+                        tx.unbounded_send(Ok(hello)).expect("hello");
 
-                    ::tokio::spawn(async move {
-                        while let Some(item) = inbound.next().await {
-                            match item {
-                                Ok(msg) => {
-                                    let mut reply = Point::new();
-                                    *reply.x_mut() = msg.x() * 10;
-                                    *reply.y_mut() = msg.y() * 10;
-                                    if tx.unbounded_send(Ok(reply)).is_err() {
+                        ::tokio::spawn(async move {
+                            while let Some(item) = inbound.next().await {
+                                match item {
+                                    Ok(msg) => {
+                                        let mut reply = Point::new();
+                                        *reply.x_mut() = msg.x() * 10;
+                                        *reply.y_mut() = msg.y() * 10;
+                                        if tx.unbounded_send(Ok(reply)).is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Err(status) => {
+                                        let _ = tx.unbounded_send(Err(status));
                                         break;
                                     }
                                 }
-                                Err(status) => {
-                                    let _ = tx.unbounded_send(Err(status));
-                                    break;
-                                }
                             }
-                        }
-                        // Request half-close: end the response stream.
-                        drop(tx);
-                    });
+                            // Request half-close: end the response stream.
+                            drop(tx);
+                        });
 
-                    Ok(Response::new(rx))
-                },
-            ),
-            _ => invoke_unimplemented(path, writer),
+                        Ok(Response::new(rx))
+                    },
+                )
+                .await
+            }
+            _ => invoke_unimplemented(path, writer).await,
         }
     }
 }

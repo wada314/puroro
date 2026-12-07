@@ -1,7 +1,7 @@
 error[E0277]: `Cell<NonNull<bumpalo::ChunkFooter>>` cannot be shared between threads safely
-  --> tests/ui/fail_serve_h2_rejects_bump.rs:45:25
+  --> tests/ui/fail_serve_h2_rejects_bump.rs:41:25
    |
-45 |     let _fut = serve_h2(server, addr);
+41 |     let _fut = serve_h2(server, addr);
    |                -------- ^^^^^^ `Cell<NonNull<bumpalo::ChunkFooter>>` cannot be shared between threads safely
    |                |
    |                required by a bound introduced by this call

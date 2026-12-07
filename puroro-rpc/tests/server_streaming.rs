@@ -2,8 +2,6 @@
 
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bumpalo::Bump;
-use ::core::future::Future;
-use ::core::pin::Pin;
 use ::futures::stream;
 use ::puroro::Message;
 use ::puroro_rpc::{
@@ -22,19 +20,19 @@ impl<AReq> RoutedService<AReq> for PointStreamService
 where
     AReq: Allocator + Clone,
 {
-    fn call<'c>(
+    async fn call<'c>(
         &'c self,
         path: &'c str,
         request_alloc: AReq,
         metadata: Metadata,
         chunks: ByteChunkStream,
         writer: Box<dyn GrpcWrite + 'c>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'c>>
+    ) -> Result<(), Status>
     where
         AReq: 'c,
     {
         if path != STREAM_PATH {
-            return invoke_unimplemented(path, writer);
+            return invoke_unimplemented(path, writer).await;
         }
         invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
             request_alloc,
@@ -53,25 +51,26 @@ where
                 Ok(Response::new(stream::iter(messages)))
             },
         )
+        .await
     }
 }
 
 struct PointStreamBumpToGlobal;
 
 impl<'a> RoutedService<&'a Bump> for PointStreamBumpToGlobal {
-    fn call<'c>(
+    async fn call<'c>(
         &'c self,
         path: &'c str,
         request_alloc: &'a Bump,
         metadata: Metadata,
         chunks: ByteChunkStream,
         writer: Box<dyn GrpcWrite + 'c>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'c>>
+    ) -> Result<(), Status>
     where
         &'a Bump: 'c,
     {
         if path != STREAM_PATH {
-            return invoke_unimplemented(path, writer);
+            return invoke_unimplemented(path, writer).await;
         }
         invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
             request_alloc,
@@ -89,6 +88,7 @@ impl<'a> RoutedService<&'a Bump> for PointStreamBumpToGlobal {
                 Ok(Response::new(stream::iter(messages)))
             },
         )
+        .await
     }
 }
 

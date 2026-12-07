@@ -12,7 +12,6 @@ use crate::streaming::{
 use crate::unary::call_unary;
 use ::allocator_api2::alloc::Allocator;
 use ::core::future::Future;
-use ::core::pin::Pin;
 use ::futures_core::Stream;
 use ::puroro::Message;
 use ::std::boxed::Box;
@@ -32,6 +31,9 @@ where
     AReq: Allocator + Clone,
 {
     /// Dispatch one open RPC: incremental request bytes + response writer.
+    ///
+    /// Returns `impl Future` without a `Send` bound so `&Bump` servers stay
+    /// on one worker. Impls may use `async fn`.
     fn call<'a>(
         &'a self,
         path: &'a str,
@@ -39,7 +41,7 @@ where
         metadata: Metadata,
         chunks: ByteChunkStream,
         writer: Box<dyn GrpcWrite + 'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>>
+    ) -> impl Future<Output = Result<(), Status>> + 'a
     where
         AReq: 'a;
 }
@@ -47,13 +49,13 @@ where
 /// Open-stream unary entry for generated / hand-written routers.
 ///
 /// Collects the request body, runs the sync handler, then writes the outcome.
-pub fn invoke_unary<'a, AReq, Req, Resp, H>(
+pub async fn invoke_unary<'a, AReq, Req, Resp, H>(
     request_alloc: AReq,
     metadata: Metadata,
     chunks: ByteChunkStream,
     writer: Box<dyn GrpcWrite + 'a>,
     handler: H,
-) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>>
+) -> Result<(), Status>
 where
     AReq: Allocator + Clone + 'a,
     Req: Message<Alloc = AReq> + 'a,
@@ -61,21 +63,19 @@ where
     Resp::Alloc: Clone,
     H: FnOnce(Request<Req>) -> Result<Response<Resp>, Status> + 'a,
 {
-    Box::pin(async move {
-        let body = collect_chunks(chunks).await?;
-        let outcome = call_unary(request_alloc, metadata, &body, handler);
-        drive_buffered_outcome(outcome, writer).await
-    })
+    let body = collect_chunks(chunks).await?;
+    let outcome = call_unary(request_alloc, metadata, &body, handler);
+    drive_buffered_outcome(outcome, writer).await
 }
 
 /// Open-stream server-streaming entry for generated / hand-written routers.
-pub fn invoke_server_streaming<'a, AReq, Req, Resp, S, Fut, H>(
+pub async fn invoke_server_streaming<'a, AReq, Req, Resp, S, Fut, H>(
     request_alloc: AReq,
     metadata: Metadata,
     chunks: ByteChunkStream,
     writer: Box<dyn GrpcWrite + 'a>,
     handler: H,
-) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>>
+) -> Result<(), Status>
 where
     AReq: Allocator + Clone + 'a,
     Req: Message<Alloc = AReq> + 'a,
@@ -85,23 +85,17 @@ where
     Fut: Future<Output = Result<Response<S>, Status>> + 'a,
     H: FnOnce(Request<Req>) -> Fut + 'a,
 {
-    Box::pin(drive_server_streaming(
-        request_alloc,
-        metadata,
-        chunks,
-        writer,
-        handler,
-    ))
+    drive_server_streaming(request_alloc, metadata, chunks, writer, handler).await
 }
 
 /// Open-stream bidi entry for generated / hand-written routers.
-pub fn invoke_bidi<'a, AReq, Req, Resp, S, Fut, H>(
+pub async fn invoke_bidi<'a, AReq, Req, Resp, S, Fut, H>(
     request_alloc: AReq,
     metadata: Metadata,
     chunks: ByteChunkStream,
     writer: Box<dyn GrpcWrite + 'a>,
     handler: H,
-) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>>
+) -> Result<(), Status>
 where
     AReq: Allocator + Clone + 'a,
     Req: Message<Alloc = AReq> + 'a,
@@ -111,17 +105,15 @@ where
     Fut: Future<Output = Result<Response<S>, Status>> + 'a,
     H: FnOnce(Request<Streaming<Req>>) -> Fut + 'a,
 {
-    Box::pin(drive_bidi(request_alloc, metadata, chunks, writer, handler))
+    drive_bidi(request_alloc, metadata, chunks, writer, handler).await
 }
 
 /// Write an `Unimplemented` status for an unknown `:path`.
-pub fn invoke_unimplemented<'a>(
-    path: &'a str,
-    mut writer: Box<dyn GrpcWrite + 'a>,
-) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>> {
-    Box::pin(async move {
-        let status = Status::new(Code::Unimplemented, format!("unknown method {path}"));
-        writer.send_status(&status)?;
-        Ok(())
-    })
+pub async fn invoke_unimplemented(
+    path: &str,
+    mut writer: Box<dyn GrpcWrite + '_>,
+) -> Result<(), Status> {
+    let status = Status::new(Code::Unimplemented, format!("unknown method {path}"));
+    writer.send_status(&status)?;
+    Ok(())
 }
