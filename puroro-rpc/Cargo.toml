@@ -19,6 +19,7 @@ h2 = ["dep:h2", "dep:tokio"]
 [dependencies]
 allocator-api2 = "0.2"
 bytes = "1"
+futures-channel = { version = "0.3", default-features = false, features = ["std"] }
 futures-core = "0.3"
 futures-executor = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -45,11 +46,16 @@ tokio = { version = "1", default-features = false, features = [
     "macros",
     "io-util",
     "time",
+    "sync",
 ] }
 trybuild = { version = "1", features = ["diff"] }
 
 [[test]]
 name = "h2_loopback"
+required-features = ["h2"]
+
+[[test]]
+name = "h2_bidi"
 required-features = ["h2"]
 
 # Plan test 9: Send-boundary UI tests (pass + compile_fail). The h2 rejection

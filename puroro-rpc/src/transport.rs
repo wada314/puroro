@@ -5,10 +5,9 @@
 //! [`Server::serve`](crate::Server::serve). Concrete dial/listen
 //! (`SocketAddr`, `TcpStream`, `h2` crate) stays out of this module.
 //!
-//! Server-streaming reuses this surface for now: the request is still one
-//! complete frame; the async handler's [`crate::Stream`] is drained into
-//! concatenated gRPC frames before trailers. Incremental flush /
-//! accept/open-stream traits stay deferred.
+//! Live HTTP/2 open-stream dispatch (feature `h2`) uses
+//! [`crate::RoutedService::drive`] instead of this trait. This surface remains
+//! for buffered unary / drained server-streaming mock tests.
 
 use crate::metadata::Metadata;
 use crate::unary::UnaryOutcome;

@@ -1,11 +1,16 @@
-//! Feature `h2` client adapter: dial TCP + HTTP/2, exchange framed unary bytes.
+//! Feature `h2` client adapter: dial TCP + HTTP/2, exchange framed RPC bytes.
 
 use super::error::H2Error;
+use crate::byte_chunks::{ByteChunkSender, byte_chunk_channel};
 use crate::metadata::Metadata;
+use crate::status::{Code, Status};
+use crate::streaming::Streaming;
 use crate::unary::UnaryOutcome;
 use ::bytes::{Bytes, BytesMut};
 use ::h2::client::{self as h2_client, SendRequest};
+use ::h2::{RecvStream, SendStream};
 use ::http::{Method, Request, Uri, header};
+use ::puroro::Message;
 use ::std::future::poll_fn;
 use ::tokio::net::TcpStream;
 
@@ -14,8 +19,7 @@ const GRPC_CONTENT_TYPE: &str = "application/grpc";
 /// Convenience client over one HTTP/2 TCP connection.
 ///
 /// Not the first-class transport surface — dial/`h2` only. Speaks framed bytes;
-/// choose `A` when encoding the request and when decoding
-/// [`UnaryOutcome::body`](crate::UnaryOutcome::body).
+/// choose `A` when encoding the request and when decoding responses.
 pub struct Channel {
     sender: SendRequest<Bytes>,
 }
@@ -49,17 +53,38 @@ impl Channel {
     /// Send one RPC with a complete request body: gRPC-framed bytes in,
     /// [`UnaryOutcome`] out (incl. trailers).
     ///
-    /// Also used for sync buffered server-streaming: the response [`UnaryOutcome::body`]
-    /// may contain multiple consecutive frames ([`crate::decode_frames`]).
-    /// Does not allocate protobuf messages — callers encode/decode with their `A`.
+    /// Also usable when the response body holds multiple consecutive frames.
     pub async fn unary(
         &self,
         path: &str,
         request_headers: Metadata,
         framed_request: Bytes,
     ) -> Result<UnaryOutcome, H2Error> {
+        let (mut send_stream, response_fut) = self.open_stream_early(path, request_headers).await?;
+        send_stream.send_data(framed_request, true)?;
+        let http_response = response_fut.await?;
+        let mut headers = Metadata::from(http_response.headers().clone());
+        headers.as_mut_header_map().remove(header::CONTENT_TYPE);
+        let mut recv_body = http_response.into_body();
+        read_unary_outcome(&mut recv_body, headers).await
+    }
+
+    /// Open a client stream and return the request [`SendStream`] plus response
+    /// future so the caller can send DATA before awaiting response headers.
+    pub(super) async fn open_stream_early(
+        &self,
+        path: &str,
+        request_headers: Metadata,
+    ) -> Result<(SendStream<Bytes>, h2_client::ResponseFuture), H2Error> {
+        self.send_request(path, request_headers).await
+    }
+
+    async fn send_request(
+        &self,
+        path: &str,
+        request_headers: Metadata,
+    ) -> Result<(SendStream<Bytes>, h2_client::ResponseFuture), H2Error> {
         let mut sender = self.sender.clone();
-        // Wait until the connection can accept a new stream.
         poll_fn(|cx| sender.poll_ready(cx)).await?;
 
         let http_request = {
@@ -74,34 +99,105 @@ impl Channel {
             builder.body(()).map_err(H2Error::from)?
         };
 
-        let (response_fut, mut send_stream) = sender.send_request(http_request, false)?;
-        send_stream.send_data(framed_request, true)?;
-
-        let http_response = response_fut.await?;
-        let mut headers = Metadata::from(http_response.headers().clone());
-        // Drop hop-by-hop content-type from the initial-header bag callers see as gRPC metadata.
-        headers.as_mut_header_map().remove(header::CONTENT_TYPE);
-
-        let mut body = http_response.into_body();
-        let mut buf = BytesMut::new();
-        while let Some(chunk) = body.data().await {
-            let chunk = chunk?;
-            let len = chunk.len();
-            buf.extend_from_slice(&chunk);
-            body.flow_control()
-                .release_capacity(len)
-                .map_err(H2Error::from)?;
-        }
-        let trailers = body
-            .trailers()
-            .await?
-            .map(Metadata::from)
-            .unwrap_or_else(Metadata::new);
-
-        Ok(UnaryOutcome {
-            headers,
-            body: buf.freeze(),
-            trailers,
-        })
+        let (response_fut, send_stream) = sender.send_request(http_request, false)?;
+        Ok((send_stream, response_fut))
     }
+}
+
+fn status_from_trailers(trailers: ::http::HeaderMap) -> Status {
+    let metadata = Metadata::from(trailers);
+    let code = metadata
+        .get("grpc-status")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<i32>().ok())
+        .map(Code::from_i32)
+        .unwrap_or(Code::Unknown);
+    let message = metadata
+        .get("grpc-message")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    Status::new(code, message)
+}
+
+pub(super) async fn read_unary_outcome(
+    body: &mut RecvStream,
+    headers: Metadata,
+) -> Result<UnaryOutcome, H2Error> {
+    let mut buf = BytesMut::new();
+    while let Some(chunk) = body.data().await {
+        let chunk = chunk?;
+        let len = chunk.len();
+        buf.extend_from_slice(&chunk);
+        body.flow_control()
+            .release_capacity(len)
+            .map_err(H2Error::from)?;
+    }
+    let trailers = body
+        .trailers()
+        .await?
+        .map(Metadata::from)
+        .unwrap_or_else(Metadata::new);
+
+    Ok(UnaryOutcome {
+        headers,
+        body: buf.freeze(),
+        trailers,
+    })
+}
+
+/// Feed `RecvStream` DATA into a [`ByteChunkSender`] until end or error.
+///
+/// After DATA ends, reads trailers: a non-OK `grpc-status` is pushed as
+/// [`ByteChunkSender::send_error`] so the peer observes it after any messages.
+pub(super) async fn pipe_recv_to_chunks(
+    body: &mut RecvStream,
+    tx: ByteChunkSender,
+) -> Result<(), H2Error> {
+    while let Some(chunk) = body.data().await {
+        match chunk {
+            Ok(chunk) => {
+                let len = chunk.len();
+                body.flow_control()
+                    .release_capacity(len)
+                    .map_err(H2Error::from)?;
+                if let Err(status) = tx.send_chunk(chunk) {
+                    tx.send_error(status);
+                    return Ok(());
+                }
+            }
+            Err(e) => {
+                tx.send_error(Status::new(Code::Unavailable, e.to_string()));
+                return Err(e.into());
+            }
+        }
+    }
+    match body.trailers().await {
+        Ok(Some(trailers)) => {
+            let status = status_from_trailers(trailers);
+            if status.code() != Code::Ok {
+                tx.send_error(status);
+            }
+        }
+        Ok(None) => {}
+        Err(e) => {
+            tx.send_error(Status::new(Code::Unavailable, e.to_string()));
+            return Err(e.into());
+        }
+    }
+    tx.close();
+    Ok(())
+}
+
+/// Spawn a task that pipes the response body into [`Streaming`].
+pub(super) fn spawn_response_streaming<M>(mut body: RecvStream, alloc: M::Alloc) -> Streaming<M>
+where
+    M: Message + Send + 'static,
+    M::Alloc: Clone + Send + 'static,
+{
+    let (tx, chunks) = byte_chunk_channel();
+    ::tokio::spawn(async move {
+        let _ = pipe_recv_to_chunks(&mut body, tx).await;
+    });
+    Streaming::new(chunks, alloc)
 }

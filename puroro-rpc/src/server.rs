@@ -92,14 +92,23 @@ impl<AReq, S> Server<AReq, S> {
 impl<AReq, S> Server<AReq, S>
 where
     AReq: Allocator + Clone,
+{
+    /// Clone of the request allocator configured on the builder.
+    pub fn request_allocator(&self) -> AReq {
+        self.request_alloc.clone()
+    }
+}
+
+impl<AReq, S> Server<AReq, S>
+where
+    AReq: Allocator + Clone,
     S: RoutedService<AReq>,
 {
     /// Dispatch one inbound RPC over [`UnaryIncoming`]: route by path, then
     /// write the [`UnaryOutcome`] (including trailers).
     ///
-    /// Covers unary and server-streaming. Streaming handlers are async; the
-    /// router still drains their [`crate::Stream`] into the outcome body before
-    /// `respond` (see [`crate::invoke_server_streaming`]).
+    /// Covers unary and buffered server-streaming for mock transports. Live
+    /// HTTP/2 uses [`RoutedService::drive`] via feature `h2` instead.
     pub fn serve<I>(&self, incoming: I) -> Result<(), I::Error>
     where
         I: UnaryIncoming,

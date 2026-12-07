@@ -1,22 +1,24 @@
-//! Typed unary / server-streaming calls over [`super::Channel`].
+//! Typed unary / server-streaming / bidi calls over [`super::Channel`].
 
 use super::Channel;
+use super::client::spawn_response_streaming;
 use super::error::H2Error;
 use crate::frame::{decode_frame, decode_frames, encode_frame};
+use crate::metadata::Metadata;
 use crate::request::Request;
 use crate::response::Response;
 use crate::status::{Code, Status};
-use crate::streaming::MessageStream;
+use crate::streaming::{MessageStream, Streaming};
 use ::bytes::Bytes;
+use ::futures_core::Stream;
+use ::futures_util::StreamExt as _;
+use ::http::header;
 use ::puroro::Message;
 use ::std::vec::Vec;
 
 impl Channel {
     /// Encode `request`, send one unary RPC, decode the response with
     /// `response_alloc`.
-    ///
-    /// Transport failures become [`Code::Unavailable`]. Non-OK `grpc-status`
-    /// trailers become [`Status`]. Decode failures become [`Code::Internal`].
     pub async fn call_unary<Req, Resp>(
         &self,
         path: &str,
@@ -43,9 +45,47 @@ impl Channel {
         Ok(Response::from_parts(outcome.headers, message))
     }
 
-    /// Encode `request`, send one RPC, decode every response frame into a
-    /// [`MessageStream`] (drained body; not incremental).
+    /// Encode `request`, send one RPC, decode response frames as they arrive.
     pub async fn call_server_streaming<Req, Resp>(
+        &self,
+        path: &str,
+        request: Request<Req>,
+        response_alloc: Resp::Alloc,
+    ) -> Result<Response<Streaming<Resp>>, Status>
+    where
+        Req: Message,
+        Req::Alloc: Clone,
+        Resp: Message + Send + 'static,
+        Resp::Alloc: Clone + Send + 'static,
+    {
+        let metadata = request.metadata().clone();
+        let message = request.into_inner();
+        let mut payload = Vec::new();
+        Message::encode(&message, &mut payload);
+        let mut framed = Vec::new();
+        encode_frame(&payload, &mut framed);
+
+        let (mut send_stream, response_fut) = self
+            .open_stream_early(path, metadata)
+            .await
+            .map_err(transport_status)?;
+        send_stream
+            .send_data(Bytes::from(framed), true)
+            .map_err(|e| transport_status(e.into()))?;
+
+        let http_response = response_fut.await.map_err(|e| transport_status(e.into()))?;
+        let mut headers = Metadata::from(http_response.headers().clone());
+        headers.as_mut_header_map().remove(header::CONTENT_TYPE);
+        let recv_body = http_response.into_body();
+
+        // Trailers (incl. non-OK grpc-status after some messages) surface as
+        // Streaming `Err` items via the response pipe.
+        let streaming = spawn_response_streaming(recv_body, response_alloc);
+        Ok(Response::from_parts(headers, streaming))
+    }
+
+    /// Buffered server-streaming helper for tests that want [`MessageStream`].
+    pub async fn call_server_streaming_buffered<Req, Resp>(
         &self,
         path: &str,
         request: Request<Req>,
@@ -76,6 +116,71 @@ impl Channel {
             outcome.headers,
             MessageStream::from_vec(messages),
         ))
+    }
+
+    /// Bidirectional streaming: send each request message as it arrives, receive
+    /// response messages as each frame arrives. Request half-close happens when
+    /// `requests` ends.
+    pub async fn call_bidi<ReqStream, Req, Resp>(
+        &self,
+        path: &str,
+        request: Request<ReqStream>,
+        response_alloc: Resp::Alloc,
+    ) -> Result<Response<Streaming<Resp>>, Status>
+    where
+        ReqStream: Stream<Item = Result<Req, Status>> + Send + 'static,
+        Req: Message + Send + 'static,
+        Req::Alloc: Clone,
+        Resp: Message + Send + 'static,
+        Resp::Alloc: Clone + Send + 'static,
+    {
+        let metadata = request.metadata().clone();
+        let requests = request.into_inner();
+
+        let (mut send_stream, response_fut) = self
+            .open_stream_early(path, metadata)
+            .await
+            .map_err(transport_status)?;
+
+        // Send request frames concurrently with waiting for response headers.
+        let send_task = ::tokio::spawn(async move {
+            let mut requests = ::std::pin::pin!(requests);
+            while let Some(item) = requests.next().await {
+                let msg = item?;
+                let mut payload = Vec::new();
+                Message::encode(&msg, &mut payload);
+                let mut framed = Vec::new();
+                encode_frame(&payload, &mut framed);
+                send_stream
+                    .send_data(Bytes::from(framed), false)
+                    .map_err(|e| Status::new(Code::Unavailable, e.to_string()))?;
+            }
+            send_stream
+                .send_data(Bytes::new(), true)
+                .map_err(|e| Status::new(Code::Unavailable, e.to_string()))?;
+            Ok::<(), Status>(())
+        });
+
+        let http_response = response_fut.await.map_err(|e| transport_status(e.into()))?;
+        let mut headers = Metadata::from(http_response.headers().clone());
+        headers.as_mut_header_map().remove(header::CONTENT_TYPE);
+        let recv_body = http_response.into_body();
+        let streaming = spawn_response_streaming(recv_body, response_alloc);
+
+        // Detach send errors onto the response stream only if send fails before
+        // completion; otherwise drop the join handle and let half-close finish.
+        ::tokio::spawn(async move {
+            match send_task.await {
+                Ok(Ok(())) => {}
+                Ok(Err(_status)) => {
+                    // Request send failed; response Streaming may still deliver
+                    // frames already on the wire. Status is not injected here.
+                }
+                Err(_) => {}
+            }
+        });
+
+        Ok(Response::from_parts(headers, streaming))
     }
 
     async fn exchange<Req>(

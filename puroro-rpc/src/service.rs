@@ -1,23 +1,33 @@
 //! Multi-method service routing for [`crate::Server`].
 
+use crate::byte_chunks::ByteChunkStream;
+use crate::grpc_write::GrpcWrite;
 use crate::metadata::Metadata;
 use crate::request::Request;
 use crate::response::Response;
 use crate::status::Status;
-use crate::streaming::call_server_streaming;
+use crate::streaming::{
+    Streaming, call_server_streaming, collect_chunks, drive_bidi, drive_buffered_outcome,
+    drive_server_streaming,
+};
 use crate::unary::{UnaryOutcome, call_unary};
 use ::allocator_api2::alloc::Allocator;
 use ::core::future::Future;
+use ::core::pin::Pin;
 use ::futures_core::Stream;
 use ::puroro::Message;
+use ::std::boxed::Box;
 
 /// gRPC service that routes calls by `:path`.
 ///
 /// Generated `{service}_rpc::{Service}Server` wrappers implement this. Prefer
-/// that over implementing the trait by hand. Unary and server-streaming methods
-/// both return a [`UnaryOutcome`] from this sync entry (streaming handlers are
-/// async; the router `block_on`s them and drains the response [`crate::Stream`]
-/// into consecutive frames for today's transport).
+/// that over implementing the trait by hand.
+///
+/// - [`call`](Self::call): sync buffered entry for mocks / in-memory tests
+///   (unary + drained server-streaming).
+/// - [`drive`](Self::drive): open-stream entry for live HTTP/2 (incremental
+///   frames). The default implementation collects the body and delegates to
+///   [`call`](Self::call); generated servers override it for streaming methods.
 pub trait RoutedService<AReq>
 where
     AReq: Allocator + Clone,
@@ -30,6 +40,23 @@ where
         metadata: Metadata,
         framed_request: &[u8],
     ) -> UnaryOutcome;
+
+    /// Drive one open HTTP/2 call with incremental request bytes and response
+    /// writes. Default: buffer the body, then [`call`](Self::call).
+    fn drive<'a>(
+        &'a self,
+        path: &'a str,
+        request_alloc: AReq,
+        metadata: Metadata,
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>>
+    where
+        AReq: 'a,
+        Self: Sized,
+    {
+        invoke_buffered_open(self, path, request_alloc, metadata, chunks, writer)
+    }
 }
 
 /// Runs one unary handler after decode (for generated routers).
@@ -54,23 +81,9 @@ where
 
 /// Runs one server-streaming handler after decode (for generated routers).
 ///
-/// `handler` returns a [`Future`] that resolves to
-/// [`Response`]`<S>` where `S: `[`Stream`](crate::Stream)`<Item = Result<Resp, Status>>`.
-/// Initial metadata lives on [`Response`]; messages live on the stream.
-/// No `Send` bound — `&Bump` streams stay on the calling worker.
-///
-/// ## Executor / transport limits (today)
-///
 /// Uses [`futures_executor::block_on`] so sync [`RoutedService::call`] can drive
-/// the async method and drain the stream into consecutive gRPC frames. That
-/// means:
-///
-/// - Ready / iterator-backed streams (`futures::stream::iter`, …) work.
-/// - A stream that `.await`s Tokio I/O (timers, sockets, …) will **not** make
-///   progress under this executor — “async `Stream`” here is not
-///   “Tokio-reactor-backed streaming” yet.
-/// - While draining, the calling task does not poll the HTTP/2 connection, so
-///   sibling streams can stall (same caveat as phase-4 sync handlers).
+/// the async method and drain the stream into consecutive gRPC frames. Live
+/// HTTP/2 incremental flush goes through [`invoke_server_streaming_open`].
 pub fn invoke_server_streaming<AReq, Req, Resp, S, Fut, H>(
     request_alloc: AReq,
     metadata: Metadata,
@@ -92,4 +105,70 @@ where
         framed_request,
         handler,
     ))
+}
+
+/// Open-stream server-streaming entry for generated [`RoutedService::drive`] routers.
+pub fn invoke_server_streaming_open<'a, AReq, Req, Resp, S, Fut, H>(
+    request_alloc: AReq,
+    metadata: Metadata,
+    chunks: ByteChunkStream,
+    writer: Box<dyn GrpcWrite + 'a>,
+    handler: H,
+) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>>
+where
+    AReq: Allocator + Clone + 'a,
+    Req: Message<Alloc = AReq> + 'a,
+    Resp: Message + 'a,
+    Resp::Alloc: Clone,
+    S: Stream<Item = Result<Resp, Status>> + 'a,
+    Fut: Future<Output = Result<Response<S>, Status>> + 'a,
+    H: FnOnce(Request<Req>) -> Fut + 'a,
+{
+    Box::pin(drive_server_streaming(
+        request_alloc,
+        metadata,
+        chunks,
+        writer,
+        handler,
+    ))
+}
+
+/// Open-stream bidi entry for generated [`RoutedService::drive`] routers.
+pub fn invoke_bidi_open<'a, AReq, Req, Resp, S, Fut, H>(
+    request_alloc: AReq,
+    metadata: Metadata,
+    chunks: ByteChunkStream,
+    writer: Box<dyn GrpcWrite + 'a>,
+    handler: H,
+) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>>
+where
+    AReq: Allocator + Clone + 'a,
+    Req: Message<Alloc = AReq> + 'a,
+    Resp: Message + 'a,
+    Resp::Alloc: Clone,
+    S: Stream<Item = Result<Resp, Status>> + 'a,
+    Fut: Future<Output = Result<Response<S>, Status>> + 'a,
+    H: FnOnce(Request<Streaming<Req>>) -> Fut + 'a,
+{
+    Box::pin(drive_bidi(request_alloc, metadata, chunks, writer, handler))
+}
+
+/// Open-stream wrapper around buffered [`RoutedService::call`].
+pub fn invoke_buffered_open<'a, AReq, S>(
+    service: &'a S,
+    path: &'a str,
+    request_alloc: AReq,
+    metadata: Metadata,
+    chunks: ByteChunkStream,
+    writer: Box<dyn GrpcWrite + 'a>,
+) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>>
+where
+    AReq: Allocator + Clone + 'a,
+    S: RoutedService<AReq> + 'a,
+{
+    Box::pin(async move {
+        let body = collect_chunks(chunks).await?;
+        let outcome = service.call(path, request_alloc, metadata, &body);
+        drive_buffered_outcome(outcome, writer).await
+    })
 }
