@@ -15,6 +15,12 @@ use ::quote::{format_ident, quote};
 use ::std::vec::Vec;
 use ::syn::{Item, parse_quote};
 
+enum MethodKind {
+    Unary,
+    ServerStreaming,
+    Bidi,
+}
+
 /// Render `{snake}_server` + `{snake}_client` modules for `service`.
 pub(super) fn render_rpc_service_items(
     service: &Service<'_>,
@@ -35,37 +41,32 @@ pub(super) fn render_rpc_service_items(
     let client_ident = format_ident!("{}Client", service.name());
     let root = nested_root_alias();
 
-    let unary_methods: Vec<&Method<'_>> = service
-        .methods()
-        .filter(|m| !m.client_streaming() && !m.server_streaming())
-        .collect();
-    let server_streaming_methods: Vec<&Method<'_>> = service
-        .methods()
-        .filter(|m| !m.client_streaming() && m.server_streaming())
-        .collect();
-
     let mut trait_methods = Vec::new();
-    let mut match_arms = Vec::new();
+    let mut call_arms = Vec::new();
+    let mut drive_arms = Vec::new();
     let mut client_methods = Vec::new();
-    for method in &unary_methods {
+
+    for method in service.methods() {
+        // Client-streaming-only is out of this slice; skip emit (Unimplemented
+        // at runtime via the default match arms).
+        if method.client_streaming() && !method.server_streaming() {
+            continue;
+        }
+        let kind = if method.client_streaming() && method.server_streaming() {
+            MethodKind::Bidi
+        } else if method.server_streaming() {
+            MethodKind::ServerStreaming
+        } else {
+            MethodKind::Unary
+        };
         push_method(
             package,
             service.name(),
             method,
-            false,
+            kind,
             &mut trait_methods,
-            &mut match_arms,
-            &mut client_methods,
-        )?;
-    }
-    for method in &server_streaming_methods {
-        push_method(
-            package,
-            service.name(),
-            method,
-            true,
-            &mut trait_methods,
-            &mut match_arms,
+            &mut call_arms,
+            &mut drive_arms,
             &mut client_methods,
         )?;
     }
@@ -76,10 +77,11 @@ pub(super) fn render_rpc_service_items(
 
             /// Generated service trait for `#service_ident`.
             ///
-            /// Unary methods are sync. Server-streaming methods are async and
-            /// return [`::puroro_rpc::Response`]`<Stream>` — initial metadata on
-            /// the response, messages on the stream. The stream type is **not**
-            /// required to be `Send` (bump / current-thread friendly).
+            /// Unary methods are sync. Server-streaming and bidi methods are
+            /// async and return [`::puroro_rpc::Response`]`<Stream>` — initial
+            /// metadata on the response, messages on the stream. The stream
+            /// type is **not** required to be `Send` (bump / current-thread
+            /// friendly).
             ///
             /// Implementors typically depend on `futures` (or another
             /// `Stream`/`stream::iter` provider) in addition to `puroro-rpc`.
@@ -145,12 +147,42 @@ pub(super) fn render_rpc_service_items(
                     framed_request: &[u8],
                 ) -> ::puroro_rpc::UnaryOutcome {
                     match path {
-                        #(#match_arms)*
+                        #(#call_arms)*
                         _ => ::puroro_rpc::UnaryOutcome::from_status(
                             ::puroro_rpc::Status::new(
                                 ::puroro_rpc::Code::Unimplemented,
                                 ::std::format!("unknown method {path}"),
                             ),
+                        ),
+                    }
+                }
+
+                fn drive<'a>(
+                    &'a self,
+                    path: &'a str,
+                    request_alloc: AReq,
+                    metadata: ::puroro_rpc::Metadata,
+                    chunks: ::puroro_rpc::ByteChunkStream,
+                    writer: ::std::boxed::Box<dyn ::puroro_rpc::GrpcWrite + 'a>,
+                ) -> ::std::pin::Pin<
+                    ::std::boxed::Box<
+                        dyn ::core::future::Future<
+                                Output = ::core::result::Result<(), ::puroro_rpc::Status>,
+                            > + 'a,
+                    >,
+                >
+                where
+                    AReq: 'a,
+                {
+                    match path {
+                        #(#drive_arms)*
+                        _ => ::puroro_rpc::invoke_buffered_open(
+                            self,
+                            path,
+                            request_alloc,
+                            metadata,
+                            chunks,
+                            writer,
                         ),
                     }
                 }
@@ -195,13 +227,15 @@ pub(super) fn render_rpc_service_items(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_method(
     package: &str,
     service_name: &str,
     method: &Method<'_>,
-    server_streaming: bool,
+    kind: MethodKind,
     trait_methods: &mut Vec<TokenStream>,
-    match_arms: &mut Vec<TokenStream>,
+    call_arms: &mut Vec<TokenStream>,
+    drive_arms: &mut Vec<TokenStream>,
     client_methods: &mut Vec<TokenStream>,
 ) -> Result<()> {
     if !is_simple_ident(method.name()) {
@@ -215,84 +249,166 @@ fn push_method(
     let resp_path = fqn_to_message_root_path(method.output())?;
     let grpc_path = grpc_path(package, service_name, method.name());
 
-    if server_streaming {
-        let stream_assoc = format_ident!("{}Stream", method.name());
-        trait_methods.push(quote! {
-            /// Response message stream for `#fn_name` (not `Send`-bounded).
-            type #stream_assoc: ::puroro_rpc::Stream<
-                Item = ::core::result::Result<#resp_path <AResp>, ::puroro_rpc::Status>,
-            >;
+    match kind {
+        MethodKind::ServerStreaming => {
+            let stream_assoc = format_ident!("{}Stream", method.name());
+            trait_methods.push(quote! {
+                /// Response message stream for `#fn_name` (not `Send`-bounded).
+                type #stream_assoc: ::puroro_rpc::Stream<
+                    Item = ::core::result::Result<#resp_path <AResp>, ::puroro_rpc::Status>,
+                >;
 
-            async fn #fn_name(
-                &self,
-                request: ::puroro_rpc::Request<#req_path <AReq>>,
-            ) -> ::core::result::Result<
-                ::puroro_rpc::Response<Self::#stream_assoc>,
-                ::puroro_rpc::Status,
-            >;
-        });
-        match_arms.push(quote! {
-            #grpc_path => ::puroro_rpc::invoke_server_streaming(
-                request_alloc,
-                metadata,
-                framed_request,
-                |request| self.inner.#fn_name(request),
-            ),
-        });
-        client_methods.push(quote! {
-            pub async fn #fn_name <AReq, AResp>(
-                &self,
-                request: ::puroro_rpc::Request<#req_path <AReq>>,
-                response_alloc: AResp,
-            ) -> ::core::result::Result<
-                ::puroro_rpc::Response<::puroro_rpc::MessageStream<#resp_path <AResp>>>,
-                ::puroro_rpc::Status,
-            >
-            where
-                AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
-                AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
-            {
-                self.channel
-                    .call_server_streaming(#grpc_path, request, response_alloc)
-                    .await
-            }
-        });
-    } else {
-        trait_methods.push(quote! {
-            fn #fn_name(
-                &self,
-                request: ::puroro_rpc::Request<#req_path <AReq>>,
-            ) -> ::core::result::Result<
-                ::puroro_rpc::Response<#resp_path <AResp>>,
-                ::puroro_rpc::Status,
-            >;
-        });
-        match_arms.push(quote! {
-            #grpc_path => ::puroro_rpc::invoke_unary(
-                request_alloc,
-                metadata,
-                framed_request,
-                |request| self.inner.#fn_name(request),
-            ),
-        });
-        client_methods.push(quote! {
-            pub async fn #fn_name <AReq, AResp>(
-                &self,
-                request: ::puroro_rpc::Request<#req_path <AReq>>,
-                response_alloc: AResp,
-            ) -> ::core::result::Result<
-                ::puroro_rpc::Response<#resp_path <AResp>>,
-                ::puroro_rpc::Status,
-            >
-            where
-                AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
-                AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
-            {
-                self.channel
-                    .call_unary(#grpc_path, request, response_alloc)
-                    .await
-            }
-        });
+                async fn #fn_name(
+                    &self,
+                    request: ::puroro_rpc::Request<#req_path <AReq>>,
+                ) -> ::core::result::Result<
+                    ::puroro_rpc::Response<Self::#stream_assoc>,
+                    ::puroro_rpc::Status,
+                >;
+            });
+            call_arms.push(quote! {
+                #grpc_path => ::puroro_rpc::invoke_server_streaming(
+                    request_alloc,
+                    metadata,
+                    framed_request,
+                    |request| self.inner.#fn_name(request),
+                ),
+            });
+            drive_arms.push(quote! {
+                #grpc_path => ::puroro_rpc::invoke_server_streaming_open(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| self.inner.#fn_name(request),
+                ),
+            });
+            client_methods.push(quote! {
+                pub async fn #fn_name <AReq, AResp>(
+                    &self,
+                    request: ::puroro_rpc::Request<#req_path <AReq>>,
+                    response_alloc: AResp,
+                ) -> ::core::result::Result<
+                    ::puroro_rpc::Response<::puroro_rpc::Streaming<#resp_path <AResp>>>,
+                    ::puroro_rpc::Status,
+                >
+                where
+                    AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
+                    AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone + ::std::marker::Send + 'static,
+                    #resp_path <AResp>: ::std::marker::Send,
+                {
+                    self.channel
+                        .call_server_streaming(#grpc_path, request, response_alloc)
+                        .await
+                }
+            });
+        }
+        MethodKind::Bidi => {
+            let stream_assoc = format_ident!("{}Stream", method.name());
+            trait_methods.push(quote! {
+                /// Response message stream for `#fn_name` (not `Send`-bounded).
+                type #stream_assoc: ::puroro_rpc::Stream<
+                    Item = ::core::result::Result<#resp_path <AResp>, ::puroro_rpc::Status>,
+                >;
+
+                async fn #fn_name(
+                    &self,
+                    request: ::puroro_rpc::Request<::puroro_rpc::Streaming<#req_path <AReq>>>,
+                ) -> ::core::result::Result<
+                    ::puroro_rpc::Response<Self::#stream_assoc>,
+                    ::puroro_rpc::Status,
+                >;
+            });
+            // Buffered `call` cannot drive bidi; surface Unimplemented there.
+            call_arms.push(quote! {
+                #grpc_path => ::puroro_rpc::UnaryOutcome::from_status(
+                    ::puroro_rpc::Status::new(
+                        ::puroro_rpc::Code::Unimplemented,
+                        "bidi methods require open-stream HTTP/2 dispatch",
+                    ),
+                ),
+            });
+            drive_arms.push(quote! {
+                #grpc_path => ::puroro_rpc::invoke_bidi_open(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| self.inner.#fn_name(request),
+                ),
+            });
+            client_methods.push(quote! {
+                pub async fn #fn_name <ReqStream, AReq, AResp>(
+                    &self,
+                    request: ::puroro_rpc::Request<ReqStream>,
+                    response_alloc: AResp,
+                ) -> ::core::result::Result<
+                    ::puroro_rpc::Response<::puroro_rpc::Streaming<#resp_path <AResp>>>,
+                    ::puroro_rpc::Status,
+                >
+                where
+                    ReqStream: ::puroro_rpc::Stream<
+                            Item = ::core::result::Result<#req_path <AReq>, ::puroro_rpc::Status>,
+                        > + ::std::marker::Send
+                        + 'static,
+                    AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
+                    #req_path <AReq>: ::std::marker::Send + 'static,
+                    AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone + ::std::marker::Send + 'static,
+                    #resp_path <AResp>: ::std::marker::Send,
+                {
+                    self.channel
+                        .call_bidi(#grpc_path, request, response_alloc)
+                        .await
+                }
+            });
+        }
+        MethodKind::Unary => {
+            trait_methods.push(quote! {
+                fn #fn_name(
+                    &self,
+                    request: ::puroro_rpc::Request<#req_path <AReq>>,
+                ) -> ::core::result::Result<
+                    ::puroro_rpc::Response<#resp_path <AResp>>,
+                    ::puroro_rpc::Status,
+                >;
+            });
+            call_arms.push(quote! {
+                #grpc_path => ::puroro_rpc::invoke_unary(
+                    request_alloc,
+                    metadata,
+                    framed_request,
+                    |request| self.inner.#fn_name(request),
+                ),
+            });
+            drive_arms.push(quote! {
+                #grpc_path => ::puroro_rpc::invoke_buffered_open(
+                    self,
+                    path,
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                ),
+            });
+            client_methods.push(quote! {
+                pub async fn #fn_name <AReq, AResp>(
+                    &self,
+                    request: ::puroro_rpc::Request<#req_path <AReq>>,
+                    response_alloc: AResp,
+                ) -> ::core::result::Result<
+                    ::puroro_rpc::Response<#resp_path <AResp>>,
+                    ::puroro_rpc::Status,
+                >
+                where
+                    AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
+                    AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
+                {
+                    self.channel
+                        .call_unary(#grpc_path, request, response_alloc)
+                        .await
+                }
+            });
+        }
     }
     Ok(())
 }

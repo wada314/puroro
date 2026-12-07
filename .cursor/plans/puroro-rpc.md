@@ -1,14 +1,16 @@
 # puroro-rpc — allocator-aware gRPC companion
 
-Status: **design locked**; **phases 2–5 on master** — core [`UnaryIncoming`] /
-`Server::serve`; convenience feature `h2` is TCP adapter only
+Status: **design locked**; **phases 2–5 + bidi open-stream on master** — core
+[`UnaryIncoming`] / `Server::serve` (buffered mocks); convenience feature `h2`
 ([`serve_h2_connection`](../../puroro-rpc/src/h2/server.rs) /
-[`Channel::connect`](../../puroro-rpc/src/h2/client.rs)); server-streaming
-user API is **async** [`Response`](../../puroro-rpc/src/response.rs)`<`[`Stream`](../../puroro-rpc/src/lib.rs)`>`
-(metadata separate from the message stream; no `Send` bound) via
-[`invoke_server_streaming`](../../puroro-rpc/src/service.rs); transport still
-drains the stream into frames (tests 12); typed `{service}_client` over
-`h2::Channel` with `tonic`/`rpc` parent modules + package globs. Next: docs.
+[`Channel::connect`](../../puroro-rpc/src/h2/client.rs)) drives
+[`RoutedService::drive`](../../puroro-rpc/src/service.rs) with incremental
+request DATA + [`GrpcWrite`](../../puroro-rpc/src/grpc_write.rs) flushes so
+unary, server-streaming, and **bidi** interleave without freezing the accept
+loop; buffered [`invoke_server_streaming`](../../puroro-rpc/src/service.rs)
+remains for in-memory tests; typed `{service}_client` over `h2::Channel` with
+`tonic`/`rpc` parent modules + package globs. Generated manifests inject a git
+`puroro-rpc` dep (feature `h2`). Next: user-facing docs.
 
 Depends on: [service-rpc-stub-codegen.md — tonic vs allocator-first](service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).
 
@@ -40,8 +42,8 @@ Provide a gRPC client/server stack for puroro messages where:
 - Matching the entire tonic middleware / interceptor ecosystem.
 - Lazy message types (`NameLazy`) as RPC payloads.
 - gRPC-Web / gRPC-Gateway.
-- Client streaming / bidi in the first implementation slice (design must not
-  preclude them; unary + server-streaming are the v1 prove-out).
+- Client-streaming-only RPCs (bidi is shipped; client-streaming-only stays
+  deferred).
 
 ## Layering
 
@@ -342,26 +344,15 @@ paths.
 6. **Docs** — user-facing notes in DESIGN/README (not only `.cursor/plans`);
    tonic section stays “no custom alloc on tonic stubs”.
 
-## Known follow-ups (after phase 4 / 5)
+## Known follow-ups (after phase 4 / 5 / bidi)
 
-- **`serve_h2_connection` stalls sibling streams during handlers.** Body
-  assembly is multiplexed, but once a call is dispatched, `Server::serve`
-  (including `block_on` drain of a server-streaming `Stream`) runs to
-  completion before the connection is polled again. A slow handler can stop
-  flow-control release for other in-flight streams. Overlapping / deferred
-  handler dispatch is future work — do not advertise true concurrent dispatch
-  on the bump path.
-- **`invoke_server_streaming` uses `futures_executor::block_on`.** Ready /
-  iterator-backed streams work; streams that await Tokio I/O will not progress.
-  Document in user-facing docs (phase 6); reactor-aware polling / incremental
-  flush is separate work.
+- **`invoke_server_streaming` (buffered mock path) uses `futures_executor::block_on`.**
+  Ready / iterator-backed streams work on that path; live HTTP/2 uses
+  [`RoutedService::drive`](../../puroro-rpc/src/service.rs) instead.
 - **Associated `Stream` type has no lifetime / GAT.** Borrowing `&Bump` or
   request data into the returned stream is awkward today (owned streams work).
   A GAT may be needed later and could be a small break if callers depend on the
   current associated-type shape for borrows.
-- **Client body is drained, not incremental.** `GreeterClient` server-streaming
-  returns [`MessageStream`](../../puroro-rpc/src/streaming.rs) after reading the
-  full HTTP/2 body (same phase-5 transport limit as the server drain).
 - **Generate-time clash guard for parent / leaf stub modules.** `pub mod tonic`
   / `pub mod rpc` (and leaf `{service}_client` / `{service}_server`) can collide
   with a message companion of the same snake name. README warns; a codegen error
@@ -372,12 +363,11 @@ paths.
   `decode_frame`. Empty-friendly tolerance is deferred.
 - **Phase 6 user docs.** Expand the root README companion walkthrough beyond the
   short experimental note (full-path vs glob, `GreeterClient::new(Channel)`,
-  allocator matrix, drained streaming limits). Tonic section stays “no custom
-  alloc on tonic stubs”.
-- **Mechanical `puroro-rpc/h2` wiring.** Generated `rpc = []` cannot inject the
-  path/git dep while `publish = false`. Manifest comments + README require
-  `features = ["h2"]` by hand; once crates.io-cut, prefer encoding that in the
-  generated feature graph.
+  allocator matrix, open-stream bidi). Tonic section stays “no custom alloc on
+  tonic stubs”.
+- **crates.io cut for `puroro-rpc`.** Generated manifests use a git dependency
+  today (`publish = false`); switch to a version dep when published.
+- **Client-streaming-only RPCs.** Still skipped by rpc codegen.
 
 ## Decisions locked
 

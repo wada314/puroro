@@ -893,6 +893,7 @@ dependencies = [
  "bumpalo",
  "bytes",
  "futures",
+ "futures-channel",
  "futures-core",
  "futures-executor",
  "futures-util",
