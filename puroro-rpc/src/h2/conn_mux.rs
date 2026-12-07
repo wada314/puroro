@@ -127,7 +127,7 @@ fn start_open_call<'a, AReq, S>(
     handlers.push(Box::pin(async move {
         let path_ref = path.as_str();
         let _ = service
-            .drive(path_ref, request_alloc, metadata, chunks, writer)
+            .call(path_ref, request_alloc, metadata, chunks, writer)
             .await;
     }));
 }

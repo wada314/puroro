@@ -5,17 +5,18 @@
 //! [`ByteChunkStream`] into [`Streaming`]; response messages are flushed one
 //! gRPC frame at a time via [`GrpcWrite`].
 //!
-//! The legacy buffered path ([`call_server_streaming`]) still drains into a
-//! [`UnaryOutcome`] for mock [`RoutedService::call`] tests.
+//! Buffered in-memory tests still reach these helpers through
+//! [`crate::Server::handle`], which feeds a complete body into
+//! [`crate::RoutedService::call`].
 
 use crate::byte_chunks::ByteChunkStream;
-use crate::frame::{HEADER_LEN, decode_frame, encode_frame};
+use crate::frame::HEADER_LEN;
 use crate::grpc_write::GrpcWrite;
 use crate::metadata::Metadata;
 use crate::request::Request;
 use crate::response::Response;
 use crate::status::{Code, Status};
-use crate::unary::{UnaryOutcome, status_trailers};
+use crate::unary::UnaryOutcome;
 use ::allocator_api2::alloc::Allocator;
 use ::bytes::{Bytes, BytesMut};
 use ::core::future::Future;
@@ -156,77 +157,9 @@ where
     }
 }
 
-/// Decodes one request frame, runs an async streaming handler, drains the
-/// response [`Stream`] into a multi-frame [`UnaryOutcome`].
-pub(crate) async fn call_server_streaming<AReq, Req, Resp, S, Fut, H>(
-    request_alloc: AReq,
-    metadata: Metadata,
-    framed_request: &[u8],
-    handler: H,
-) -> UnaryOutcome
-where
-    AReq: Allocator + Clone,
-    Req: Message<Alloc = AReq>,
-    Resp: Message,
-    Resp::Alloc: Clone,
-    S: Stream<Item = Result<Resp, Status>>,
-    Fut: Future<Output = Result<Response<S>, Status>>,
-    H: FnOnce(Request<Req>) -> Fut,
-{
-    let payload = match decode_frame(framed_request) {
-        Ok(p) => p,
-        Err(e) => {
-            return UnaryOutcome::from_status(Status::from(e));
-        }
-    };
-
-    let mut msg = Req::new_in(request_alloc);
-    if let Err(e) = msg.merge_from(&mut &payload[..]) {
-        return UnaryOutcome::from_status(Status::new(Code::Internal, e.to_string()));
-    }
-
-    let request = Request::from_parts(metadata, msg);
-    match handler(request).await {
-        Ok(response) => drain_response_stream(response).await,
-        Err(status) => UnaryOutcome::from_status(status),
-    }
-}
-
-async fn drain_response_stream<Resp, S>(response: Response<S>) -> UnaryOutcome
-where
-    Resp: Message,
-    Resp::Alloc: Clone,
-    S: Stream<Item = Result<Resp, Status>>,
-{
-    let headers = response.metadata().clone();
-    let mut stream = pin!(response.into_body());
-    let mut body = Vec::new();
-    while let Some(item) = stream.next().await {
-        match item {
-            Ok(message) => {
-                let mut payload = Vec::new();
-                Message::encode(&message, &mut payload);
-                encode_frame(&payload, &mut body);
-            }
-            Err(status) => {
-                return UnaryOutcome {
-                    headers,
-                    body: Bytes::from(body),
-                    trailers: status_trailers(&status),
-                };
-            }
-        }
-    }
-    UnaryOutcome {
-        headers,
-        body: Bytes::from(body),
-        trailers: status_trailers(&Status::ok()),
-    }
-}
-
 /// Open-stream server-streaming: one request message, then flush each response
 /// frame as it is produced.
-pub async fn drive_server_streaming<AReq, Req, Resp, S, Fut, H, W>(
+pub(crate) async fn drive_server_streaming<AReq, Req, Resp, S, Fut, H, W>(
     request_alloc: AReq,
     metadata: Metadata,
     chunks: ByteChunkStream,
@@ -299,7 +232,7 @@ where
 
 /// Open-stream bidi: request [`Streaming`] + response message stream, flushed
 /// incrementally. Either half may finish independently.
-pub async fn drive_bidi<AReq, Req, Resp, S, Fut, H, W>(
+pub(crate) async fn drive_bidi<AReq, Req, Resp, S, Fut, H, W>(
     request_alloc: AReq,
     metadata: Metadata,
     chunks: ByteChunkStream,
@@ -346,7 +279,7 @@ where
 }
 
 /// Read every chunk into one buffer (buffered unary / mock path helper).
-pub async fn collect_chunks(mut chunks: ByteChunkStream) -> Result<Bytes, Status> {
+pub(crate) async fn collect_chunks(mut chunks: ByteChunkStream) -> Result<Bytes, Status> {
     let mut buf = BytesMut::new();
     while let Some(chunk) = chunks.next().await {
         buf.extend_from_slice(&chunk?);
@@ -355,7 +288,10 @@ pub async fn collect_chunks(mut chunks: ByteChunkStream) -> Result<Bytes, Status
 }
 
 /// Drive a buffered unary (or drained server-streaming) via [`GrpcWrite`].
-pub async fn drive_buffered_outcome<W>(outcome: UnaryOutcome, mut writer: W) -> Result<(), Status>
+pub(crate) async fn drive_buffered_outcome<W>(
+    outcome: UnaryOutcome,
+    mut writer: W,
+) -> Result<(), Status>
 where
     W: GrpcWrite,
 {

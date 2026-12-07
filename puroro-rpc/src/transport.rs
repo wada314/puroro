@@ -6,8 +6,8 @@
 //! (`SocketAddr`, `TcpStream`, `h2` crate) stays out of this module.
 //!
 //! Live HTTP/2 open-stream dispatch (feature `h2`) uses
-//! [`crate::RoutedService::drive`] instead of this trait. This surface remains
-//! for buffered unary / drained server-streaming mock tests.
+//! [`crate::RoutedService::call`] instead of this trait. This surface remains
+//! for [`crate::Server::serve`] buffered mock tests.
 
 use crate::metadata::Metadata;
 use crate::unary::UnaryOutcome;

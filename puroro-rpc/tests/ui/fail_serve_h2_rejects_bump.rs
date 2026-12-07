@@ -4,21 +4,33 @@
 
 use ::bumpalo::Bump;
 use ::puroro_rpc::h2::serve_h2;
-use ::puroro_rpc::{Code, Metadata, RoutedService, Server, Status, UnaryOutcome};
+use ::core::future::Future;
+use ::core::pin::Pin;
+use ::puroro_rpc::{
+    ByteChunkStream, GrpcWrite, Metadata, RoutedService, Server, Status,
+};
+use ::std::boxed::Box;
 use ::std::net::SocketAddr;
 
 #[derive(Clone)]
 struct Echo;
 
 impl<'a> RoutedService<&'a Bump> for Echo {
-    fn call(
-        &self,
-        _path: &str,
+    fn call<'c>(
+        &'c self,
+        _path: &'c str,
         _request_alloc: &'a Bump,
         _metadata: Metadata,
-        _framed_request: &[u8],
-    ) -> UnaryOutcome {
-        UnaryOutcome::from_status(Status::new(Code::Ok, ""))
+        _chunks: ByteChunkStream,
+        mut writer: Box<dyn GrpcWrite + 'c>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'c>>
+    where
+        &'a Bump: 'c,
+    {
+        Box::pin(async move {
+            writer.send_status(&Status::ok())?;
+            Ok(())
+        })
     }
 }
 

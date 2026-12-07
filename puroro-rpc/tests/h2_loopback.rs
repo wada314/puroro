@@ -3,14 +3,18 @@
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bumpalo::Bump;
 use ::bytes::Bytes;
+use ::core::future::Future;
+use ::core::pin::Pin;
 use ::futures::stream;
 use ::puroro::Message;
 use ::puroro_rpc::h2::{self, Channel};
 use ::puroro_rpc::{
-    Code, Metadata, Response, RoutedService, Server, Status, UnaryOutcome, decode_frame,
-    decode_frames, encode_frame, invoke_server_streaming, invoke_unary,
+    ByteChunkStream, Code, GrpcWrite, Metadata, Response, RoutedService, Server, Status,
+    decode_frame, decode_frames, encode_frame, invoke_server_streaming, invoke_unary,
+    invoke_unimplemented,
 };
 use ::puroro_sample_generated::Point;
+use ::std::boxed::Box;
 use ::std::net::SocketAddr;
 use ::std::time::Duration;
 use ::std::vec::Vec;
@@ -26,18 +30,23 @@ impl<AReq> RoutedService<AReq> for PointEchoService
 where
     AReq: Allocator + Clone,
 {
-    fn call(
-        &self,
-        path: &str,
+    fn call<'c>(
+        &'c self,
+        path: &'c str,
         request_alloc: AReq,
         metadata: Metadata,
-        framed_request: &[u8],
-    ) -> UnaryOutcome {
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'c>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'c>>
+    where
+        AReq: 'c,
+    {
         match path {
             ECHO_PATH => invoke_unary::<_, Point<_>, Point<_>, _>(
                 request_alloc,
                 metadata,
-                framed_request,
+                chunks,
+                writer,
                 |request| {
                     let alloc = request.alloc();
                     let inner = request.into_inner();
@@ -50,7 +59,8 @@ where
             STREAM_PATH => invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
                 request_alloc,
                 metadata,
-                framed_request,
+                chunks,
+                writer,
                 |request| async move {
                     let alloc = request.alloc();
                     let inner = request.into_inner();
@@ -63,10 +73,7 @@ where
                     Ok(Response::new(stream::iter(messages)))
                 },
             ),
-            _ => UnaryOutcome::from_status(Status::new(
-                Code::Unimplemented,
-                format!("unknown method {path}"),
-            )),
+            _ => invoke_unimplemented(path, writer),
         }
     }
 }
@@ -74,18 +81,23 @@ where
 struct PointEchoBumpToGlobal;
 
 impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
-    fn call(
-        &self,
-        path: &str,
+    fn call<'c>(
+        &'c self,
+        path: &'c str,
         request_alloc: &'a Bump,
         metadata: Metadata,
-        framed_request: &[u8],
-    ) -> UnaryOutcome {
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'c>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'c>>
+    where
+        &'a Bump: 'c,
+    {
         match path {
             ECHO_PATH => invoke_unary::<_, Point<_>, Point<_>, _>(
                 request_alloc,
                 metadata,
-                framed_request,
+                chunks,
+                writer,
                 |request| {
                     let inner = request.into_inner();
                     let mut reply = Point::new();
@@ -97,7 +109,8 @@ impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
             STREAM_PATH => invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
                 request_alloc,
                 metadata,
-                framed_request,
+                chunks,
+                writer,
                 |request| async move {
                     let inner = request.into_inner();
                     let messages = (0..3).map(move |i| {
@@ -109,10 +122,7 @@ impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
                     Ok(Response::new(stream::iter(messages)))
                 },
             ),
-            _ => UnaryOutcome::from_status(Status::new(
-                Code::Unimplemented,
-                format!("unknown method {path}"),
-            )),
+            _ => invoke_unimplemented(path, writer),
         }
     }
 }

@@ -2,13 +2,16 @@
 
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bumpalo::Bump;
+use ::core::future::Future;
+use ::core::pin::Pin;
 use ::futures::stream;
 use ::puroro::Message;
 use ::puroro_rpc::{
-    Code, Metadata, Response, RoutedService, Server, Status, UnaryOutcome, decode_frame,
-    decode_frames, encode_frame, invoke_server_streaming,
+    ByteChunkStream, Code, GrpcWrite, Metadata, Response, RoutedService, Server, Status,
+    decode_frame, decode_frames, encode_frame, invoke_server_streaming, invoke_unimplemented,
 };
 use ::puroro_sample_generated::Point;
+use ::std::boxed::Box;
 use ::std::vec::Vec;
 
 const STREAM_PATH: &str = "/sample.PointEcho/Stream";
@@ -19,23 +22,25 @@ impl<AReq> RoutedService<AReq> for PointStreamService
 where
     AReq: Allocator + Clone,
 {
-    fn call(
-        &self,
-        path: &str,
+    fn call<'c>(
+        &'c self,
+        path: &'c str,
         request_alloc: AReq,
         metadata: Metadata,
-        framed_request: &[u8],
-    ) -> UnaryOutcome {
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'c>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'c>>
+    where
+        AReq: 'c,
+    {
         if path != STREAM_PATH {
-            return UnaryOutcome::from_status(Status::new(
-                Code::Unimplemented,
-                format!("unknown method {path}"),
-            ));
+            return invoke_unimplemented(path, writer);
         }
         invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
             request_alloc,
             metadata,
-            framed_request,
+            chunks,
+            writer,
             |request| async move {
                 let alloc = request.alloc();
                 let inner = request.into_inner();
@@ -54,23 +59,25 @@ where
 struct PointStreamBumpToGlobal;
 
 impl<'a> RoutedService<&'a Bump> for PointStreamBumpToGlobal {
-    fn call(
-        &self,
-        path: &str,
+    fn call<'c>(
+        &'c self,
+        path: &'c str,
         request_alloc: &'a Bump,
         metadata: Metadata,
-        framed_request: &[u8],
-    ) -> UnaryOutcome {
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'c>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'c>>
+    where
+        &'a Bump: 'c,
+    {
         if path != STREAM_PATH {
-            return UnaryOutcome::from_status(Status::new(
-                Code::Unimplemented,
-                format!("unknown method {path}"),
-            ));
+            return invoke_unimplemented(path, writer);
         }
         invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
             request_alloc,
             metadata,
-            framed_request,
+            chunks,
+            writer,
             |request| async move {
                 let inner = request.into_inner();
                 let messages = (0..3).map(move |i| {

@@ -43,7 +43,6 @@ pub(super) fn render_rpc_service_items(
 
     let mut trait_methods = Vec::new();
     let mut call_arms = Vec::new();
-    let mut drive_arms = Vec::new();
     let mut client_methods = Vec::new();
 
     for method in service.methods() {
@@ -66,7 +65,6 @@ pub(super) fn render_rpc_service_items(
             kind,
             &mut trait_methods,
             &mut call_arms,
-            &mut drive_arms,
             &mut client_methods,
         )?;
     }
@@ -139,25 +137,7 @@ pub(super) fn render_rpc_service_items(
                 AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
                 T: #service_ident <AReq, AResp>,
             {
-                fn call(
-                    &self,
-                    path: &str,
-                    request_alloc: AReq,
-                    metadata: ::puroro_rpc::Metadata,
-                    framed_request: &[u8],
-                ) -> ::puroro_rpc::UnaryOutcome {
-                    match path {
-                        #(#call_arms)*
-                        _ => ::puroro_rpc::UnaryOutcome::from_status(
-                            ::puroro_rpc::Status::new(
-                                ::puroro_rpc::Code::Unimplemented,
-                                ::std::format!("unknown method {path}"),
-                            ),
-                        ),
-                    }
-                }
-
-                fn drive<'a>(
+                fn call<'a>(
                     &'a self,
                     path: &'a str,
                     request_alloc: AReq,
@@ -175,15 +155,8 @@ pub(super) fn render_rpc_service_items(
                     AReq: 'a,
                 {
                     match path {
-                        #(#drive_arms)*
-                        _ => ::puroro_rpc::invoke_buffered_open(
-                            self,
-                            path,
-                            request_alloc,
-                            metadata,
-                            chunks,
-                            writer,
-                        ),
+                        #(#call_arms)*
+                        _ => ::puroro_rpc::invoke_unimplemented(path, writer),
                     }
                 }
             }
@@ -227,7 +200,6 @@ pub(super) fn render_rpc_service_items(
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn push_method(
     package: &str,
     service_name: &str,
@@ -235,7 +207,6 @@ fn push_method(
     kind: MethodKind,
     trait_methods: &mut Vec<TokenStream>,
     call_arms: &mut Vec<TokenStream>,
-    drive_arms: &mut Vec<TokenStream>,
     client_methods: &mut Vec<TokenStream>,
 ) -> Result<()> {
     if !is_simple_ident(method.name()) {
@@ -268,14 +239,6 @@ fn push_method(
             });
             call_arms.push(quote! {
                 #grpc_path => ::puroro_rpc::invoke_server_streaming(
-                    request_alloc,
-                    metadata,
-                    framed_request,
-                    |request| self.inner.#fn_name(request),
-                ),
-            });
-            drive_arms.push(quote! {
-                #grpc_path => ::puroro_rpc::invoke_server_streaming_open(
                     request_alloc,
                     metadata,
                     chunks,
@@ -319,17 +282,8 @@ fn push_method(
                     ::puroro_rpc::Status,
                 >;
             });
-            // Buffered `call` cannot drive bidi; surface Unimplemented there.
             call_arms.push(quote! {
-                #grpc_path => ::puroro_rpc::UnaryOutcome::from_status(
-                    ::puroro_rpc::Status::new(
-                        ::puroro_rpc::Code::Unimplemented,
-                        "bidi methods require open-stream HTTP/2 dispatch",
-                    ),
-                ),
-            });
-            drive_arms.push(quote! {
-                #grpc_path => ::puroro_rpc::invoke_bidi_open(
+                #grpc_path => ::puroro_rpc::invoke_bidi(
                     request_alloc,
                     metadata,
                     chunks,
@@ -376,18 +330,9 @@ fn push_method(
                 #grpc_path => ::puroro_rpc::invoke_unary(
                     request_alloc,
                     metadata,
-                    framed_request,
-                    |request| self.inner.#fn_name(request),
-                ),
-            });
-            drive_arms.push(quote! {
-                #grpc_path => ::puroro_rpc::invoke_buffered_open(
-                    self,
-                    path,
-                    request_alloc,
-                    metadata,
                     chunks,
                     writer,
+                    |request| self.inner.#fn_name(request),
                 ),
             });
             client_methods.push(quote! {

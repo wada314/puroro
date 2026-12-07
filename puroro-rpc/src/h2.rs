@@ -1,6 +1,6 @@
 //! Convenience TCP / `h2` adapter onto open-stream gRPC dispatch.
 //!
-//! Core routing is [`crate::RoutedService::drive`] (incremental request bytes +
+//! Core routing is [`crate::RoutedService::call`] (incremental request bytes +
 //! [`crate::GrpcWrite`] responses). This module turns `TcpStream` / `Uri` into
 //! that shape:
 //!

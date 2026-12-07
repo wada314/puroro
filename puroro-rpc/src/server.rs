@@ -1,10 +1,17 @@
-//! Type-state server builder and sync unary dispatch over the transport surface.
+//! Type-state server builder and buffered test helpers over [`RoutedService::call`].
 
+use crate::byte_chunks::byte_chunk_channel;
+use crate::grpc_write::GrpcWrite;
 use crate::metadata::Metadata;
+use crate::outcome_write::OutcomeWriter;
 use crate::service::RoutedService;
+use crate::status::Status;
 use crate::transport::UnaryIncoming;
 use crate::unary::UnaryOutcome;
 use ::allocator_api2::alloc::Allocator;
+use ::bytes::Bytes;
+use ::std::cell::RefCell;
+use ::std::rc::Rc;
 
 /// Builds a [`Server`].
 ///
@@ -65,11 +72,11 @@ where
     }
 }
 
-/// Sync gRPC server value: shared request allocator + one routed service.
+/// gRPC server value: shared request allocator + one routed service.
 ///
-/// Core entry is [`serve`](Self::serve) / [`handle`](Self::handle)
-/// over an abstract inbound HTTP stream ([`UnaryIncoming`]). TCP listen/dial
-/// belongs in feature `h2`, not on this type.
+/// Live HTTP/2 uses [`RoutedService::call`] directly. [`serve`](Self::serve) /
+/// [`handle`](Self::handle) are buffered helpers for in-memory tests: they feed
+/// a complete request body into that same open-stream entry.
 #[derive(Debug, Clone)]
 pub struct Server<AReq, S> {
     request_alloc: AReq,
@@ -104,11 +111,10 @@ where
     AReq: Allocator + Clone,
     S: RoutedService<AReq>,
 {
-    /// Dispatch one inbound RPC over [`UnaryIncoming`]: route by path, then
-    /// write the [`UnaryOutcome`] (including trailers).
+    /// Dispatch one inbound RPC over [`UnaryIncoming`] for mock transports.
     ///
-    /// Covers unary and buffered server-streaming for mock transports. Live
-    /// HTTP/2 uses [`RoutedService::drive`] via feature `h2` instead.
+    /// Feeds the complete body into [`RoutedService::call`], then writes the
+    /// accumulated [`UnaryOutcome`]. Live HTTP/2 does not use this path.
     pub fn serve<I>(&self, incoming: I) -> Result<(), I::Error>
     where
         I: UnaryIncoming,
@@ -121,13 +127,53 @@ where
         incoming.respond(outcome)
     }
 
-    /// Handles one RPC for `path` over a complete uncompressed gRPC request frame.
+    /// Buffered test helper: complete request frame in, [`UnaryOutcome`] out.
     ///
-    /// Prefer [`serve`](Self::serve) when the caller owns an
-    /// [`UnaryIncoming`] that can write the response. This method remains for
-    /// buffered / mock tests that only need the [`UnaryOutcome`] value.
+    /// Runs [`RoutedService::call`] to completion via
+    /// [`futures_executor::block_on`]. Prefer live `h2` for incremental I/O.
     pub fn handle(&self, path: &str, metadata: Metadata, framed_request: &[u8]) -> UnaryOutcome {
-        self.service
-            .call(path, self.request_alloc.clone(), metadata, framed_request)
+        let (tx, chunks) = byte_chunk_channel();
+        if !framed_request.is_empty() {
+            let _ = tx.send_chunk(Bytes::copy_from_slice(framed_request));
+        }
+        tx.close();
+
+        let shared = Rc::new(RefCell::new(OutcomeWriter::new()));
+        let writer: Box<dyn GrpcWrite> = Box::new(SharedOutcomeWriter {
+            inner: Rc::clone(&shared),
+        });
+        let fut = self
+            .service
+            .call(path, self.request_alloc.clone(), metadata, chunks, writer);
+        let _ = ::futures_executor::block_on(fut);
+        match Rc::try_unwrap(shared) {
+            Ok(cell) => cell.into_inner().into_outcome(),
+            Err(shared) => shared.borrow().clone_outcome(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct SharedOutcomeWriter {
+    inner: Rc<RefCell<OutcomeWriter>>,
+}
+
+impl GrpcWrite for SharedOutcomeWriter {
+    fn send_headers(&mut self, metadata: &Metadata) -> Result<(), Status> {
+        self.inner.borrow_mut().send_headers(metadata)
+    }
+
+    fn send_message_payload(&mut self, protobuf_payload: &[u8]) -> Result<(), Status> {
+        self.inner
+            .borrow_mut()
+            .send_message_payload(protobuf_payload)
+    }
+
+    fn send_framed_bytes(&mut self, framed: &[u8]) -> Result<(), Status> {
+        self.inner.borrow_mut().send_framed_bytes(framed)
+    }
+
+    fn send_status(&mut self, status: &Status) -> Result<(), Status> {
+        self.inner.borrow_mut().send_status(status)
     }
 }

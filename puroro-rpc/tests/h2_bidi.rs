@@ -15,7 +15,7 @@ use ::futures::stream::StreamExt as _;
 use ::puroro_rpc::h2::{self, Channel};
 use ::puroro_rpc::{
     ByteChunkStream, Code, GrpcWrite, Metadata, Request, Response, RoutedService, Server, Status,
-    invoke_bidi_open, invoke_buffered_open, invoke_unary,
+    invoke_bidi, invoke_unary, invoke_unimplemented,
 };
 use ::puroro_sample_generated::Point;
 use ::std::boxed::Box;
@@ -30,18 +30,23 @@ const ECHO_PATH: &str = "/sample.PointEcho/Echo";
 struct PointEchoService;
 
 impl RoutedService<Global> for PointEchoService {
-    fn call(
-        &self,
-        path: &str,
+    fn call<'a>(
+        &'a self,
+        path: &'a str,
         request_alloc: Global,
         metadata: Metadata,
-        framed_request: &[u8],
-    ) -> ::puroro_rpc::UnaryOutcome {
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>>
+    where
+        Global: 'a,
+    {
         match path {
             ECHO_PATH => invoke_unary::<_, Point<_>, Point<_>, _>(
                 request_alloc,
                 metadata,
-                framed_request,
+                chunks,
+                writer,
                 |request| {
                     let alloc = request.alloc();
                     let inner = request.into_inner();
@@ -54,7 +59,8 @@ impl RoutedService<Global> for PointEchoService {
             CANCEL_PATH => invoke_unary::<_, Point<Global>, Point<Global>, _>(
                 request_alloc,
                 metadata,
-                framed_request,
+                chunks,
+                writer,
                 |_request| {
                     Err::<Response<Point<Global>>, _>(Status::new(
                         Code::Cancelled,
@@ -62,30 +68,7 @@ impl RoutedService<Global> for PointEchoService {
                     ))
                 },
             ),
-            BIDI_PATH => ::puroro_rpc::UnaryOutcome::from_status(Status::new(
-                Code::Unimplemented,
-                "bidi methods require open-stream HTTP/2 dispatch",
-            )),
-            _ => ::puroro_rpc::UnaryOutcome::from_status(Status::new(
-                Code::Unimplemented,
-                format!("unknown method {path}"),
-            )),
-        }
-    }
-
-    fn drive<'a>(
-        &'a self,
-        path: &'a str,
-        request_alloc: Global,
-        metadata: Metadata,
-        chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'a>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>>
-    where
-        Global: 'a,
-    {
-        match path {
-            BIDI_PATH => invoke_bidi_open::<_, Point<_>, Point<_>, _, _, _>(
+            BIDI_PATH => invoke_bidi::<_, Point<_>, Point<_>, _, _, _>(
                 request_alloc,
                 metadata,
                 chunks,
@@ -124,7 +107,7 @@ impl RoutedService<Global> for PointEchoService {
                     Ok(Response::new(rx))
                 },
             ),
-            _ => invoke_buffered_open(self, path, request_alloc, metadata, chunks, writer),
+            _ => invoke_unimplemented(path, writer),
         }
     }
 }

@@ -1,16 +1,23 @@
 # puroro-rpc — allocator-aware gRPC companion
 
-Status: **design locked**; **phases 2–5 + bidi open-stream on master** — core
-[`UnaryIncoming`] / `Server::serve` (buffered mocks); convenience feature `h2`
+Status: **design locked**; **phases 2–5 + bidi open-stream on master** — sole
+[`RoutedService`](../../puroro-rpc/src/service.rs) entry is open-stream
+[`call`](../../puroro-rpc/src/service.rs) (incremental request bytes +
+[`GrpcWrite`](../../puroro-rpc/src/grpc_write.rs)); routers use
+[`invoke_unary`](../../puroro-rpc/src/service.rs) /
+[`invoke_server_streaming`](../../puroro-rpc/src/service.rs) /
+[`invoke_bidi`](../../puroro-rpc/src/service.rs) /
+[`invoke_unimplemented`](../../puroro-rpc/src/service.rs). Buffered
+[`Server::handle`](../../puroro-rpc/src/server.rs) /
+[`Server::serve`](../../puroro-rpc/src/server.rs) /
+[`UnaryIncoming`](../../puroro-rpc/src/transport.rs) feed a complete body into
+the same `call`. Convenience feature `h2`
 ([`serve_h2_connection`](../../puroro-rpc/src/h2/server.rs) /
-[`Channel::connect`](../../puroro-rpc/src/h2/client.rs)) drives
-[`RoutedService::drive`](../../puroro-rpc/src/service.rs) with incremental
-request DATA + [`GrpcWrite`](../../puroro-rpc/src/grpc_write.rs) flushes so
-unary, server-streaming, and **bidi** interleave without freezing the accept
-loop; buffered [`invoke_server_streaming`](../../puroro-rpc/src/service.rs)
-remains for in-memory tests; typed `{service}_client` over `h2::Channel` with
-`tonic`/`rpc` parent modules + package globs. Generated manifests inject a git
-`puroro-rpc` dep (feature `h2`). Next: user-facing docs.
+[`Channel::connect`](../../puroro-rpc/src/h2/client.rs)) calls `call` so unary,
+server-streaming, and **bidi** interleave without freezing the accept loop;
+typed `{service}_client` over `h2::Channel` with `tonic`/`rpc` parent modules +
+package globs. Generated manifests inject a git `puroro-rpc` dep (feature
+`h2`). Next: user-facing docs.
 
 Depends on: [service-rpc-stub-codegen.md — tonic vs allocator-first](service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).
 
@@ -336,19 +343,19 @@ paths.
    `h2/conn_mux.rs` (HTTP/`Bytes` only); `AReq` enters at gRPC dispatch.
 5. **Server-streaming** — async
    [`Response`](../../puroro-rpc/src/response.rs)`<`[`Stream`](../../puroro-rpc/src/lib.rs)`>`
-   (no `Send`) via [`invoke_server_streaming`](../../puroro-rpc/src/service.rs);
-   codegen emits associated stream type + `async fn`; transport still drains
-   into frames on [`UnaryIncoming`](../../puroro-rpc/src/transport.rs); tests 12
-   (Global + bump request, in-memory and `h2` loopback). Incremental flush /
-   open-stream traits stay deferred.
+   (no `Send`) via [`invoke_server_streaming`](../../puroro-rpc/src/service.rs)
+   from open-stream [`call`](../../puroro-rpc/src/service.rs); codegen emits
+   associated stream type + `async fn`; buffered mocks drain via
+   [`Server::handle`](../../puroro-rpc/src/server.rs); tests 12 (Global + bump
+   request, in-memory and `h2` loopback). Broader accept traits stay deferred.
 6. **Docs** — user-facing notes in DESIGN/README (not only `.cursor/plans`);
    tonic section stays “no custom alloc on tonic stubs”.
 
 ## Known follow-ups (after phase 4 / 5 / bidi)
 
-- **`invoke_server_streaming` (buffered mock path) uses `futures_executor::block_on`.**
-  Ready / iterator-backed streams work on that path; live HTTP/2 uses
-  [`RoutedService::drive`](../../puroro-rpc/src/service.rs) instead.
+- **`Server::handle` / `Server::serve` use `futures_executor::block_on`.**
+  Ready / iterator-backed streams work on that buffered mock path; live HTTP/2
+  polls [`RoutedService::call`](../../puroro-rpc/src/service.rs) directly.
 - **Associated `Stream` type has no lifetime / GAT.** Borrowing `&Bump` or
   request data into the returned stream is awkward today (owned streams work).
   A GAT may be needed later and could be a small break if callers depend on the

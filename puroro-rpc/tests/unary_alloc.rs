@@ -3,15 +3,18 @@
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bumpalo::Bump;
 use ::bytes::Bytes;
+use ::core::future::Future;
 use ::core::marker::PhantomData;
 use ::core::mem;
+use ::core::pin::Pin;
 use ::core::ptr;
 use ::puroro::Message;
 use ::puroro_rpc::{
-    Code, Metadata, Request, Response, RoutedService, Server, Status, UnaryIncoming, UnaryOutcome,
-    decode_frame, encode_frame, invoke_unary,
+    ByteChunkStream, Code, GrpcWrite, Metadata, Request, Response, RoutedService, Server, Status,
+    UnaryIncoming, UnaryOutcome, decode_frame, encode_frame, invoke_unary, invoke_unimplemented,
 };
 use ::puroro_sample_generated::Point;
+use ::std::boxed::Box;
 use ::std::cell::Cell;
 use ::std::vec::Vec;
 
@@ -25,18 +28,23 @@ impl<AReq> RoutedService<AReq> for PointEchoService
 where
     AReq: Allocator + Clone,
 {
-    fn call(
-        &self,
-        path: &str,
+    fn call<'c>(
+        &'c self,
+        path: &'c str,
         request_alloc: AReq,
         metadata: Metadata,
-        framed_request: &[u8],
-    ) -> UnaryOutcome {
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'c>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'c>>
+    where
+        AReq: 'c,
+    {
         match path {
             ECHO_PATH => invoke_unary::<_, Point<_>, Point<_>, _>(
                 request_alloc,
                 metadata,
-                framed_request,
+                chunks,
+                writer,
                 |request| {
                     let alloc = request.alloc();
                     let inner = request.into_inner();
@@ -49,7 +57,8 @@ where
             PING_PATH => invoke_unary::<_, Point<_>, Point<_>, _>(
                 request_alloc,
                 metadata,
-                framed_request,
+                chunks,
+                writer,
                 |request| {
                     let alloc = request.alloc();
                     let inner = request.into_inner();
@@ -59,10 +68,7 @@ where
                     Ok(Response::new(reply))
                 },
             ),
-            _ => UnaryOutcome::from_status(Status::new(
-                Code::Unimplemented,
-                format!("unknown method {path}"),
-            )),
+            _ => invoke_unimplemented(path, writer),
         }
     }
 }
@@ -70,23 +76,25 @@ where
 struct PointEchoBumpToGlobal;
 
 impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
-    fn call(
-        &self,
-        path: &str,
+    fn call<'c>(
+        &'c self,
+        path: &'c str,
         request_alloc: &'a Bump,
         metadata: Metadata,
-        framed_request: &[u8],
-    ) -> UnaryOutcome {
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'c>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'c>>
+    where
+        &'a Bump: 'c,
+    {
         if path != ECHO_PATH {
-            return UnaryOutcome::from_status(Status::new(
-                Code::Unimplemented,
-                format!("unknown method {path}"),
-            ));
+            return invoke_unimplemented(path, writer);
         }
         invoke_unary::<_, Point<_>, Point<_>, _>(
             request_alloc,
             metadata,
-            framed_request,
+            chunks,
+            writer,
             |request| {
                 let _req_alloc = request.alloc();
                 let inner = request.into_inner();
@@ -104,23 +112,25 @@ struct PointEchoGlobalToBump<'b> {
 }
 
 impl<'b> RoutedService<Global> for PointEchoGlobalToBump<'b> {
-    fn call(
-        &self,
-        path: &str,
+    fn call<'c>(
+        &'c self,
+        path: &'c str,
         request_alloc: Global,
         metadata: Metadata,
-        framed_request: &[u8],
-    ) -> UnaryOutcome {
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'c>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'c>>
+    where
+        Global: 'c,
+    {
         if path != ECHO_PATH {
-            return UnaryOutcome::from_status(Status::new(
-                Code::Unimplemented,
-                format!("unknown method {path}"),
-            ));
+            return invoke_unimplemented(path, writer);
         }
         invoke_unary::<_, Point<_>, Point<_>, _>(
             request_alloc,
             metadata,
-            framed_request,
+            chunks,
+            writer,
             |request| {
                 let inner = request.into_inner();
                 let mut reply = Point::new_in(self.bump);
@@ -134,23 +144,25 @@ impl<'b> RoutedService<Global> for PointEchoGlobalToBump<'b> {
 struct RejectingEcho;
 
 impl RoutedService<Global> for RejectingEcho {
-    fn call(
-        &self,
-        path: &str,
+    fn call<'c>(
+        &'c self,
+        path: &'c str,
         request_alloc: Global,
         metadata: Metadata,
-        framed_request: &[u8],
-    ) -> UnaryOutcome {
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'c>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'c>>
+    where
+        Global: 'c,
+    {
         if path != ECHO_PATH {
-            return UnaryOutcome::from_status(Status::new(
-                Code::Unimplemented,
-                format!("unknown method {path}"),
-            ));
+            return invoke_unimplemented(path, writer);
         }
         invoke_unary::<_, Point<Global>, Point<Global>, _>(
             request_alloc,
             metadata,
-            framed_request,
+            chunks,
+            writer,
             |_request| Err(Status::new(Code::InvalidArgument, "bad point")),
         )
     }
@@ -290,20 +302,25 @@ fn request_alloc_matches_framework_global() {
     }
 
     impl RoutedService<Global> for CaptureSize {
-        fn call(
-            &self,
-            path: &str,
+        fn call<'c>(
+            &'c self,
+            path: &'c str,
             request_alloc: Global,
             metadata: Metadata,
-            framed_request: &[u8],
-        ) -> UnaryOutcome {
+            chunks: ByteChunkStream,
+            writer: Box<dyn GrpcWrite + 'c>,
+        ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'c>>
+        where
+            Global: 'c,
+        {
             if path != ECHO_PATH {
-                return UnaryOutcome::from_status(Status::new(Code::Unimplemented, "nope"));
+                return invoke_unimplemented(path, writer);
             }
             invoke_unary::<_, Point<_>, Point<_>, _>(
                 request_alloc,
                 metadata,
-                framed_request,
+                chunks,
+                writer,
                 |request| {
                     self.seen.set(Some(mem::size_of_val(&request.alloc())));
                     Ok(Response::new(Point::new()))
@@ -333,20 +350,25 @@ fn request_alloc_matches_bump_ref() {
     }
 
     impl<'a> RoutedService<&'a Bump> for CapturePtr<'a> {
-        fn call(
-            &self,
-            path: &str,
+        fn call<'c>(
+            &'c self,
+            path: &'c str,
             request_alloc: &'a Bump,
             metadata: Metadata,
-            framed_request: &[u8],
-        ) -> UnaryOutcome {
+            chunks: ByteChunkStream,
+            writer: Box<dyn GrpcWrite + 'c>,
+        ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'c>>
+        where
+            &'a Bump: 'c,
+        {
             if path != ECHO_PATH {
-                return UnaryOutcome::from_status(Status::new(Code::Unimplemented, "nope"));
+                return invoke_unimplemented(path, writer);
             }
             invoke_unary::<_, Point<_>, Point<_>, _>(
                 request_alloc,
                 metadata,
-                framed_request,
+                chunks,
+                writer,
                 |request| {
                     let a = request.alloc();
                     self.same.set(ptr::eq(a, self.bump));
@@ -406,20 +428,25 @@ fn bump_unary_on_calling_thread_without_send_bound() {
     }
 
     impl<'a> RoutedService<&'a Bump> for NotSendEcho {
-        fn call(
-            &self,
-            path: &str,
+        fn call<'c>(
+            &'c self,
+            path: &'c str,
             request_alloc: &'a Bump,
             metadata: Metadata,
-            framed_request: &[u8],
-        ) -> UnaryOutcome {
+            chunks: ByteChunkStream,
+            writer: Box<dyn GrpcWrite + 'c>,
+        ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'c>>
+        where
+            &'a Bump: 'c,
+        {
             if path != ECHO_PATH {
-                return UnaryOutcome::from_status(Status::new(Code::Unimplemented, "nope"));
+                return invoke_unimplemented(path, writer);
             }
             invoke_unary::<_, Point<_>, Point<_>, _>(
                 request_alloc,
                 metadata,
-                framed_request,
+                chunks,
+                writer,
                 |request| {
                     let mut reply = Point::new();
                     *reply.x_mut() = request.into_inner().x() + self.value;

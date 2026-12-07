@@ -1,4 +1,4 @@
-//! Feature `h2` adapter: TCP / `h2` crate → open-stream [`RoutedService::drive`].
+//! Feature `h2` adapter: TCP / `h2` crate → open-stream [`RoutedService::call`].
 
 use super::conn_mux::serve_connection;
 use super::error::H2Error;
@@ -47,7 +47,7 @@ where
     }
 }
 
-/// Drive one TCP connection's HTTP/2 streams into [`RoutedService::drive`].
+/// Drive one TCP connection's HTTP/2 streams into [`RoutedService::call`].
 ///
 /// `AReq` need not be `Send`: keep the allocator on this task. Concurrent
 /// streams are multiplexed in-process — request DATA is fed while handler
