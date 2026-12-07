@@ -126,12 +126,10 @@ where
         request: Request<HelloRequest<AReq>>,
     ) -> Result<Response<HelloReply<AResp>>, Status>;
 
-    type SayHelloStreamStream: Stream<Item = Result<HelloReply<AResp>, Status>>;
-
     async fn say_hello_stream(
         &self,
         request: Request<HelloRequest<AReq>>,
-    ) -> Result<Response<Self::SayHelloStreamStream>, Status>;
+    ) -> Result<Response<impl Stream<Item = Result<HelloReply<AResp>, Status>>>, Status>;
 }
 ```
 
@@ -345,7 +343,7 @@ paths.
    [`Response`](../../puroro-rpc/src/response.rs)`<`[`Stream`](../../puroro-rpc/src/lib.rs)`>`
    (no `Send`) via [`invoke_server_streaming`](../../puroro-rpc/src/service.rs)
    from open-stream [`call`](../../puroro-rpc/src/service.rs); codegen emits
-   associated stream type + `async fn`; buffered mocks drain via
+   RPITIT `impl Stream` + `async fn`; buffered mocks drain via
    [`Server::handle`](../../puroro-rpc/src/server.rs); tests 12 (Global + bump
    request, in-memory and `h2` loopback). Broader accept traits stay deferred.
 6. **Docs** — user-facing notes in DESIGN/README (not only `.cursor/plans`);
@@ -356,10 +354,9 @@ paths.
 - **`Server::handle` / `Server::serve` use `futures_executor::block_on`.**
   Ready / iterator-backed streams work on that buffered mock path; live HTTP/2
   polls [`RoutedService::call`](../../puroro-rpc/src/service.rs) directly.
-- **Associated `Stream` type has no lifetime / GAT.** Borrowing `&Bump` or
+- **RPITIT response `Stream` has no lifetime / GAT.** Borrowing `&Bump` or
   request data into the returned stream is awkward today (owned streams work).
-  A GAT may be needed later and could be a small break if callers depend on the
-  current associated-type shape for borrows.
+  Precise capturing / a GAT may be needed later.
 - **Generate-time clash guard for parent / leaf stub modules.** `pub mod tonic`
   / `pub mod rpc` (and leaf `{service}_client` / `{service}_server`) can collide
   with a message companion of the same snake name. README warns; a codegen error

@@ -216,18 +216,21 @@ fn push_method(
 
     match kind {
         MethodKind::ServerStreaming => {
-            let stream_assoc = format_ident!("{}Stream", method.name());
             trait_methods.push(quote! {
-                /// Response message stream for `#fn_name` (not `Send`-bounded).
-                type #stream_assoc: ::puroro_rpc::Stream<
-                    Item = ::core::result::Result<#resp_path <AResp>, ::puroro_rpc::Status>,
-                >;
-
+                /// Server-streaming: one request, then a response message stream
+                /// (not `Send`-bounded).
                 async fn #fn_name(
                     &self,
                     request: ::puroro_rpc::Request<#req_path <AReq>>,
                 ) -> ::core::result::Result<
-                    ::puroro_rpc::Response<Self::#stream_assoc>,
+                    ::puroro_rpc::Response<
+                        impl ::puroro_rpc::Stream<
+                            Item = ::core::result::Result<
+                                #resp_path <AResp>,
+                                ::puroro_rpc::Status,
+                            >,
+                        >,
+                    >,
                     ::puroro_rpc::Status,
                 >;
             });
@@ -262,18 +265,21 @@ fn push_method(
             });
         }
         MethodKind::Bidi => {
-            let stream_assoc = format_ident!("{}Stream", method.name());
             trait_methods.push(quote! {
-                /// Response message stream for `#fn_name` (not `Send`-bounded).
-                type #stream_assoc: ::puroro_rpc::Stream<
-                    Item = ::core::result::Result<#resp_path <AResp>, ::puroro_rpc::Status>,
-                >;
-
+                /// Bidi: request message stream in, response message stream out
+                /// (not `Send`-bounded).
                 async fn #fn_name(
                     &self,
                     request: ::puroro_rpc::Request<::puroro_rpc::Streaming<#req_path <AReq>>>,
                 ) -> ::core::result::Result<
-                    ::puroro_rpc::Response<Self::#stream_assoc>,
+                    ::puroro_rpc::Response<
+                        impl ::puroro_rpc::Stream<
+                            Item = ::core::result::Result<
+                                #resp_path <AResp>,
+                                ::puroro_rpc::Status,
+                            >,
+                        >,
+                    >,
                     ::puroro_rpc::Status,
                 >;
             });

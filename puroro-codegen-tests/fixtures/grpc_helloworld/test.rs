@@ -33,11 +33,11 @@ mod rpc_stubs {
     use ::futures::StreamExt as _;
     use ::puroro_rpc::h2::{self, Channel};
     use ::puroro_rpc::{
-        Code, Metadata, Request, Response, Server, Status, Streaming, decode_frame, decode_frames,
-        encode_frame,
+        Code, Metadata, Request, Response, Server, Status, Stream, Streaming, decode_frame,
+        decode_frames, encode_frame,
     };
     use ::std::net::SocketAddr;
-    use ::std::vec::{self, Vec};
+    use ::std::vec::Vec;
     use ::tokio::net::TcpListener;
 
     struct TestGreeter;
@@ -62,13 +62,13 @@ mod rpc_stubs {
             Err(Status::new(Code::Cancelled, "cancelled by Cancel RPC"))
         }
 
-        type SayHelloStreamStream =
-            stream::Iter<vec::IntoIter<Result<HelloReply<Global>, Status>>>;
-
         async fn say_hello_stream(
             &self,
             request: Request<HelloRequest<Global>>,
-        ) -> Result<Response<Self::SayHelloStreamStream>, Status> {
+        ) -> Result<
+            Response<impl Stream<Item = Result<HelloReply<Global>, Status>>>,
+            Status,
+        > {
             let name = request.into_inner().name().to_owned();
             let messages = (1..=3)
                 .map(|i| {
@@ -82,12 +82,13 @@ mod rpc_stubs {
             Ok(Response::new(stream::iter(messages)))
         }
 
-        type ChatStream = mpsc::UnboundedReceiver<Result<HelloReply<Global>, Status>>;
-
         async fn chat(
             &self,
             request: Request<Streaming<HelloRequest<Global>>>,
-        ) -> Result<Response<Self::ChatStream>, Status> {
+        ) -> Result<
+            Response<impl Stream<Item = Result<HelloReply<Global>, Status>>>,
+            Status,
+        > {
             let mut inbound = request.into_inner();
             let (tx, rx) = mpsc::unbounded();
 

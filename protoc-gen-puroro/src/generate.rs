@@ -1495,8 +1495,8 @@ mod tests {
             "server-streaming should use invoke_server_streaming"
         );
         assert!(
-            lib.content.contains("SayHelloStreamStream"),
-            "server-streaming should declare an associated Stream type"
+            lib.content.contains("impl ::puroro_rpc::Stream"),
+            "server-streaming should return RPITIT Stream (no associated type)"
         );
         assert!(
             lib.content.contains("async fn say_hello_stream"),
