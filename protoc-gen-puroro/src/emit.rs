@@ -8,11 +8,13 @@
 use crate::descriptor::{ProtoFqn, UnknownFieldsPolicy};
 use crate::error::{Error, Result};
 use crate::field_kind::{MessageStoragePlan, plan_fields};
-use crate::module_tree::{ModuleForest, ModuleNode, ModuleOrigin, type_name_to_module_ident};
+use crate::module_tree::{
+    ModuleForest, ModuleNode, ModuleOrigin, nested_root_alias, type_name_to_module_ident,
+};
 use crate::resolved::{Enum, File, Message};
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
-use ::syn::{Attribute, Item};
+use ::syn::{Attribute, Item, parse_quote};
 
 /// Runtime unknown-field store baked for `policy`.
 ///
@@ -101,8 +103,9 @@ pub(crate) struct PreparedFile {
     enums: Vec<PreparedEnum>,
     /// File-level messages — e.g. `[PreparedMessage` for `Foo]`.
     messages: Vec<PreparedMessage>,
-    /// cfg-gated tonic `{service}_client` / `{service}_server` and optional
-    /// `{service}_rpc` / `{service}_rpc_client` modules.
+    /// cfg-gated `tonic` / `rpc` parent modules (each holding tonic-style
+    /// `{service}_client` / `{service}_server`) plus package-level glob
+    /// re-exports of those nested modules' public names.
     service_items: Vec<Item>,
 }
 
@@ -171,23 +174,38 @@ pub(crate) fn prepare_file(
     tonic: Option<TonicEmitOptions>,
     emit_rpc: bool,
 ) -> Result<PreparedFile> {
-    let mut service_items = Vec::new();
+    let mut tonic_inner = Vec::new();
+    let mut tonic_mod_names = Vec::new();
+    let mut rpc_inner = Vec::new();
+    let mut rpc_mod_names = Vec::new();
     for service in file.services() {
         if let Some(tonic) = tonic {
-            service_items.extend(service::render_service_items(
+            let (items, names) = service::render_service_items(
                 service,
                 file.package(),
                 tonic.build_client,
                 tonic.build_server,
-            )?);
+            )?;
+            tonic_inner.extend(items);
+            tonic_mod_names.extend(names);
         }
         if emit_rpc {
-            service_items.extend(service_rpc::render_rpc_service_items(
-                service,
-                file.package(),
-            )?);
+            let (items, names) = service_rpc::render_rpc_service_items(service, file.package())?;
+            rpc_inner.extend(items);
+            rpc_mod_names.extend(names);
         }
     }
+
+    let mut service_items = Vec::new();
+    if !tonic_inner.is_empty() {
+        service_items.push(wrap_stub_parent("tonic", "tonic", tonic_inner));
+        service_items.extend(glob_reexports("tonic", &tonic_mod_names, "tonic"));
+    }
+    if !rpc_inner.is_empty() {
+        service_items.push(wrap_stub_parent("rpc", "rpc", rpc_inner));
+        service_items.extend(glob_reexports("rpc", &rpc_mod_names, "rpc"));
+    }
+
     Ok(PreparedFile {
         package: file.package().to_owned(),
         enums: file.enums().map(prepare_enum).collect::<Result<Vec<_>>>()?,
@@ -197,6 +215,35 @@ pub(crate) fn prepare_file(
             .collect::<Result<Vec<_>>>()?,
         service_items,
     })
+}
+
+fn wrap_stub_parent(feature: &str, module_name: &str, items: Vec<Item>) -> Item {
+    let feature_lit = feature.to_owned();
+    let mod_ident = Ident::new(module_name, ::proc_macro2::Span::call_site());
+    // Bridge package `_root` into this parent so nested `{service}_*` modules
+    // can keep using `nested_root_alias()` (`super::super::_root`).
+    let root = nested_root_alias();
+    parse_quote! {
+        #[cfg(feature = #feature_lit)]
+        pub mod #mod_ident {
+            #root
+            #(#items)*
+        }
+    }
+}
+
+fn glob_reexports(parent: &str, nested_mods: &[Ident], feature: &str) -> Vec<Item> {
+    let parent_ident = Ident::new(parent, ::proc_macro2::Span::call_site());
+    let feature_lit = feature.to_owned();
+    nested_mods
+        .iter()
+        .map(|nested| {
+            parse_quote! {
+                #[cfg(feature = #feature_lit)]
+                pub use self::#parent_ident::#nested::*;
+            }
+        })
+        .collect()
 }
 
 impl ModuleForest {

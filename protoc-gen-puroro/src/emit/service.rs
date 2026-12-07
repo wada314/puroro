@@ -3,6 +3,9 @@
 //! Uses [`tonic_build::CodeGenBuilder`] with [`::puroro::tonic::PuroroCodec`].
 //! Stub modules are sealed tonic style; we inject `mod _root` so request /
 //! response paths can use `self::_root::…` like the rest of the forest.
+//!
+//! Callers wrap the returned modules under `pub mod tonic { … }` and glob
+//! re-export their contents into the package module.
 
 use super::ident::is_simple_ident;
 use super::type_path::fqn_to_message_root_path;
@@ -10,9 +13,9 @@ use crate::case::to_snake_case;
 use crate::error::{Error, Result};
 use crate::module_tree::layout::nested_root_alias;
 use crate::resolved::{Method, Service};
-use ::proc_macro2::TokenStream;
+use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
-use ::syn::{Item, ItemMod, parse_quote, parse2};
+use ::syn::{Item, ItemMod, parse2};
 use ::tonic_build::{CodeGenBuilder, Method as TonicMethodTrait, Service as TonicServiceTrait};
 
 const CODEC_PATH: &str = "::puroro::tonic::PuroroCodec";
@@ -149,39 +152,40 @@ impl TonicMethodTrait for TonicMethodSpec {
     }
 }
 
-/// Render cfg-gated `{service}_client` / `{service}_server` modules for `service`.
+/// Render `{service}_client` / `{service}_server` modules for `service`.
+///
+/// No feature cfg here — the caller places them under `pub mod tonic`.
 pub(super) fn render_service_items(
     service: &Service<'_>,
     package: &str,
     build_client: bool,
     build_server: bool,
-) -> Result<Vec<Item>> {
+) -> Result<(Vec<Item>, Vec<Ident>)> {
     if !build_client && !build_server {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let spec = TonicServiceSpec::from_resolved(service, package)?;
     let mut builder = CodeGenBuilder::new();
     builder.emit_package(true).build_transport(true);
 
     let mut items = Vec::new();
+    let mut mod_names = Vec::new();
     if build_client {
-        items.push(wrap_tonic_module(
-            builder.generate_client(&spec, ""),
-            "client",
-            service.name(),
-        )?);
+        let (item, name) =
+            wrap_tonic_module(builder.generate_client(&spec, ""), "client", service.name())?;
+        mod_names.push(name);
+        items.push(item);
     }
     if build_server {
-        items.push(wrap_tonic_module(
-            builder.generate_server(&spec, ""),
-            "server",
-            service.name(),
-        )?);
+        let (item, name) =
+            wrap_tonic_module(builder.generate_server(&spec, ""), "server", service.name())?;
+        mod_names.push(name);
+        items.push(item);
     }
-    Ok(items)
+    Ok((items, mod_names))
 }
 
-fn wrap_tonic_module(tokens: TokenStream, kind: &str, service_name: &str) -> Result<Item> {
+fn wrap_tonic_module(tokens: TokenStream, kind: &str, service_name: &str) -> Result<(Item, Ident)> {
     let file: syn::File = parse2(tokens).map_err(|e| {
         Error::Codegen(format!(
             "tonic-build {kind} output for service `{service_name}` did not parse: {e}"
@@ -202,9 +206,7 @@ fn wrap_tonic_module(tokens: TokenStream, kind: &str, service_name: &str) -> Res
         )));
     }
     let mut module = mods.pop().expect("len checked");
-    module
-        .attrs
-        .insert(0, parse_quote!(#[cfg(feature = "tonic")]));
+    let name = module.ident.clone();
     match &mut module.content {
         Some((_, items)) => {
             items.insert(0, nested_root_alias());
@@ -215,7 +217,7 @@ fn wrap_tonic_module(tokens: TokenStream, kind: &str, service_name: &str) -> Res
             )));
         }
     }
-    Ok(Item::Mod(module))
+    Ok((Item::Mod(module), name))
 }
 
 fn comment_lines(text: Option<&str>) -> Vec<String> {

@@ -73,7 +73,8 @@ struct GenerateOptions {
     tonic_client: bool,
     /// Emit `{service}_server` modules when [`Self::tonic`] is on.
     tonic_server: bool,
-    /// Emit allocator-aware `{service}_rpc` / `{service}_rpc_client` modules.
+    /// Emit allocator-aware stubs under `pub mod rpc` (`{service}_client` /
+    /// `{service}_server`, same leaf names as tonic).
     ///
     /// Off by default (`puroro-rpc` is experimental / `publish = false`).
     /// Pass `--puroro_opt=rpc=true` (or bare `rpc`) to opt in.
@@ -173,9 +174,10 @@ fn parse_crate_name(value: &str) -> Result<String> {
 /// `protoc` overwrites this file on every run. Dependency requirements come
 /// from [`GENERATED_DEPENDENCIES`]. When `lazy` is on, `puroro-rt` enables its
 /// experimental `lazy` feature. When `with_tonic` is on, an optional `tonic`
-/// dependency and feature gate the generated stub modules. When `with_rpc` is
-/// on, a bare `rpc` feature gates `{service}_rpc` modules; consumers add a
-/// `puroro-rpc` dependency themselves (`publish = false` until a crates.io cut).
+/// dependency and feature gate `pub mod tonic { … }` (plus package glob
+/// re-exports). When `with_rpc` is on, a bare `rpc` feature gates `pub mod rpc`
+/// the same way; consumers add a `puroro-rpc` dependency with feature `h2`
+/// themselves (`publish = false` until a crates.io cut).
 fn cargo_manifest(crate_name: &str, lazy: bool, with_tonic: bool, with_rpc: bool) -> ResponseFile {
     let mut dependencies = String::new();
     for dep in GENERATED_DEPENDENCIES {
@@ -200,7 +202,7 @@ fn cargo_manifest(crate_name: &str, lazy: bool, with_tonic: bool, with_rpc: bool
     };
     let tonic_feature = if with_tonic {
         "\
-# Enable generated `{service}_client` / `{service}_server` modules (needs tonic).
+# Enable `pub mod tonic` stubs + package glob re-exports (needs tonic).
 tonic = [\"dep:tonic\", \"puroro/tonic\"]
 "
     } else {
@@ -208,10 +210,10 @@ tonic = [\"dep:tonic\", \"puroro/tonic\"]
     };
     let rpc_feature = if with_rpc {
         "\
-# Enable generated `{service}_rpc` / `{service}_rpc_client` modules.
-# Add a `puroro-rpc` dependency yourself (workspace path / git); the crate is
-# not on crates.io yet (`publish = false`). For server-streaming handlers you
-# typically also need `futures` (or another Stream / stream::iter provider).
+# Enable `pub mod rpc` stubs + package glob re-exports.
+# Add `puroro-rpc` yourself with feature `h2` (workspace path / git); the crate
+# is not on crates.io yet (`publish = false`). Server-streaming handlers also
+# typically need `futures` (or another Stream / stream::iter provider).
 rpc = []
 "
     } else {
@@ -1407,10 +1409,9 @@ mod tests {
             .find(|f| f.name == "lib.rs")
             .expect("lib.rs");
         assert!(
-            !lib.content.contains("greeter_rpc"),
-            "rpc modules are opt-in"
+            !lib.content.contains("pub mod rpc"),
+            "rpc parent module is opt-in"
         );
-        assert!(!lib.content.contains("greeter_rpc_client"));
         assert!(!lib.content.contains("cfg(feature = \"rpc\")"));
         let manifest = response
             .files
@@ -1435,13 +1436,26 @@ mod tests {
             .find(|f| f.name == "lib.rs")
             .expect("lib.rs");
         assert!(
-            lib.content.contains("greeter_rpc"),
-            "missing greeter_rpc module: {}",
+            lib.content.contains("pub mod rpc"),
+            "missing rpc parent module: {}",
             lib.content
         );
         assert!(
-            lib.content.contains("greeter_rpc_client"),
-            "missing greeter_rpc_client"
+            lib.content.contains("pub mod greeter_server"),
+            "missing greeter_server under rpc: {}",
+            lib.content
+        );
+        assert!(
+            lib.content.contains("pub mod greeter_client"),
+            "missing greeter_client under rpc"
+        );
+        assert!(
+            lib.content.contains("pub use self::rpc::greeter_server::*"),
+            "missing rpc greeter_server glob re-export"
+        );
+        assert!(
+            lib.content.contains("pub use self::rpc::greeter_client::*"),
+            "missing rpc greeter_client glob re-export"
         );
         assert!(
             lib.content.contains("cfg(feature = \"rpc\")"),
@@ -1450,6 +1464,14 @@ mod tests {
         assert!(
             lib.content.contains("::puroro_rpc::RoutedService"),
             "server should implement RoutedService"
+        );
+        assert!(
+            lib.content.contains("::puroro_rpc::h2::Channel"),
+            "client should wrap h2::Channel"
+        );
+        assert!(
+            lib.content.contains("call_unary"),
+            "unary client methods should call Channel::call_unary"
         );
         assert!(
             lib.content.contains("/helloworld.Greeter/SayHello"),
@@ -1480,8 +1502,8 @@ mod tests {
             "tonic stubs stay off when tonic=false"
         );
         assert!(
-            !lib.content.contains("greeter_client"),
-            "tonic greeter_client stays off when tonic=false"
+            !lib.content.contains("pub mod tonic"),
+            "tonic parent stays off when tonic=false"
         );
         let manifest = response
             .files
@@ -1496,6 +1518,32 @@ mod tests {
         assert!(
             !manifest.content.contains("tonic ="),
             "no tonic dep when tonic=false"
+        );
+    }
+
+    #[test]
+    fn tonic_true_emits_parent_module_and_globs() {
+        let request = greeter_service_request();
+        let response = generate(&request).expect("generate default tonic");
+        let lib = response
+            .files
+            .iter()
+            .find(|f| f.name == "lib.rs")
+            .expect("lib.rs");
+        assert!(
+            lib.content.contains("pub mod tonic"),
+            "missing tonic parent module: {}",
+            lib.content
+        );
+        assert!(
+            lib.content
+                .contains("pub use self::tonic::greeter_client::*"),
+            "missing tonic greeter_client glob"
+        );
+        assert!(
+            lib.content
+                .contains("pub use self::tonic::greeter_server::*"),
+            "missing tonic greeter_server glob"
         );
     }
 

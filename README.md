@@ -178,21 +178,23 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
 ```
 
 Without `features = ["tonic"]`, message types still compile; the
-`{service}_client` / `{service}_server` modules are `cfg`-gated out.
+`tonic` stub module and its package glob re-exports are `cfg`-gated out.
 
 ### Implement and call
 
-Paths follow the protobuf package. For `package helloworld` and `service Greeter`:
+Stubs live under `helloworld::tonic::{greeter_client, greeter_server}` and are
+also glob-imported into the package module, so short names work when only the
+`tonic` feature is on. For `package helloworld` and `service Greeter`:
 
 ```text
 greeter::helloworld::HelloRequest
-greeter::helloworld::greeter_server::{Greeter, GreeterServer}
-greeter::helloworld::greeter_client::GreeterClient
+greeter::helloworld::{Greeter, GreeterServer, GreeterClient}
+greeter::helloworld::tonic::greeter_server::{Greeter, GreeterServer}
+greeter::helloworld::tonic::greeter_client::GreeterClient
 ```
 
 ```rust,ignore
-use greeter::helloworld::greeter_server::{Greeter, GreeterServer};
-use greeter::helloworld::{HelloReply, HelloRequest};
+use greeter::helloworld::{Greeter, GreeterServer, HelloReply, HelloRequest};
 use greeter::puroro::StringMut;
 use tonic::{Request, Response, Status};
 
@@ -219,8 +221,7 @@ tonic::transport::Server::builder()
 ```
 
 ```rust,ignore
-use greeter::helloworld::greeter_client::GreeterClient;
-use greeter::helloworld::HelloRequest;
+use greeter::helloworld::{GreeterClient, HelloRequest};
 use greeter::puroro::StringMut;
 use tonic::Request;
 
@@ -231,9 +232,9 @@ let reply = client.say_hello(Request::new(req)).await?.into_inner();
 assert_eq!(reply.message(), "Hello world");
 ```
 
-Avoid naming a message so its companion module collides with a stub module
-(for example `message GreeterClient` next to `service Greeter` both want
-`mod greeter_client`).
+Avoid naming a message so its companion module collides with a stub leaf
+(`message GreeterClient` → `mod greeter_client`) or with the parent modules
+`tonic` / `rpc`.
 
 ## Build the plugin from a checkout
 

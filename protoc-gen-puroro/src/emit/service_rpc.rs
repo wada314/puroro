@@ -1,6 +1,8 @@
-//! Emit allocator-aware `{service}_rpc` / `{service}_rpc_client` modules.
+//! Emit allocator-aware companion stubs under `pub mod rpc`.
 //!
-//! Independent of tonic stubs. Gated on `cfg(feature = "rpc")`.
+//! Module names match tonic's `{snake}_client` / `{snake}_server`. The caller
+//! wraps them in `rpc` and glob re-exports into the package module. Gated on
+//! `cfg(feature = "rpc")` at the parent module (not here).
 
 use super::ident::is_simple_ident;
 use super::type_path::fqn_to_message_root_path;
@@ -8,13 +10,16 @@ use crate::case::to_snake_case;
 use crate::error::{Error, Result};
 use crate::module_tree::layout::nested_root_alias;
 use crate::resolved::{Method, Service};
-use ::proc_macro2::TokenStream;
+use ::proc_macro2::{Ident, TokenStream};
 use ::quote::{format_ident, quote};
 use ::std::vec::Vec;
 use ::syn::{Item, parse_quote};
 
-/// Render cfg-gated companion rpc modules for `service`.
-pub(super) fn render_rpc_service_items(service: &Service<'_>, package: &str) -> Result<Vec<Item>> {
+/// Render `{snake}_server` + `{snake}_client` modules for `service`.
+pub(super) fn render_rpc_service_items(
+    service: &Service<'_>,
+    package: &str,
+) -> Result<(Vec<Item>, Vec<Ident>)> {
     if !is_simple_ident(service.name()) {
         return Err(Error::Codegen(format!(
             "cannot use service name `{}` as a Rust identifier",
@@ -24,8 +29,8 @@ pub(super) fn render_rpc_service_items(service: &Service<'_>, package: &str) -> 
 
     let service_ident = format_ident!("{}", service.name());
     let snake = to_snake_case(service.name());
-    let rpc_mod = format_ident!("{snake}_rpc");
-    let client_mod = format_ident!("{snake}_rpc_client");
+    let server_mod = format_ident!("{snake}_server");
+    let client_mod = format_ident!("{snake}_client");
     let server_ident = format_ident!("{}Server", service.name());
     let client_ident = format_ident!("{}Client", service.name());
     let root = nested_root_alias();
@@ -41,6 +46,7 @@ pub(super) fn render_rpc_service_items(service: &Service<'_>, package: &str) -> 
 
     let mut trait_methods = Vec::new();
     let mut match_arms = Vec::new();
+    let mut client_methods = Vec::new();
     for method in &unary_methods {
         push_method(
             package,
@@ -49,6 +55,7 @@ pub(super) fn render_rpc_service_items(service: &Service<'_>, package: &str) -> 
             false,
             &mut trait_methods,
             &mut match_arms,
+            &mut client_methods,
         )?;
     }
     for method in &server_streaming_methods {
@@ -59,12 +66,12 @@ pub(super) fn render_rpc_service_items(service: &Service<'_>, package: &str) -> 
             true,
             &mut trait_methods,
             &mut match_arms,
+            &mut client_methods,
         )?;
     }
 
-    let rpc_module: Item = parse_quote! {
-        #[cfg(feature = "rpc")]
-        pub mod #rpc_mod {
+    let server_module: Item = parse_quote! {
+        pub mod #server_mod {
             #root
 
             /// Generated service trait for `#service_ident`.
@@ -152,21 +159,40 @@ pub(super) fn render_rpc_service_items(service: &Service<'_>, package: &str) -> 
     };
 
     let client_module: Item = parse_quote! {
-        #[cfg(feature = "rpc")]
         pub mod #client_mod {
-            /// Client for `#service_ident`.
+            #root
+
+            /// Client for `#service_ident` over [`::puroro_rpc::h2::Channel`].
             ///
-            /// Placeholder only: no dial / unary / streaming call API yet.
-            /// Do not treat this as an end-to-end streaming client. Wire a
-            /// `puroro_rpc::h2::Channel` by hand for framed bytes until stubs
-            /// land.
+            /// Requires a `puroro-rpc` dependency with feature `h2`. Request and
+            /// response allocators are independent (`AReq` / `AResp`); pass the
+            /// response allocator into each call (`Global` or `&Bump`).
             pub struct #client_ident {
-                _private: (),
+                channel: ::puroro_rpc::h2::Channel,
+            }
+
+            impl #client_ident {
+                pub fn new(channel: ::puroro_rpc::h2::Channel) -> Self {
+                    Self { channel }
+                }
+
+                pub fn into_inner(self) -> ::puroro_rpc::h2::Channel {
+                    self.channel
+                }
+
+                pub fn get_ref(&self) -> &::puroro_rpc::h2::Channel {
+                    &self.channel
+                }
+
+                #(#client_methods)*
             }
         }
     };
 
-    Ok(vec![rpc_module, client_module])
+    Ok((
+        vec![server_module, client_module],
+        vec![server_mod, client_mod],
+    ))
 }
 
 fn push_method(
@@ -176,6 +202,7 @@ fn push_method(
     server_streaming: bool,
     trait_methods: &mut Vec<TokenStream>,
     match_arms: &mut Vec<TokenStream>,
+    client_methods: &mut Vec<TokenStream>,
 ) -> Result<()> {
     if !is_simple_ident(method.name()) {
         return Err(Error::Codegen(format!(
@@ -212,6 +239,24 @@ fn push_method(
                 |request| self.inner.#fn_name(request),
             ),
         });
+        client_methods.push(quote! {
+            pub async fn #fn_name <AReq, AResp>(
+                &self,
+                request: ::puroro_rpc::Request<#req_path <AReq>>,
+                response_alloc: AResp,
+            ) -> ::core::result::Result<
+                ::puroro_rpc::Response<::puroro_rpc::MessageStream<#resp_path <AResp>>>,
+                ::puroro_rpc::Status,
+            >
+            where
+                AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
+                AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
+            {
+                self.channel
+                    .call_server_streaming(#grpc_path, request, response_alloc)
+                    .await
+            }
+        });
     } else {
         trait_methods.push(quote! {
             fn #fn_name(
@@ -229,6 +274,24 @@ fn push_method(
                 framed_request,
                 |request| self.inner.#fn_name(request),
             ),
+        });
+        client_methods.push(quote! {
+            pub async fn #fn_name <AReq, AResp>(
+                &self,
+                request: ::puroro_rpc::Request<#req_path <AReq>>,
+                response_alloc: AResp,
+            ) -> ::core::result::Result<
+                ::puroro_rpc::Response<#resp_path <AResp>>,
+                ::puroro_rpc::Status,
+            >
+            where
+                AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
+                AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
+            {
+                self.channel
+                    .call_unary(#grpc_path, request, response_alloc)
+                    .await
+            }
         });
     }
     Ok(())

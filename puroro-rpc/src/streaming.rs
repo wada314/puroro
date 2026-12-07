@@ -15,11 +15,42 @@ use crate::unary::{UnaryOutcome, status_trailers};
 use ::allocator_api2::alloc::Allocator;
 use ::bytes::Bytes;
 use ::core::future::Future;
+use ::core::pin::Pin;
 use ::core::pin::pin;
+use ::core::task::{Context, Poll};
 use ::futures_core::Stream;
 use ::futures_util::StreamExt as _;
 use ::puroro::Message;
-use ::std::vec::Vec;
+use ::std::vec::{self, Vec};
+
+/// Owned message stream built from a drained multi-frame response body.
+///
+/// Used by generated `{service}_client` server-streaming methods after
+/// [`crate::h2::Channel`] reads the full body. Item is always `Ok` once the
+/// call has already mapped transport / status errors.
+#[derive(Debug)]
+pub struct MessageStream<M> {
+    inner: vec::IntoIter<M>,
+}
+
+impl<M> MessageStream<M> {
+    pub fn from_vec(messages: Vec<M>) -> Self {
+        Self {
+            inner: messages.into_iter(),
+        }
+    }
+}
+
+impl<M> Stream for MessageStream<M> {
+    type Item = Result<M, Status>;
+
+    fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        // SAFETY: `MessageStream` does not pin-project `inner`; we only move
+        // values out of the `IntoIter`.
+        let this = unsafe { self.get_unchecked_mut() };
+        Poll::Ready(this.inner.next().map(Ok))
+    }
+}
 
 /// Decodes one request frame, runs an async streaming handler, drains the
 /// response [`Stream`] into a multi-frame [`UnaryOutcome`].
