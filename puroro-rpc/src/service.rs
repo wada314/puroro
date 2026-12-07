@@ -32,16 +32,17 @@ where
 {
     /// Dispatch one open RPC: incremental request bytes + response writer.
     ///
-    /// Returns `impl Future` without a `Send` bound so `&Bump` servers stay
-    /// on one worker. Impls may use `async fn`.
-    fn call<'a>(
+    /// `async_fn_in_trait` is allowed on purpose: we must not bake `Send` into
+    /// the returned future (`&Bump` request allocators stay on one worker).
+    #[allow(async_fn_in_trait)]
+    async fn call<'a>(
         &'a self,
         path: &'a str,
         request_alloc: AReq,
         metadata: Metadata,
         chunks: ByteChunkStream,
         writer: Box<dyn GrpcWrite + 'a>,
-    ) -> impl Future<Output = Result<(), Status>> + 'a
+    ) -> Result<(), Status>
     where
         AReq: 'a;
 }
