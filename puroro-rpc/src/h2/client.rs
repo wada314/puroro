@@ -148,8 +148,10 @@ pub(super) async fn read_unary_outcome(
 
 /// Feed `RecvStream` DATA into a [`ByteChunkSender`] until end or error.
 ///
-/// After DATA ends, reads trailers: a non-OK `grpc-status` is pushed as
+/// After DATA ends, reads trailers. A non-OK `grpc-status` is pushed with
 /// [`ByteChunkSender::send_error`] so the peer observes it after any messages.
+/// OK trailers, or no trailers, call [`ByteChunkSender::close`], which ends
+/// the receiver even if another clone of `tx` is still alive.
 pub(super) async fn pipe_recv_to_chunks(
     body: &mut RecvStream,
     tx: ByteChunkSender,
