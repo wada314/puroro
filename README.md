@@ -243,8 +243,8 @@ Opt in at generate time with `--puroro_opt=rpc=true`. Stubs live under
 into the package module (same short names as tonic). Enable the generated
 crate feature `rpc`; the generated `Cargo.toml` pulls `puroro-rpc` from the
 puroro git repo with feature `h2` (override with a path `[patch]` for local
-checkouts). Unary, server-streaming, and bidi are emitted; client-streaming-only
-is still skipped. Design notes:
+checkouts). Unary, server-streaming, client-streaming, and bidi are emitted.
+Design notes:
 [`.cursor/plans/puroro-rpc.md`](.cursor/plans/puroro-rpc.md).
 
 ## Build the plugin from a checkout

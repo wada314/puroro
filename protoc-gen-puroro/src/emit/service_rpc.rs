@@ -18,6 +18,7 @@ use ::syn::{Item, parse_quote};
 enum MethodKind {
     Unary,
     ServerStreaming,
+    ClientStreaming,
     Bidi,
 }
 
@@ -46,13 +47,10 @@ pub(super) fn render_rpc_service_items(
     let mut client_methods = Vec::new();
 
     for method in service.methods() {
-        // Client-streaming-only is out of this slice; skip emit (Unimplemented
-        // at runtime via the default match arms).
-        if method.client_streaming() && !method.server_streaming() {
-            continue;
-        }
         let kind = if method.client_streaming() && method.server_streaming() {
             MethodKind::Bidi
+        } else if method.client_streaming() {
+            MethodKind::ClientStreaming
         } else if method.server_streaming() {
             MethodKind::ServerStreaming
         } else {
@@ -75,11 +73,12 @@ pub(super) fn render_rpc_service_items(
 
             /// Generated service trait for `#service_ident`.
             ///
-            /// Unary methods are sync. Server-streaming and bidi methods are
-            /// async and return [`::puroro_rpc::Response`]`<Stream>` — initial
-            /// metadata on the response, messages on the stream. The stream
-            /// type is **not** required to be `Send` (bump / current-thread
-            /// friendly).
+            /// Unary methods are sync. Client-streaming methods are async: a
+            /// request [`::puroro_rpc::Streaming`] in, one response message out.
+            /// Server-streaming and bidi methods are async and return
+            /// [`::puroro_rpc::Response`]`<Stream>` — initial metadata on the
+            /// response, messages on the stream. Stream types are **not**
+            /// required to be `Send` (bump / current-thread friendly).
             ///
             /// Implementors typically depend on `futures` (or another
             /// `Stream`/`stream::iter` provider) in addition to `puroro-rpc`.
@@ -260,6 +259,52 @@ fn push_method(
                 {
                     self.channel
                         .call_server_streaming(#grpc_path, request, response_alloc)
+                        .await
+                }
+            });
+        }
+        MethodKind::ClientStreaming => {
+            trait_methods.push(quote! {
+                /// Client-streaming: request message stream in, one response
+                /// message out (request stream is not `Send`-bounded).
+                async fn #fn_name(
+                    &self,
+                    request: ::puroro_rpc::Request<::puroro_rpc::Streaming<#req_path <AReq>>>,
+                ) -> ::core::result::Result<
+                    ::puroro_rpc::Response<#resp_path <AResp>>,
+                    ::puroro_rpc::Status,
+                >;
+            });
+            call_arms.push(quote! {
+                #grpc_path => ::puroro_rpc::invoke_client_streaming(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| self.inner.#fn_name(request),
+                )
+                .await,
+            });
+            client_methods.push(quote! {
+                pub async fn #fn_name <ReqStream, AReq, AResp>(
+                    &self,
+                    request: ::puroro_rpc::Request<ReqStream>,
+                    response_alloc: AResp,
+                ) -> ::core::result::Result<
+                    ::puroro_rpc::Response<#resp_path <AResp>>,
+                    ::puroro_rpc::Status,
+                >
+                where
+                    ReqStream: ::puroro_rpc::Stream<
+                            Item = ::core::result::Result<#req_path <AReq>, ::puroro_rpc::Status>,
+                        > + ::std::marker::Send
+                        + 'static,
+                    AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
+                    #req_path <AReq>: ::std::marker::Send + 'static,
+                    AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
+                {
+                    self.channel
+                        .call_client_streaming(#grpc_path, request, response_alloc)
                         .await
                 }
             });

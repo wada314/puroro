@@ -1,12 +1,13 @@
 # puroro-rpc — allocator-aware gRPC companion
 
-Status: **design locked**; **phases 2–5 + bidi open-stream on master** — sole
+Status: **design locked**; **phases 2–5 + bidi + client-streaming on master** — sole
 [`RoutedService`](../../puroro-rpc/src/service.rs) entry is open-stream
 [`call`](../../puroro-rpc/src/service.rs) (incremental request bytes +
 [`GrpcWrite`](../../puroro-rpc/src/grpc_write.rs)); routers use
 [`invoke_unary`](../../puroro-rpc/src/service.rs) /
 [`invoke_server_streaming`](../../puroro-rpc/src/service.rs) /
 [`invoke_bidi`](../../puroro-rpc/src/service.rs) /
+[`invoke_client_streaming`](../../puroro-rpc/src/service.rs) /
 [`invoke_unimplemented`](../../puroro-rpc/src/service.rs). Buffered
 [`Server::handle`](../../puroro-rpc/src/server.rs) /
 [`Server::serve`](../../puroro-rpc/src/server.rs) /
@@ -14,7 +15,8 @@ Status: **design locked**; **phases 2–5 + bidi open-stream on master** — sol
 the same `call`. Convenience feature `h2`
 ([`serve_h2_connection`](../../puroro-rpc/src/h2/server.rs) /
 [`Channel::connect`](../../puroro-rpc/src/h2/client.rs)) calls `call` so unary,
-server-streaming, and **bidi** interleave without freezing the accept loop;
+server-streaming, client-streaming, and **bidi** interleave without freezing the
+accept loop;
 typed `{service}_client` over `h2::Channel` with `tonic`/`rpc` parent modules +
 package globs. Generated manifests inject a git `puroro-rpc` dep (feature
 `h2`). Next: user-facing docs.
@@ -49,8 +51,6 @@ Provide a gRPC client/server stack for puroro messages where:
 - Matching the entire tonic middleware / interceptor ecosystem.
 - Lazy message types (`NameLazy`) as RPC payloads.
 - gRPC-Web / gRPC-Gateway.
-- Client-streaming-only RPCs (bidi is shipped; client-streaming-only stays
-  deferred).
 
 ## Layering
 
@@ -108,12 +108,11 @@ Rules:
 
 ### Handler shape
 
-Unary methods stay **synchronous**. Server-streaming methods are **async** and
-return [`Response`]`<Stream>` so initial response metadata stays outside the
-message stream. The stream type is **not** `Send`-bounded (bump /
-current-thread). Today's transport still drains the stream into consecutive
-gRPC frames before `respond`; incremental flush can improve later without
-changing this user signature.
+Unary methods stay **synchronous**. Client-streaming methods are **async**:
+request [`Streaming`] in, one [`Response`] message out. Server-streaming and
+bidi methods are **async** and return [`Response`]`<Stream>` so initial
+response metadata stays outside the message stream. Stream types are **not**
+`Send`-bounded (bump / current-thread).
 
 ```rust
 pub trait Greeter<AReq, AResp = AReq>
@@ -130,6 +129,11 @@ where
         &self,
         request: Request<HelloRequest<AReq>>,
     ) -> Result<Response<impl Stream<Item = Result<HelloReply<AResp>, Status>>>, Status>;
+
+    async fn record_greetings(
+        &self,
+        request: Request<Streaming<HelloRequest<AReq>>>,
+    ) -> Result<Response<HelloReply<AResp>>, Status>;
 }
 ```
 
@@ -371,7 +375,6 @@ paths.
   tonic stubs”.
 - **crates.io cut for `puroro-rpc`.** Generated manifests use a git dependency
   today (`publish = false`); switch to a version dep when published.
-- **Client-streaming-only RPCs.** Still skipped by rpc codegen.
 
 ## Decisions locked
 
@@ -389,9 +392,10 @@ paths.
    factory; no `dyn Greeter<A>` erasure of message-typed services in v1.
 7. Generated modules: `rpc::{service}_client` / `rpc::{service}_server` (and
    tonic under `tonic::…`) with package glob re-exports; feature `rpc`.
-8. Unary handlers are **sync**. Server-streaming handlers are **async** and
-   return `Response<Stream>` without a `Send` bound on the stream; transport
-   drain/flush can evolve behind that signature.
+8. Unary handlers are **sync**. Client-streaming handlers are **async** and
+   return one `Response` after a request `Streaming`. Server-streaming and bidi
+   handlers are **async** and return `Response<Stream>` without a `Send` bound
+   on the stream.
 
 ## Open choices (not blockers for starting phase 2)
 

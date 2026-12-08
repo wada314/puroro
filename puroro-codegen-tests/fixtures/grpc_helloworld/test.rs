@@ -82,6 +82,22 @@ mod rpc_stubs {
             Ok(Response::new(stream::iter(messages)))
         }
 
+        async fn say_hello_client_stream(
+            &self,
+            request: Request<Streaming<HelloRequest<Global>>>,
+        ) -> Result<Response<HelloReply<Global>>, Status> {
+            let mut inbound = request.into_inner();
+            let mut names = Vec::new();
+            while let Some(item) = inbound.next().await {
+                names.push(item?.name().to_owned());
+            }
+            let mut reply = HelloReply::new();
+            reply
+                .message_mut()
+                .push_str(&format!("Hello {}", names.join(", ")));
+            Ok(Response::new(reply))
+        }
+
         async fn chat(
             &self,
             request: Request<Streaming<HelloRequest<Global>>>,
@@ -194,6 +210,31 @@ mod rpc_stubs {
         assert_eq!(messages[2].message(), "Hello world #3");
     }
 
+    #[test]
+    fn client_streaming_say_hello_over_routed_server() {
+        let server = Server::builder()
+            .request_allocator(Global)
+            .add_service(GreeterServer::new(TestGreeter))
+            .build();
+
+        let mut framed = Vec::new();
+        for name in ["ada", "grace"] {
+            let mut req = HelloRequest::new();
+            req.name_mut().push_str(name);
+            let payload = Message::encode_to_vec(&req);
+            encode_frame(&payload, &mut framed);
+        }
+        let outcome = server.handle(
+            "/helloworld.Greeter/SayHelloClientStream",
+            Metadata::new(),
+            &framed,
+        );
+        assert_eq!(outcome.grpc_status_code(), Code::Ok);
+        let body = decode_frame(&outcome.body).expect("decode frame");
+        let reply = HelloReply::<Global>::decode(body).expect("decode reply");
+        assert_eq!(reply.message(), "Hello ada, grace");
+    }
+
     #[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn typed_client_unary_and_server_streaming_loopback() {
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
@@ -266,6 +307,18 @@ mod rpc_stubs {
             assert_eq!(second.message(), "echo:later");
             drop(req_tx);
             assert!(chat.next().await.is_none());
+
+            let requests = stream::iter(["ada", "grace"].into_iter().map(|name| {
+                let mut req = HelloRequest::new();
+                req.name_mut().push_str(name);
+                Ok(req)
+            }));
+            let recorded = client
+                .say_hello_client_stream(Request::new(requests), Global)
+                .await
+                .expect("SayHelloClientStream")
+                .into_body();
+            assert_eq!(recorded.message(), "Hello ada, grace");
             drop(client);
         };
 
@@ -346,6 +399,22 @@ mod tonic_stubs {
 
         type ChatStream =
             Pin<Box<dyn Stream<Item = Result<HelloReply, Status>> + Send>>;
+
+        async fn say_hello_client_stream(
+            &self,
+            request: Request<::tonic::Streaming<HelloRequest>>,
+        ) -> Result<Response<HelloReply>, Status> {
+            let mut inbound = request.into_inner();
+            let mut names = Vec::new();
+            while let Some(msg) = inbound.message().await? {
+                names.push(msg.name().to_owned());
+            }
+            let mut reply = HelloReply::new();
+            reply
+                .message_mut()
+                .push_str(&format!("Hello {}", names.join(", ")));
+            Ok(Response::new(reply))
+        }
 
         async fn chat(
             &self,
@@ -443,6 +512,24 @@ mod tonic_stubs {
             messages,
             ["Hello world #1", "Hello world #2", "Hello world #3"]
         );
+        live.shutdown().await;
+    }
+
+    #[::tokio::test]
+    async fn client_stream_say_hello_round_trip() {
+        let mut live = LiveServer::start().await;
+        let outbound = iter(["ada", "grace"].into_iter().map(|name| {
+            let mut req = HelloRequest::new();
+            req.name_mut().push_str(name);
+            req
+        }));
+        let reply = live
+            .client
+            .say_hello_client_stream(Request::new(outbound))
+            .await
+            .expect("SayHelloClientStream")
+            .into_inner();
+        assert_eq!(reply.message(), "Hello ada, grace");
         live.shutdown().await;
     }
 }
