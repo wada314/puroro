@@ -21,7 +21,6 @@ use ::std::time::Duration;
 use ::std::vec::Vec;
 use ::tokio::net::TcpListener;
 use ::tokio::sync::oneshot;
-use ::tokio::task;
 use ::tokio::time::timeout;
 
 const SLOW_PATH: &str = "/sample.SlowUnary/Slow";
@@ -148,9 +147,6 @@ async fn unary_await_yields_to_sibling_unary() {
         })
         .await
         .expect("handler entered block_until_released");
-
-        // The start signal is sent in the same poll that first awaits the gate.
-        task::yield_now().await;
 
         let mut ping_req = Point::new();
         *ping_req.x_mut() = 4;
