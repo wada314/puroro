@@ -12,7 +12,7 @@ use ::futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use ::futures_core::Stream;
 
 /// Sender half owned by the connection driver.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ByteChunkSender {
     tx: UnboundedSender<Result<Bytes, Status>>,
 }
