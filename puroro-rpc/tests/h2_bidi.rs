@@ -244,6 +244,64 @@ async fn loopback_bidi_does_not_freeze_unary_cancel() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn loopback_bidi_surfaces_request_stream_error() {
+    let (listener, addr) = bind_loopback().await;
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(PointEchoService)
+        .build();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        h2::serve_h2_connection(&server, tcp)
+            .await
+            .expect("serve conn");
+    };
+
+    let client_task = async move {
+        let client = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+
+        let (req_tx, req_rx) = mpsc::unbounded::<Result<Point<Global>, Status>>();
+        let response = client
+            .call_bidi::<_, Point<_>, Point<_>>(BIDI_PATH, Request::new(req_rx), Global)
+            .await
+            .expect("bidi open");
+        let mut inbound = response.into_body();
+        let first = inbound.next().await.expect("hello").expect("ok");
+        assert_eq!((first.x(), first.y()), (1, 1));
+
+        // A failed request-side send (here: Err on the request stream) must
+        // surface on the response Streaming, not complete as success.
+        req_tx
+            .unbounded_send(Err(Status::new(
+                Code::Unavailable,
+                "client request send failed",
+            )))
+            .expect("inject request err");
+
+        let err = inbound
+            .next()
+            .await
+            .expect("status item")
+            .expect_err("must be Err");
+        assert_eq!(err.code(), Code::Unavailable);
+        assert!(err.message().contains("client request send failed"));
+
+        drop(req_tx);
+        drop(client);
+    };
+
+    // Failed send RSTs the stream; serve may not exit cleanly — stop when the
+    // client assertion finishes.
+    tokio::select! {
+        () = client_task => {}
+        () = server_task => {}
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn loopback_unary_cancelled_status() {
     let (listener, addr) = bind_loopback().await;
     let server = Server::builder()

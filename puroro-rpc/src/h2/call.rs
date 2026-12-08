@@ -1,8 +1,9 @@
 //! Typed unary / server-streaming / bidi calls over [`super::Channel`].
 
 use super::Channel;
-use super::client::spawn_response_streaming;
+use super::client::{pipe_recv_to_chunks, spawn_response_streaming};
 use super::error::H2Error;
+use crate::byte_chunks::byte_chunk_channel;
 use crate::frame::{decode_frame, decode_frames, encode_frame};
 use crate::metadata::Metadata;
 use crate::request::Request;
@@ -142,43 +143,46 @@ impl Channel {
             .await
             .map_err(transport_status)?;
 
-        // Send request frames concurrently with waiting for response headers.
-        let send_task = ::tokio::spawn(async move {
+        // Shared chunk channel: response DATA is piped in after headers; request
+        // send failures are injected on the same channel (before `SendStream` is
+        // dropped, so RST cannot race ahead of the Status).
+        let (chunk_tx, chunk_rx) = byte_chunk_channel();
+        let err_tx = chunk_tx.clone();
+        let pipe_tx = chunk_tx;
+
+        ::tokio::spawn(async move {
             let mut requests = ::std::pin::pin!(requests);
-            while let Some(item) = requests.next().await {
-                let msg = item?;
-                let mut payload = Vec::new();
-                Message::encode(&msg, &mut payload);
-                let mut framed = Vec::new();
-                encode_frame(&payload, &mut framed);
+            let send_result: Result<(), Status> = async {
+                while let Some(item) = requests.next().await {
+                    let msg = item?;
+                    let mut payload = Vec::new();
+                    Message::encode(&msg, &mut payload);
+                    let mut framed = Vec::new();
+                    encode_frame(&payload, &mut framed);
+                    send_stream
+                        .send_data(Bytes::from(framed), false)
+                        .map_err(|e| Status::new(Code::Unavailable, e.to_string()))?;
+                }
                 send_stream
-                    .send_data(Bytes::from(framed), false)
+                    .send_data(Bytes::new(), true)
                     .map_err(|e| Status::new(Code::Unavailable, e.to_string()))?;
+                Ok(())
             }
-            send_stream
-                .send_data(Bytes::new(), true)
-                .map_err(|e| Status::new(Code::Unavailable, e.to_string()))?;
-            Ok::<(), Status>(())
+            .await;
+            if let Err(status) = send_result {
+                err_tx.send_error(status);
+            }
+            // Drop `send_stream` only after the Status is queued.
         });
 
         let http_response = response_fut.await.map_err(|e| transport_status(e.into()))?;
         let mut headers = Metadata::from(http_response.headers().clone());
         headers.as_mut_header_map().remove(header::CONTENT_TYPE);
-        let recv_body = http_response.into_body();
-        let streaming = spawn_response_streaming(recv_body, response_alloc);
-
-        // Detach send errors onto the response stream only if send fails before
-        // completion; otherwise drop the join handle and let half-close finish.
+        let mut recv_body = http_response.into_body();
         ::tokio::spawn(async move {
-            match send_task.await {
-                Ok(Ok(())) => {}
-                Ok(Err(_status)) => {
-                    // Request send failed; response Streaming may still deliver
-                    // frames already on the wire. Status is not injected here.
-                }
-                Err(_) => {}
-            }
+            let _ = pipe_recv_to_chunks(&mut recv_body, pipe_tx).await;
         });
+        let streaming = Streaming::new(chunk_rx, response_alloc);
 
         Ok(Response::from_parts(headers, streaming))
     }
