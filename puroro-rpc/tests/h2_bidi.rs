@@ -1,11 +1,17 @@
-//! Bidirectional streaming loopback: interleaved request/response halves.
+//! Bidirectional streaming loopback.
 //!
-//! Scenario mirrored from a long-lived module session:
-//! - server returns the response stream immediately, then reads requests
-//! - response messages can arrive before the request stream ends
-//! - a later request is sent after reading a response
-//! - either half can finish independently (request half-close)
-//! - a concurrent unary Cancel can finish with `Code::Cancelled` while bidi runs
+//! Half completion is a matrix. Each scripted scenario sets `request_held`
+//! on the step that observes the terminal `Streaming` item: `true` means the
+//! client still holds the request sender.
+//!
+//! `None` used to be asserted only after that sender was dropped. Dropping it
+//! also drops the send task's chunk-channel clone, so an OK response
+//! half-close — which has to end `Streaming` while the clone is still alive —
+//! never ran. An `Err` item does not need that close, so a request-stream
+//! failure or a non-OK trailer did not catch the hang either.
+//!
+//! A concurrent unary Cancel while a bidi call is open is separate: it checks
+//! that one stream does not freeze the connection.
 
 use ::allocator_api2::alloc::Global;
 use ::futures::channel::mpsc;
@@ -13,21 +19,82 @@ use ::futures::stream::StreamExt as _;
 use ::puroro_rpc::h2::{self, Channel};
 use ::puroro_rpc::{
     ByteChunkStream, Code, GrpcWrite, Metadata, Request, Response, RoutedService, Server, Status,
-    invoke_bidi, invoke_unary, invoke_unimplemented,
+    Streaming, invoke_bidi, invoke_unary, invoke_unimplemented,
 };
 use ::puroro_sample_generated::Point;
 use ::std::boxed::Box;
 use ::std::net::SocketAddr;
+use ::std::sync::Mutex;
+use ::std::time::Duration;
 use ::tokio::net::TcpListener;
 use ::tokio::sync::oneshot;
+use ::tokio::time::timeout;
 
 const BIDI_PATH: &str = "/sample.PointEcho/Bidi";
 const CANCEL_PATH: &str = "/sample.PointEcho/Cancel";
 const ECHO_PATH: &str = "/sample.PointEcho/Echo";
 
-struct PointEchoService;
+const ECHO_HELLO: (i32, i32) = (1, 1);
+const OK_HELLO: (i32, i32) = (7, 8);
+const FAIL_HELLO: (i32, i32) = (4, 5);
+const FAIL_MESSAGE: &str = "server failed after message";
 
-impl RoutedService<Global> for PointEchoService {
+const STEP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How the server finishes the response half, independent of the request
+/// half unless the plan says otherwise.
+#[derive(Clone, Copy)]
+enum ResponsePlan {
+    /// Hello, then one reply per request. The response ends when the request
+    /// stream ends. A request `Err` is forwarded and ends the response.
+    EchoUntilRequestEnds,
+    /// Hello, then OK half-close. The request body is only drained.
+    OkAfterHello,
+    /// Hello, then a non-OK status. The request body is only drained.
+    StatusAfterHello,
+}
+
+#[derive(Clone, Copy)]
+enum ClientStep {
+    Send(i32, i32),
+    FailRequest(&'static str),
+    HalfClose,
+    ExpectPoint(i32, i32),
+    /// `request_held` is checked against the client sender, not inferred.
+    ExpectStatus {
+        code: Code,
+        message: &'static str,
+        request_held: bool,
+    },
+    ExpectEnded {
+        request_held: bool,
+    },
+}
+
+struct Scenario<'a> {
+    name: &'a str,
+    plan: ResponsePlan,
+    /// `call_bidi` drops `SendStream` after a request-side `Err`, which can
+    /// reset the HTTP/2 stream. The client script is still required to finish.
+    server_may_reset: bool,
+    steps: &'a [ClientStep],
+}
+
+struct BidiService {
+    plan: ResponsePlan,
+    drained: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+impl BidiService {
+    fn echo() -> Self {
+        Self {
+            plan: ResponsePlan::EchoUntilRequestEnds,
+            drained: Mutex::new(None),
+        }
+    }
+}
+
+impl RoutedService<Global> for BidiService {
     async fn call<'a>(
         &'a self,
         path: &'a str,
@@ -73,43 +140,69 @@ impl RoutedService<Global> for PointEchoService {
                 .await
             }
             BIDI_PATH => {
+                let plan = self.plan;
+                let drained = self
+                    .drained
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
                 invoke_bidi::<_, Point<_>, Point<_>, _, _, _>(
                     request_alloc,
                     metadata,
                     chunks,
                     writer,
                     |request| async move {
-                        let mut inbound = request.into_inner();
-                        let (tx, rx) = mpsc::unbounded::<Result<Point<Global>, Status>>();
-
-                        // First response before any further request traffic is required.
-                        let mut hello = Point::new();
-                        *hello.x_mut() = 1;
-                        *hello.y_mut() = 1;
-                        tx.unbounded_send(Ok(hello)).expect("hello");
-
-                        ::tokio::spawn(async move {
-                            while let Some(item) = inbound.next().await {
-                                match item {
-                                    Ok(msg) => {
-                                        let mut reply = Point::new();
-                                        *reply.x_mut() = msg.x() * 10;
-                                        *reply.y_mut() = msg.y() * 10;
-                                        if tx.unbounded_send(Ok(reply)).is_err() {
-                                            break;
+                        match plan {
+                            ResponsePlan::EchoUntilRequestEnds => {
+                                let mut inbound = request.into_inner();
+                                let (tx, rx) = mpsc::unbounded::<Result<Point<Global>, Status>>();
+                                tx.unbounded_send(Ok(point(ECHO_HELLO.0, ECHO_HELLO.1)))
+                                    .expect("hello");
+                                ::tokio::spawn(async move {
+                                    while let Some(item) = inbound.next().await {
+                                        match item {
+                                            Ok(msg) => {
+                                                let reply = point(msg.x() * 10, msg.y() * 10);
+                                                if tx.unbounded_send(Ok(reply)).is_err() {
+                                                    break;
+                                                }
+                                            }
+                                            Err(status) => {
+                                                let _ = tx.unbounded_send(Err(status));
+                                                break;
+                                            }
                                         }
                                     }
-                                    Err(status) => {
-                                        let _ = tx.unbounded_send(Err(status));
-                                        break;
-                                    }
-                                }
+                                    drop(tx);
+                                    signal_drained(drained);
+                                });
+                                Ok(Response::new(rx))
                             }
-                            // Request half-close: end the response stream.
-                            drop(tx);
-                        });
-
-                        Ok(Response::new(rx))
+                            ResponsePlan::OkAfterHello | ResponsePlan::StatusAfterHello => {
+                                let mut inbound = request.into_inner();
+                                ::tokio::spawn(async move {
+                                    while inbound.next().await.is_some() {}
+                                    signal_drained(drained);
+                                });
+                                let (tx, rx) = mpsc::unbounded::<Result<Point<Global>, Status>>();
+                                let hello = if matches!(plan, ResponsePlan::StatusAfterHello) {
+                                    FAIL_HELLO
+                                } else {
+                                    OK_HELLO
+                                };
+                                tx.unbounded_send(Ok(point(hello.0, hello.1)))
+                                    .expect("hello");
+                                if matches!(plan, ResponsePlan::StatusAfterHello) {
+                                    tx.unbounded_send(Err(Status::new(
+                                        Code::Internal,
+                                        FAIL_MESSAGE,
+                                    )))
+                                    .expect("fail");
+                                }
+                                drop(tx);
+                                Ok(Response::new(rx))
+                            }
+                        }
                     },
                 )
                 .await
@@ -117,6 +210,19 @@ impl RoutedService<Global> for PointEchoService {
             _ => invoke_unimplemented(path, writer).await,
         }
     }
+}
+
+fn signal_drained(drained: Option<oneshot::Sender<()>>) {
+    if let Some(drained) = drained {
+        let _ = drained.send(());
+    }
+}
+
+fn point(x: i32, y: i32) -> Point<Global> {
+    let mut message = Point::new();
+    *message.x_mut() = x;
+    *message.y_mut() = y;
+    message
 }
 
 async fn bind_loopback() -> (TcpListener, SocketAddr) {
@@ -127,12 +233,29 @@ async fn bind_loopback() -> (TcpListener, SocketAddr) {
     (listener, addr)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn loopback_bidi_interleaved_half_close() {
+async fn next_within(
+    name: &str,
+    inbound: &mut Streaming<Point<Global>>,
+) -> Option<Result<Point<Global>, Status>> {
+    match timeout(STEP_TIMEOUT, inbound.next()).await {
+        Ok(item) => item,
+        Err(_) => panic!("{name}: response still pending after {STEP_TIMEOUT:?}"),
+    }
+}
+
+fn check_held(name: &str, step: &str, actual: bool, expected: bool) {
+    assert_eq!(actual, expected, "{name}: {step} request_held");
+}
+
+async fn run_scenario(scenario: Scenario<'_>) {
     let (listener, addr) = bind_loopback().await;
+    let (drained_tx, drained_rx) = oneshot::channel();
     let server = Server::builder()
         .request_allocator(Global)
-        .add_service(PointEchoService)
+        .add_service(BidiService {
+            plan: scenario.plan,
+            drained: Mutex::new(Some(drained_tx)),
+        })
         .build();
 
     let server_task = async move {
@@ -146,35 +269,214 @@ async fn loopback_bidi_interleaved_half_close() {
         let client = Channel::connect(format!("http://{addr}"))
             .await
             .expect("connect");
-
         let (req_tx, req_rx) = mpsc::unbounded::<Result<Point<Global>, Status>>();
-        let mut outbound = Point::new();
-        *outbound.x_mut() = 2;
-        *outbound.y_mut() = 3;
-
+        let mut req_tx = Some(req_tx);
         let response = client
             .call_bidi::<_, Point<_>, Point<_>>(BIDI_PATH, Request::new(req_rx), Global)
             .await
             .expect("bidi open");
         let mut inbound = response.into_body();
+        let mut request_held = true;
 
-        // Response before the request stream ends (and before we send).
-        let first = inbound.next().await.expect("first").expect("ok");
-        assert_eq!((first.x(), first.y()), (1, 1));
+        for step in scenario.steps {
+            match *step {
+                ClientStep::Send(x, y) => {
+                    assert!(request_held, "{}: send after half-close", scenario.name);
+                    req_tx
+                        .as_ref()
+                        .expect("sender")
+                        .unbounded_send(Ok(point(x, y)))
+                        .expect("send");
+                }
+                ClientStep::FailRequest(message) => {
+                    assert!(
+                        request_held,
+                        "{}: fail request after half-close",
+                        scenario.name
+                    );
+                    req_tx
+                        .as_ref()
+                        .expect("sender")
+                        .unbounded_send(Err(Status::new(Code::Unavailable, message)))
+                        .expect("inject request err");
+                }
+                ClientStep::HalfClose => {
+                    drop(req_tx.take());
+                    request_held = false;
+                }
+                ClientStep::ExpectPoint(x, y) => {
+                    let message = next_within(scenario.name, &mut inbound)
+                        .await
+                        .unwrap_or_else(|| panic!("{}: stream ended", scenario.name))
+                        .unwrap_or_else(|status| panic!("{}: status {status}", scenario.name));
+                    assert_eq!((message.x(), message.y()), (x, y), "{}", scenario.name);
+                }
+                ClientStep::ExpectStatus {
+                    code,
+                    message,
+                    request_held: expected_held,
+                } => {
+                    check_held(scenario.name, "status", request_held, expected_held);
+                    let status = next_within(scenario.name, &mut inbound)
+                        .await
+                        .unwrap_or_else(|| panic!("{}: stream ended", scenario.name))
+                        .expect_err("status");
+                    assert_eq!(status.code(), code, "{}", scenario.name);
+                    assert!(
+                        status.message().contains(message),
+                        "{}: message {:?}",
+                        scenario.name,
+                        status.message()
+                    );
+                }
+                ClientStep::ExpectEnded {
+                    request_held: expected_held,
+                } => {
+                    check_held(scenario.name, "end", request_held, expected_held);
+                    match next_within(scenario.name, &mut inbound).await {
+                        None => {}
+                        Some(Ok(message)) => panic!(
+                            "{}: unexpected message ({}, {})",
+                            scenario.name,
+                            message.x(),
+                            message.y()
+                        ),
+                        Some(Err(status)) => {
+                            panic!("{}: unexpected status {status}", scenario.name)
+                        }
+                    }
+                }
+            }
+        }
 
-        // Later request after a response.
-        req_tx.unbounded_send(Ok(outbound)).expect("send request");
-        let second = inbound.next().await.expect("second").expect("ok");
-        assert_eq!((second.x(), second.y()), (20, 30));
-
-        // Independent request half-close ends the server response loop.
-        drop(req_tx);
-        assert!(inbound.next().await.is_none());
-
+        if request_held {
+            drop(req_tx.take());
+        }
+        // A request-side `Err` resets the HTTP/2 stream instead of half-closing
+        // it. The server's request read may not finish; the assertion is the
+        // status item above, not a clean drain.
+        if !scenario.server_may_reset {
+            timeout(STEP_TIMEOUT, drained_rx)
+                .await
+                .unwrap_or_else(|_| panic!("{}: request drain still pending", scenario.name))
+                .unwrap_or_else(|_| panic!("{}: request drain dropped", scenario.name));
+        }
         drop(client);
     };
 
-    tokio::join!(server_task, client_task);
+    if scenario.server_may_reset {
+        ::tokio::select! {
+            () = client_task => {}
+            () = server_task => {}
+        }
+    } else {
+        ::tokio::join!(server_task, client_task);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bidi_request_half_close_then_response_end() {
+    run_scenario(Scenario {
+        name: "request half-close first",
+        plan: ResponsePlan::EchoUntilRequestEnds,
+        server_may_reset: false,
+        steps: &[
+            ClientStep::ExpectPoint(ECHO_HELLO.0, ECHO_HELLO.1),
+            ClientStep::Send(2, 3),
+            ClientStep::ExpectPoint(20, 30),
+            ClientStep::HalfClose,
+            ClientStep::ExpectEnded {
+                request_held: false,
+            },
+        ],
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bidi_ok_half_close_while_request_idle() {
+    // No further request is queued. The send task is blocked in `next` and
+    // still holds its chunk-channel clone.
+    run_scenario(Scenario {
+        name: "OK half-close while request idle",
+        plan: ResponsePlan::OkAfterHello,
+        server_may_reset: false,
+        steps: &[
+            ClientStep::ExpectPoint(OK_HELLO.0, OK_HELLO.1),
+            ClientStep::ExpectEnded { request_held: true },
+        ],
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bidi_ok_half_close_while_request_still_sending() {
+    run_scenario(Scenario {
+        name: "OK half-close while request still sending",
+        plan: ResponsePlan::OkAfterHello,
+        server_may_reset: false,
+        steps: &[
+            ClientStep::ExpectPoint(OK_HELLO.0, OK_HELLO.1),
+            ClientStep::Send(9, 9),
+            ClientStep::ExpectEnded { request_held: true },
+        ],
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bidi_status_after_message_while_request_held() {
+    run_scenario(Scenario {
+        name: "status after message while request held",
+        plan: ResponsePlan::StatusAfterHello,
+        server_may_reset: false,
+        steps: &[
+            ClientStep::ExpectPoint(FAIL_HELLO.0, FAIL_HELLO.1),
+            ClientStep::ExpectStatus {
+                code: Code::Internal,
+                message: FAIL_MESSAGE,
+                request_held: true,
+            },
+        ],
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bidi_request_error_while_response_open() {
+    run_scenario(Scenario {
+        name: "request error while response open",
+        plan: ResponsePlan::EchoUntilRequestEnds,
+        server_may_reset: true,
+        steps: &[
+            ClientStep::ExpectPoint(ECHO_HELLO.0, ECHO_HELLO.1),
+            ClientStep::FailRequest("client request send failed"),
+            ClientStep::ExpectStatus {
+                code: Code::Unavailable,
+                message: "client request send failed",
+                request_held: true,
+            },
+        ],
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bidi_late_request_error_does_not_reopen_after_ok() {
+    // OK half-close already ended `Streaming`. A later request `Err` must
+    // not show up as a new item.
+    run_scenario(Scenario {
+        name: "late request error after OK",
+        plan: ResponsePlan::OkAfterHello,
+        server_may_reset: true,
+        steps: &[
+            ClientStep::ExpectPoint(OK_HELLO.0, OK_HELLO.1),
+            ClientStep::ExpectEnded { request_held: true },
+            ClientStep::FailRequest("late request error"),
+            ClientStep::ExpectEnded { request_held: true },
+        ],
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -182,7 +484,7 @@ async fn loopback_bidi_does_not_freeze_unary_cancel() {
     let (listener, addr) = bind_loopback().await;
     let server = Server::builder()
         .request_allocator(Global)
-        .add_service(PointEchoService)
+        .add_service(BidiService::echo())
         .build();
 
     let server_task = async move {
@@ -209,7 +511,7 @@ async fn loopback_bidi_does_not_freeze_unary_cancel() {
                     .expect("bidi");
                 let mut inbound = response.into_body();
                 let first = inbound.next().await.expect("hello").expect("ok");
-                assert_eq!((first.x(), first.y()), (1, 1));
+                assert_eq!((first.x(), first.y()), ECHO_HELLO);
                 // Hold the bidi open until Cancel finishes.
                 let _ = gate_rx.await;
                 drop(req_tx);
@@ -220,13 +522,10 @@ async fn loopback_bidi_does_not_freeze_unary_cancel() {
         let cancel = {
             let client = &client;
             async move {
-                let mut req = Point::new();
-                *req.x_mut() = 0;
-                *req.y_mut() = 0;
                 let err = client
                     .call_unary::<Point<Global>, Point<Global>>(
                         CANCEL_PATH,
-                        Request::new(req),
+                        Request::new(point(0, 0)),
                         Global,
                     )
                     .await
@@ -236,69 +535,11 @@ async fn loopback_bidi_does_not_freeze_unary_cancel() {
             }
         };
 
-        tokio::join!(bidi, cancel);
+        ::tokio::join!(bidi, cancel);
         drop(client);
     };
 
-    tokio::join!(server_task, client_task);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn loopback_bidi_surfaces_request_stream_error() {
-    let (listener, addr) = bind_loopback().await;
-    let server = Server::builder()
-        .request_allocator(Global)
-        .add_service(PointEchoService)
-        .build();
-
-    let server_task = async move {
-        let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp)
-            .await
-            .expect("serve conn");
-    };
-
-    let client_task = async move {
-        let client = Channel::connect(format!("http://{addr}"))
-            .await
-            .expect("connect");
-
-        let (req_tx, req_rx) = mpsc::unbounded::<Result<Point<Global>, Status>>();
-        let response = client
-            .call_bidi::<_, Point<_>, Point<_>>(BIDI_PATH, Request::new(req_rx), Global)
-            .await
-            .expect("bidi open");
-        let mut inbound = response.into_body();
-        let first = inbound.next().await.expect("hello").expect("ok");
-        assert_eq!((first.x(), first.y()), (1, 1));
-
-        // A failed request-side send (here: Err on the request stream) must
-        // surface on the response Streaming, not complete as success.
-        req_tx
-            .unbounded_send(Err(Status::new(
-                Code::Unavailable,
-                "client request send failed",
-            )))
-            .expect("inject request err");
-
-        let err = inbound
-            .next()
-            .await
-            .expect("status item")
-            .expect_err("must be Err");
-        assert_eq!(err.code(), Code::Unavailable);
-        assert!(err.message().contains("client request send failed"));
-
-        drop(req_tx);
-        drop(client);
-    };
-
-    // Failed send RSTs the stream; serve may not exit cleanly — stop when the
-    // client assertion finishes.
-    tokio::select! {
-        () = client_task => {}
-        () = server_task => {}
-    }
+    ::tokio::join!(server_task, client_task);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -306,7 +547,7 @@ async fn loopback_unary_cancelled_status() {
     let (listener, addr) = bind_loopback().await;
     let server = Server::builder()
         .request_allocator(Global)
-        .add_service(PointEchoService)
+        .add_service(BidiService::echo())
         .build();
 
     let server_task = async move {
@@ -320,11 +561,12 @@ async fn loopback_unary_cancelled_status() {
         let client = Channel::connect(format!("http://{addr}"))
             .await
             .expect("connect");
-        let mut req = Point::new();
-        *req.x_mut() = 1;
-        *req.y_mut() = 1;
         let err = client
-            .call_unary::<Point<Global>, Point<Global>>(CANCEL_PATH, Request::new(req), Global)
+            .call_unary::<Point<Global>, Point<Global>>(
+                CANCEL_PATH,
+                Request::new(point(1, 1)),
+                Global,
+            )
             .await
             .expect_err("cancelled");
         assert_eq!(err.code(), Code::Cancelled);
@@ -332,5 +574,5 @@ async fn loopback_unary_cancelled_status() {
         drop(client);
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }
