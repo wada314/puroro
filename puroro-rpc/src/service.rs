@@ -7,7 +7,8 @@ use crate::request::Request;
 use crate::response::Response;
 use crate::status::{Code, Status};
 use crate::streaming::{
-    Streaming, collect_chunks, drive_bidi, drive_buffered_outcome, drive_server_streaming,
+    Streaming, collect_chunks, drive_bidi, drive_buffered_outcome, drive_client_streaming,
+    drive_server_streaming,
 };
 use crate::unary::call_unary;
 use ::allocator_api2::alloc::Allocator;
@@ -87,6 +88,28 @@ where
     H: FnOnce(Request<Req>) -> Fut + 'a,
 {
     drive_server_streaming(request_alloc, metadata, chunks, writer, handler).await
+}
+
+/// Open-stream client-streaming entry for generated / hand-written routers.
+///
+/// `handler` receives a request [`Streaming`] and returns one response message.
+/// No `Send` bound — `&Bump` request allocators stay on the calling worker.
+pub async fn invoke_client_streaming<'a, AReq, Req, Resp, Fut, H>(
+    request_alloc: AReq,
+    metadata: Metadata,
+    chunks: ByteChunkStream,
+    writer: Box<dyn GrpcWrite + 'a>,
+    handler: H,
+) -> Result<(), Status>
+where
+    AReq: Allocator + Clone + 'a,
+    Req: Message<Alloc = AReq> + 'a,
+    Resp: Message + 'a,
+    Resp::Alloc: Clone,
+    Fut: Future<Output = Result<Response<Resp>, Status>> + 'a,
+    H: FnOnce(Request<Streaming<Req>>) -> Fut + 'a,
+{
+    drive_client_streaming(request_alloc, metadata, chunks, writer, handler).await
 }
 
 /// Open-stream bidi entry for generated / hand-written routers.

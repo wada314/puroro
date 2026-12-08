@@ -1,9 +1,10 @@
 //! Streaming invoke helpers and decoded message streams.
 //!
 //! Server-streaming and bidi handlers are **async** and return
-//! [`Response`]`<Stream>`. Open-stream transport feeds request bytes through
-//! [`ByteChunkStream`] into [`Streaming`]; response messages are flushed one
-//! gRPC frame at a time via [`GrpcWrite`].
+//! [`Response`]`<Stream>`. Client-streaming handlers are **async** and return
+//! one [`Response`] message after reading a request [`Streaming`]. Open-stream
+//! transport feeds request bytes through [`ByteChunkStream`] into [`Streaming`];
+//! response messages are flushed one gRPC frame at a time via [`GrpcWrite`].
 //!
 //! Buffered in-memory tests still reach these helpers through
 //! [`crate::Server::handle`], which feeds a complete body into
@@ -226,6 +227,44 @@ where
             }
         }
     }
+    writer.send_status(&Status::ok())?;
+    Ok(())
+}
+
+/// Open-stream client-streaming: request [`Streaming`] in, one response message
+/// out. The handler owns the request stream (including an empty stream). This
+/// layer writes a single data frame after the handler returns.
+pub(crate) async fn drive_client_streaming<AReq, Req, Resp, Fut, H, W>(
+    request_alloc: AReq,
+    metadata: Metadata,
+    chunks: ByteChunkStream,
+    mut writer: W,
+    handler: H,
+) -> Result<(), Status>
+where
+    AReq: Allocator + Clone,
+    Req: Message<Alloc = AReq>,
+    Resp: Message,
+    Resp::Alloc: Clone,
+    Fut: Future<Output = Result<Response<Resp>, Status>>,
+    H: FnOnce(Request<Streaming<Req>>) -> Fut,
+    W: GrpcWrite,
+{
+    let request_stream = Streaming::<Req>::new(chunks, request_alloc);
+    let request = Request::from_parts(metadata, request_stream);
+    let response = match handler(request).await {
+        Ok(response) => response,
+        Err(status) => {
+            let _ = writer.send_status(&status);
+            return Err(status);
+        }
+    };
+
+    writer.send_headers(response.metadata())?;
+    let message = response.into_body();
+    let mut payload = Vec::new();
+    Message::encode(&message, &mut payload);
+    writer.send_message_payload(&payload)?;
     writer.send_status(&Status::ok())?;
     Ok(())
 }

@@ -216,8 +216,8 @@ tonic = [\"dep:tonic\", \"puroro/tonic\"]
 # `puroro-rpc` is pulled from the puroro git repo (not yet on crates.io).
 # Override with a path dependency in a workspace `[patch]` if you develop
 # against a local checkout. Feature `h2` is required: generated clients use
-# `::puroro_rpc::h2::Channel`. Server-streaming / bidi handlers also typically
-# need `futures` (or another Stream / stream::iter provider).
+# `::puroro_rpc::h2::Channel`. Streaming handlers also typically need
+# `futures` (or another Stream / stream::iter provider).
 rpc = [\"dep:puroro-rpc\"]
 "
     } else {
@@ -1355,6 +1355,14 @@ mod tests {
                             ProtoFqn::parse(".helloworld.HelloReply"),
                         )
                     },
+                    MethodDesc {
+                        client_streaming: true,
+                        ..desc::method(
+                            "SayHelloClientStream",
+                            ProtoFqn::parse(".helloworld.HelloRequest"),
+                            ProtoFqn::parse(".helloworld.HelloReply"),
+                        )
+                    },
                 ],
             )],
             ..desc::proto_file("greeter.proto", "helloworld")
@@ -1493,6 +1501,23 @@ mod tests {
         assert!(
             lib.content.contains("invoke_server_streaming"),
             "server-streaming should use invoke_server_streaming"
+        );
+        assert!(
+            lib.content.contains("invoke_client_streaming"),
+            "client-streaming should use invoke_client_streaming"
+        );
+        assert!(
+            lib.content.contains("call_client_streaming"),
+            "client-streaming client methods should call Channel::call_client_streaming"
+        );
+        assert!(
+            lib.content
+                .contains("/helloworld.Greeter/SayHelloClientStream"),
+            "client-streaming path should be registered"
+        );
+        assert!(
+            lib.content.contains("async fn say_hello_client_stream"),
+            "client-streaming methods should be async"
         );
         assert!(
             lib.content.contains("impl ::puroro_rpc::Stream"),
