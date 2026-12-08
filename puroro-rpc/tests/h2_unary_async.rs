@@ -1,66 +1,46 @@
-//! Unary handler reads one byte from a file without stalling a sibling RPC.
+//! Unary handler awaits a test-owned gate without stalling a sibling RPC.
 //!
-//! The request carries a FIFO path. `tokio::fs::read` parks until another
-//! task writes a byte. A second unary on the same HTTP/2 connection must
-//! finish during that read.
+//! [`block_until_released`] returns only when the test sends on `release`.
+//! That send is after the sibling unary has completed, so the wait cannot
+//! finish early.
 
 use ::allocator_api2::alloc::Global;
 use ::bytes::Bytes;
 use ::puroro::Message;
-use ::puroro::StringMut as _;
 use ::puroro_rpc::h2::{self, Channel};
 use ::puroro_rpc::{
     ByteChunkStream, Code, GrpcWrite, Metadata, Request, Response, RoutedService, Server, Status,
     decode_frame, encode_frame, invoke_unary, invoke_unimplemented,
 };
-use ::puroro_sample_generated::{Address, Point};
+use ::puroro_sample_generated::Point;
 use ::std::boxed::Box;
-use ::std::env;
-use ::std::fs::{self, OpenOptions};
-use ::std::io::Write as _;
 use ::std::net::SocketAddr;
-use ::std::path::PathBuf;
 use ::std::pin::pin;
-use ::std::process::{self, Command};
 use ::std::sync::Mutex;
-use ::std::time::{Duration, SystemTime, UNIX_EPOCH};
+use ::std::time::Duration;
 use ::std::vec::Vec;
-use ::tokio::fs::read as read_file;
 use ::tokio::net::TcpListener;
 use ::tokio::sync::oneshot;
 use ::tokio::task;
 use ::tokio::time::timeout;
 
-const READ_PATH: &str = "/sample.FileByte/Read";
-const PING_PATH: &str = "/sample.FileByte/Ping";
+const SLOW_PATH: &str = "/sample.SlowUnary/Slow";
+const PING_PATH: &str = "/sample.SlowUnary/Ping";
 
-struct FileByteService {
+/// Stays pending until `release` receives a value.
+///
+/// The test sends that value only after the sibling unary has returned, so
+/// this function cannot complete before that point in the test.
+async fn block_until_released(release: oneshot::Receiver<()>) {
+    release.await.expect("release");
+}
+
+struct SlowUnary {
     started: Mutex<Option<oneshot::Sender<()>>>,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
-impl FileByteService {
-    async fn read_byte(
-        &self,
-        request: Request<Address<Global>>,
-    ) -> Result<Response<Point<Global>>, Status> {
-        let path = request.into_inner().street().get().to_owned();
-        if let Some(tx) = self.started.lock().expect("started").take() {
-            let _ = tx.send(());
-        }
-        let bytes = read_file(&path)
-            .await
-            .map_err(|e| Status::new(Code::NotFound, e.to_string()))?;
-        let byte = bytes
-            .first()
-            .copied()
-            .ok_or_else(|| Status::new(Code::Internal, "empty file"))?;
-        let mut reply = Point::new();
-        *reply.x_mut() = i32::from(byte);
-        Ok(Response::new(reply))
-    }
-}
-
-impl RoutedService<Global> for FileByteService {
+impl RoutedService<Global> for SlowUnary {
     async fn call<'a>(
         &'a self,
         path: &'a str,
@@ -73,13 +53,23 @@ impl RoutedService<Global> for FileByteService {
         Global: 'a,
     {
         match path {
-            READ_PATH => {
-                invoke_unary::<_, Address<_>, Point<_>, _, _>(
+            SLOW_PATH => {
+                invoke_unary::<_, Point<_>, Point<_>, _, _>(
                     request_alloc,
                     metadata,
                     chunks,
                     writer,
-                    |request| self.read_byte(request),
+                    |request| async move {
+                        let x = request.into_inner().x();
+                        if let Some(tx) = self.started.lock().expect("started").take() {
+                            let _ = tx.send(());
+                        }
+                        let release = self.release.lock().expect("release").take();
+                        block_until_released(release.expect("release receiver")).await;
+                        let mut reply = Point::new();
+                        *reply.x_mut() = x;
+                        Ok(Response::new(reply))
+                    },
                 )
                 .await
             }
@@ -111,36 +101,8 @@ fn frame_point(point: &Point<Global>) -> Bytes {
     Bytes::from(framed)
 }
 
-struct TempFifo(PathBuf);
-
-impl TempFifo {
-    fn create() -> Self {
-        let path = env::temp_dir().join(format!(
-            "puroro-rpc-unary-{}-{}.fifo",
-            process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
-        let status = Command::new("mkfifo")
-            .arg(&path)
-            .status()
-            .expect("spawn mkfifo");
-        assert!(status.success(), "mkfifo failed");
-        Self(path)
-    }
-}
-
-impl Drop for TempFifo {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
 #[tokio::test(flavor = "current_thread")]
-async fn unary_file_read_yields_to_sibling_unary() {
-    let fifo = TempFifo::create();
+async fn unary_await_yields_to_sibling_unary() {
     let (listener, addr) = {
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
             .await
@@ -149,10 +111,12 @@ async fn unary_file_read_yields_to_sibling_unary() {
         (listener, addr)
     };
     let (started_tx, started_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
     let server = Server::builder()
         .request_allocator(Global)
-        .add_service(FileByteService {
+        .add_service(SlowUnary {
             started: Mutex::new(Some(started_tx)),
+            release: Mutex::new(Some(release_rx)),
         })
         .build();
 
@@ -163,30 +127,29 @@ async fn unary_file_read_yields_to_sibling_unary() {
             .expect("serve conn");
     };
 
-    let path = fifo.0.clone();
     let client_task = async move {
         let client = Channel::connect(format!("http://{addr}"))
             .await
             .expect("connect");
-        let mut req = Address::new();
-        req.street_mut().push_str(&path.display().to_string());
-        let read_fut = client.call_unary::<Address<Global>, Point<Global>>(
-            READ_PATH,
-            Request::new(req),
+        let mut slow_req = Point::new();
+        *slow_req.x_mut() = 7;
+        let slow_fut = client.call_unary::<Point<Global>, Point<Global>>(
+            SLOW_PATH,
+            Request::new(slow_req),
             Global,
         );
-        let mut read_fut = pin!(read_fut);
+        let mut slow_fut = pin!(slow_fut);
 
         timeout(Duration::from_secs(2), async {
             tokio::select! {
-                result = &mut read_fut => panic!("file read finished before a writer: {result:?}"),
+                result = &mut slow_fut => panic!("slow unary finished before release: {result:?}"),
                 started = started_rx => started.expect("handler dropped the start signal"),
             }
         })
         .await
-        .expect("handler entered the file read");
+        .expect("handler entered block_until_released");
 
-        // `started` is sent in the same poll that first awaits `tokio::fs::read`.
+        // The start signal is sent in the same poll that first awaits the gate.
         task::yield_now().await;
 
         let mut ping_req = Point::new();
@@ -196,22 +159,16 @@ async fn unary_file_read_yields_to_sibling_unary() {
             client.unary(PING_PATH, Metadata::new(), frame_point(&ping_req)),
         )
         .await
-        .expect("sibling unary while the file read is parked")
+        .expect("sibling unary while block_until_released is pending")
         .expect("ping");
         assert_eq!(ping.grpc_status_code(), Code::Ok);
         let ping_reply = Point::<Global>::decode(decode_frame(&ping.body).expect("ping frame"))
             .expect("ping decode");
         assert_eq!(ping_reply.x(), 5);
 
-        let mut writer = OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .expect("open fifo for write");
-        writer.write_all(&[0x5a]).expect("write byte");
-        drop(writer);
-
-        let reply = read_fut.await.expect("file read");
-        assert_eq!(reply.into_body().x(), i32::from(0x5au8));
+        release_tx.send(()).expect("release block_until_released");
+        let reply = slow_fut.await.expect("slow unary");
+        assert_eq!(reply.into_body().x(), 7);
     };
 
     tokio::join!(server_task, client_task);
