@@ -45,6 +45,7 @@ tokio = { version = "1", default-features = false, features = [
     "rt-multi-thread",
     "macros",
     "io-util",
+    "fs",
     "time",
     "sync",
 ] }
@@ -60,6 +61,10 @@ required-features = ["h2"]
 
 [[test]]
 name = "h2_client_streaming"
+required-features = ["h2"]
+
+[[test]]
+name = "h2_unary_async"
 required-features = ["h2"]
 
 # Plan test 9: Send-boundary UI tests (pass + compile_fail). The h2 rejection

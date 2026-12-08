@@ -7,10 +7,11 @@
 //!
 //! Core surface: gRPC framing, [`Request`] / [`Response`] / [`Status`],
 //! type-state [`Server`], and [`RoutedService::call`] (open-stream dispatch:
-//! incremental request bytes + [`GrpcWrite`] responses). Unary application
-//! handlers stay sync. Server-streaming and bidi handlers are **async** and
-//! return [`Response`]`<`[`Stream`]`>`. Client-streaming handlers are **async**:
-//! a request [`Streaming`] in, one response message out (`Send` is not required).
+//! incremental request bytes + [`GrpcWrite`] responses). Application
+//! handlers are async. Unary and client-streaming return one [`Response`]
+//! (client-streaming takes a request [`Streaming`]). Server-streaming and bidi
+//! return [`Response`]`<`[`Stream`]`>`. The handler future is not required to
+//! be `Send`.
 //!
 //! Live HTTP/2 (feature `h2`) calls [`RoutedService::call`] directly.
 //! [`Server::handle`] / [`Server::serve`] / [`UnaryIncoming`] are buffered

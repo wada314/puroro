@@ -43,7 +43,7 @@ mod rpc_stubs {
     struct TestGreeter;
 
     impl Greeter<Global> for TestGreeter {
-        fn say_hello(
+        async fn say_hello(
             &self,
             request: Request<HelloRequest<Global>>,
         ) -> Result<Response<HelloReply<Global>>, Status> {
@@ -55,7 +55,7 @@ mod rpc_stubs {
             Ok(Response::new(reply))
         }
 
-        fn cancel(
+        async fn cancel(
             &self,
             _request: Request<HelloRequest<Global>>,
         ) -> Result<Response<HelloReply<Global>>, Status> {

@@ -41,12 +41,12 @@ where
     {
         match path {
             ECHO_PATH => {
-                invoke_unary::<_, Point<_>, Point<_>, _>(
+                invoke_unary::<_, Point<_>, Point<_>, _, _>(
                     request_alloc,
                     metadata,
                     chunks,
                     writer,
-                    |request| {
+                    |request| async move {
                         let alloc = request.alloc();
                         let inner = request.into_inner();
                         let mut reply = Point::new_in(alloc);
@@ -98,12 +98,12 @@ impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
     {
         match path {
             ECHO_PATH => {
-                invoke_unary::<_, Point<_>, Point<_>, _>(
+                invoke_unary::<_, Point<_>, Point<_>, _, _>(
                     request_alloc,
                     metadata,
                     chunks,
                     writer,
-                    |request| {
+                    |request| async move {
                         let inner = request.into_inner();
                         let mut reply = Point::new();
                         *reply.x_mut() = inner.x() * 2;

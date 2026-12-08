@@ -73,12 +73,14 @@ pub(super) fn render_rpc_service_items(
 
             /// Generated service trait for `#service_ident`.
             ///
-            /// Unary methods are sync. Client-streaming methods are async: a
-            /// request [`::puroro_rpc::Streaming`] in, one response message out.
-            /// Server-streaming and bidi methods are async and return
-            /// [`::puroro_rpc::Response`]`<Stream>` — initial metadata on the
-            /// response, messages on the stream. Stream types are **not**
-            /// required to be `Send` (bump / current-thread friendly).
+            /// Unary, client-streaming, server-streaming, and bidi methods are
+            /// async. Unary and client-streaming return one response message
+            /// (client-streaming takes a request [`::puroro_rpc::Streaming`]).
+            /// Server-streaming and bidi return [`::puroro_rpc::Response`]`<Stream>`
+            /// — initial metadata on the response, messages on the stream.
+            /// Futures and stream types are not required to be `Send` (bump /
+            /// current-thread friendly). A blocking call inside an `async fn`
+            /// still occupies the connection task until it returns.
             ///
             /// Implementors typically depend on `futures` (or another
             /// `Stream`/`stream::iter` provider) in addition to `puroro-rpc`.
@@ -365,7 +367,9 @@ fn push_method(
         }
         MethodKind::Unary => {
             trait_methods.push(quote! {
-                fn #fn_name(
+                /// Unary: one request message, one response message
+                /// (not `Send`-bounded).
+                async fn #fn_name(
                     &self,
                     request: ::puroro_rpc::Request<#req_path <AReq>>,
                 ) -> ::core::result::Result<

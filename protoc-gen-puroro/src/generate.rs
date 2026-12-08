@@ -1491,6 +1491,10 @@ mod tests {
             "unary client methods should call Channel::call_unary"
         );
         assert!(
+            lib.content.contains("async fn say_hello("),
+            "unary methods should be async"
+        );
+        assert!(
             lib.content.contains("/helloworld.Greeter/SayHello"),
             "unary path should be registered"
         );

@@ -7,6 +7,7 @@ use crate::response::Response;
 use crate::status::{Code, Status};
 use ::allocator_api2::alloc::Allocator;
 use ::bytes::Bytes;
+use ::core::future::Future;
 use ::http::{HeaderName, HeaderValue};
 use ::puroro::Message;
 use ::std::vec::Vec;
@@ -70,11 +71,12 @@ pub(crate) fn status_trailers(status: &Status) -> Metadata {
     trailers
 }
 
-/// Runs one unary RPC against a sync handler.
+/// Runs one unary RPC against an async handler.
 ///
-/// Used by [`Server::handle`](crate::Server::handle); not a public
-/// entry point.
-pub(crate) fn call_unary<AReq, Req, Resp, H>(
+/// Used by [`invoke_unary`](crate::invoke_unary); not a public entry point.
+/// The handler future is not `Send`-bounded. Awaiting it is what lets the
+/// connection task poll sibling streams.
+pub(crate) async fn call_unary<AReq, Req, Resp, Fut, H>(
     request_alloc: AReq,
     metadata: Metadata,
     framed_request: &[u8],
@@ -85,7 +87,8 @@ where
     Req: Message<Alloc = AReq>,
     Resp: Message,
     Resp::Alloc: Clone,
-    H: FnOnce(Request<Req>) -> Result<Response<Resp>, Status>,
+    Fut: Future<Output = Result<Response<Resp>, Status>>,
+    H: FnOnce(Request<Req>) -> Fut,
 {
     let payload = match decode_frame(framed_request) {
         Ok(p) => p,
@@ -100,7 +103,7 @@ where
     }
 
     let request = Request::from_parts(metadata, msg);
-    match handler(request) {
+    match handler(request).await {
         Ok(response) => {
             let headers = response.metadata().clone();
             let body = response.into_body();
