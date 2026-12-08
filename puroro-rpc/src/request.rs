@@ -5,8 +5,8 @@ use ::puroro::Message;
 
 /// An inbound RPC request: call metadata plus a body.
 ///
-/// For unary / server-streaming the body is one decoded [`Message`]. For bidi
-/// it is a [`crate::Streaming`] of request messages.
+/// For unary / server-streaming the body is one decoded [`Message`]. For
+/// client-streaming and bidi it is a [`crate::Streaming`] of request messages.
 #[derive(Debug)]
 pub struct Request<T> {
     metadata: Metadata,

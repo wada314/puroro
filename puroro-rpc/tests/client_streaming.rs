@@ -1,0 +1,180 @@
+//! Client-streaming: request `Streaming` in, one response message out.
+//!
+//! Buffered [`Server::handle`] feeds a complete multi-frame body into the same
+//! open-stream entry live HTTP/2 uses. Global and `&Bump` request allocators.
+
+use ::allocator_api2::alloc::{Allocator, Global};
+use ::bumpalo::Bump;
+use ::futures::StreamExt as _;
+use ::puroro::Message;
+use ::puroro_rpc::{
+    ByteChunkStream, Code, GrpcWrite, Metadata, Request, Response, RoutedService, Server, Status,
+    Streaming, decode_frame, encode_frame, invoke_client_streaming, invoke_unimplemented,
+};
+use ::puroro_sample_generated::Point;
+use ::std::boxed::Box;
+use ::std::vec::Vec;
+
+const SUM_PATH: &str = "/sample.PointEcho/Sum";
+
+struct PointSumService;
+
+impl<AReq> RoutedService<AReq> for PointSumService
+where
+    AReq: Allocator + Clone,
+{
+    async fn call<'c>(
+        &'c self,
+        path: &'c str,
+        request_alloc: AReq,
+        metadata: Metadata,
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'c>,
+    ) -> Result<(), Status>
+    where
+        AReq: 'c,
+    {
+        if path != SUM_PATH {
+            return invoke_unimplemented(path, writer).await;
+        }
+        invoke_client_streaming::<_, Point<_>, Point<_>, _, _>(
+            request_alloc,
+            metadata,
+            chunks,
+            writer,
+            |request| async move { sum_points(request).await },
+        )
+        .await
+    }
+}
+
+async fn sum_points<AReq>(
+    request: Request<Streaming<Point<AReq>>>,
+) -> Result<Response<Point<Global>>, Status>
+where
+    AReq: Allocator + Clone,
+{
+    let mut inbound = ::std::pin::pin!(request.into_inner());
+    let mut x = 0;
+    let mut y = 0;
+    while let Some(item) = inbound.next().await {
+        let msg = item?;
+        if msg.x() < 0 {
+            return Err(Status::new(Code::InvalidArgument, "negative x"));
+        }
+        x += msg.x();
+        y += msg.y();
+    }
+    let mut reply = Point::new();
+    *reply.x_mut() = x;
+    *reply.y_mut() = y;
+    Ok(Response::new(reply))
+}
+
+fn frame_point<A>(point: &Point<A>) -> Vec<u8>
+where
+    A: Allocator + Clone,
+{
+    let mut payload = Vec::new();
+    Message::encode(point, &mut payload);
+    let mut framed = Vec::new();
+    encode_frame(&payload, &mut framed);
+    framed
+}
+
+fn frames(points: &[Point<Global>]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for point in points {
+        body.extend_from_slice(&frame_point(point));
+    }
+    body
+}
+
+fn point(x: i32, y: i32) -> Point<Global> {
+    let mut p = Point::new();
+    *p.x_mut() = x;
+    *p.y_mut() = y;
+    p
+}
+
+#[test]
+fn client_streaming_sums_frames() {
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(PointSumService)
+        .build();
+    let body = frames(&[point(1, 2), point(3, 4)]);
+    let out = server.handle(SUM_PATH, Metadata::new(), &body);
+    assert_eq!(out.grpc_status_code(), Code::Ok);
+    let payload = decode_frame(&out.body).expect("one response frame");
+    let reply = Point::<Global>::decode(payload).expect("decode");
+    assert_eq!((reply.x(), reply.y()), (4, 6));
+}
+
+#[test]
+fn client_streaming_empty_request_is_zero() {
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(PointSumService)
+        .build();
+    let out = server.handle(SUM_PATH, Metadata::new(), &[]);
+    assert_eq!(out.grpc_status_code(), Code::Ok);
+    let payload = decode_frame(&out.body).expect("one response frame");
+    let reply = Point::<Global>::decode(payload).expect("decode");
+    assert_eq!((reply.x(), reply.y()), (0, 0));
+}
+
+#[test]
+fn client_streaming_handler_status() {
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(PointSumService)
+        .build();
+    let body = frames(&[point(-1, 0)]);
+    let out = server.handle(SUM_PATH, Metadata::new(), &body);
+    assert_eq!(out.grpc_status_code(), Code::InvalidArgument);
+    assert!(out.grpc_status().message().contains("negative x"));
+    assert!(out.body.is_empty());
+}
+
+#[test]
+fn client_streaming_truncated_frame_is_internal() {
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(PointSumService)
+        .build();
+    // Length prefix claims 10 payload bytes that never arrive.
+    let truncated = [0_u8, 0, 0, 0, 10];
+    let out = server.handle(SUM_PATH, Metadata::new(), &truncated);
+    assert_eq!(out.grpc_status_code(), Code::Internal);
+    assert!(out.grpc_status().message().contains("truncated"));
+}
+
+#[test]
+fn client_streaming_bump_request_global_response() {
+    let mut bump = Bump::new();
+    let server = Server::builder()
+        .request_allocator(&bump)
+        .add_service(PointSumService)
+        .build();
+
+    let mut a = Point::new_in(&bump);
+    *a.x_mut() = 5;
+    *a.y_mut() = 6;
+    let mut b = Point::new_in(&bump);
+    *b.x_mut() = 7;
+    *b.y_mut() = 8;
+    let mut body = Vec::new();
+    body.extend_from_slice(&frame_point(&a));
+    body.extend_from_slice(&frame_point(&b));
+
+    let out = server.handle(SUM_PATH, Metadata::new(), &body);
+    assert_eq!(out.grpc_status_code(), Code::Ok);
+    let payload = decode_frame(&out.body).expect("response frame").to_vec();
+    drop(a);
+    drop(b);
+    bump.reset();
+
+    let reply = Point::<Global>::decode(payload.as_slice()).expect("decode");
+    assert_eq!((reply.x(), reply.y()), (12, 14));
+}

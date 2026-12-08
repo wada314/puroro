@@ -8,8 +8,9 @@
 //! Core surface: gRPC framing, [`Request`] / [`Response`] / [`Status`],
 //! type-state [`Server`], and [`RoutedService::call`] (open-stream dispatch:
 //! incremental request bytes + [`GrpcWrite`] responses). Unary application
-//! handlers stay sync; server-streaming and bidi handlers are **async** and
-//! return [`Response`]`<`[`Stream`]`>` (`Send` is not required).
+//! handlers stay sync. Server-streaming and bidi handlers are **async** and
+//! return [`Response`]`<`[`Stream`]`>`. Client-streaming handlers are **async**:
+//! a request [`Streaming`] in, one response message out (`Send` is not required).
 //!
 //! Live HTTP/2 (feature `h2`) calls [`RoutedService::call`] directly.
 //! [`Server::handle`] / [`Server::serve`] / [`UnaryIncoming`] are buffered
@@ -26,7 +27,8 @@ pub use crate::request::Request;
 pub use crate::response::Response;
 pub use crate::server::{Builder, Server};
 pub use crate::service::{
-    RoutedService, invoke_bidi, invoke_server_streaming, invoke_unary, invoke_unimplemented,
+    RoutedService, invoke_bidi, invoke_client_streaming, invoke_server_streaming, invoke_unary,
+    invoke_unimplemented,
 };
 pub use crate::status::{Code, Status};
 pub use crate::streaming::MessageStream;

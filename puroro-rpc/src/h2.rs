@@ -5,7 +5,7 @@
 //! that shape:
 //!
 //! - [`serve_h2`] / [`serve_h2_connection`]: accept HTTP/2 streams and drive
-//! - [`Channel`]: dial + unary / streaming / bidi over framed bytes
+//! - [`Channel`]: dial + unary / server-streaming / client-streaming / bidi
 //!
 //! Concurrent stream body feeding for the in-task (`!Send`) path lives in
 //! `conn_mux`.

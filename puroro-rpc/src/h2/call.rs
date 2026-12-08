@@ -1,7 +1,7 @@
-//! Typed unary / server-streaming / bidi calls over [`super::Channel`].
+//! Typed unary / server-streaming / client-streaming / bidi calls over [`super::Channel`].
 
 use super::Channel;
-use super::client::{pipe_recv_to_chunks, spawn_response_streaming};
+use super::client::{pipe_recv_to_chunks, read_unary_outcome, spawn_response_streaming};
 use super::error::H2Error;
 use crate::byte_chunks::byte_chunk_channel;
 use crate::frame::{decode_frame, decode_frames, encode_frame};
@@ -117,6 +117,89 @@ impl Channel {
             outcome.headers,
             MessageStream::from_vec(messages),
         ))
+    }
+
+    /// Client-streaming: send each request message, half-close, then decode one
+    /// response message with `response_alloc`.
+    ///
+    /// The request half is sent on a spawned task so an early server status can
+    /// still be observed. `Req` / `ReqStream` must be `Send` because of that
+    /// task. The response message is decoded on the calling task (`AResp` is
+    /// not required to be `Send`).
+    pub async fn call_client_streaming<ReqStream, Req, Resp>(
+        &self,
+        path: &str,
+        request: Request<ReqStream>,
+        response_alloc: Resp::Alloc,
+    ) -> Result<Response<Resp>, Status>
+    where
+        ReqStream: Stream<Item = Result<Req, Status>> + Send + 'static,
+        Req: Message + Send + 'static,
+        Req::Alloc: Clone,
+        Resp: Message,
+        Resp::Alloc: Clone,
+    {
+        let metadata = request.metadata().clone();
+        let requests = request.into_inner();
+
+        let (mut send_stream, response_fut) = self
+            .open_stream_early(path, metadata)
+            .await
+            .map_err(transport_status)?;
+
+        let send_task = ::tokio::spawn(async move {
+            let mut requests = ::std::pin::pin!(requests);
+            while let Some(item) = requests.next().await {
+                let msg = item?;
+                let mut payload = Vec::new();
+                Message::encode(&msg, &mut payload);
+                let mut framed = Vec::new();
+                encode_frame(&payload, &mut framed);
+                send_stream
+                    .send_data(Bytes::from(framed), false)
+                    .map_err(|e| Status::new(Code::Unavailable, e.to_string()))?;
+            }
+            send_stream
+                .send_data(Bytes::new(), true)
+                .map_err(|e| Status::new(Code::Unavailable, e.to_string()))?;
+            Ok::<(), Status>(())
+        });
+
+        let outcome_result = async {
+            let http_response = response_fut.await.map_err(|e| transport_status(e.into()))?;
+            let mut headers = Metadata::from(http_response.headers().clone());
+            headers.as_mut_header_map().remove(header::CONTENT_TYPE);
+            let mut recv_body = http_response.into_body();
+            read_unary_outcome(&mut recv_body, headers)
+                .await
+                .map_err(transport_status)
+        }
+        .await;
+
+        let send_result = match send_task.await {
+            Ok(result) => result,
+            Err(join) => Err(Status::new(Code::Internal, join.to_string())),
+        };
+
+        if let Err(send_status) = send_result {
+            if let Ok(outcome) = &outcome_result {
+                let peer = outcome.grpc_status();
+                if peer.code() != Code::Ok {
+                    return Err(peer);
+                }
+            }
+            return Err(send_status);
+        }
+
+        let outcome = outcome_result?;
+        ensure_ok(&outcome)?;
+        let payload = decode_frame(&outcome.body)
+            .map_err(|e| Status::new(Code::Internal, format!("decode response frame: {e}")))?;
+        let mut message = Resp::new_in(response_alloc);
+        message
+            .merge_from(&mut &payload[..])
+            .map_err(|e| Status::new(Code::Internal, e.to_string()))?;
+        Ok(Response::from_parts(outcome.headers, message))
     }
 
     /// Bidirectional streaming: send each request message as it arrives, receive
