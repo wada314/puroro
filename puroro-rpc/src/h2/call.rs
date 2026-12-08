@@ -226,9 +226,13 @@ impl Channel {
             .await
             .map_err(transport_status)?;
 
-        // Shared chunk channel: response DATA is piped in after headers; request
-        // send failures are injected on the same channel (before `SendStream` is
-        // dropped, so RST cannot race ahead of the Status).
+        // Shared chunk channel: response DATA is piped in after headers. The
+        // send task keeps a clone so a request-side failure is queued before
+        // `SendStream` is dropped (RST must not race ahead of that Status).
+        // On grpc-status 0, `pipe_recv_to_chunks` calls `ByteChunkSender::close`,
+        // which ends this receiver even while `err_tx` is still held. A later
+        // `send_error` on that clone is then a no-op, and `Streaming` yields
+        // `None` without waiting for the request stream to end.
         let (chunk_tx, chunk_rx) = byte_chunk_channel();
         let err_tx = chunk_tx.clone();
         let pipe_tx = chunk_tx;
