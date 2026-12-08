@@ -108,11 +108,14 @@ Rules:
 
 ### Handler shape
 
-Unary methods stay **synchronous**. Client-streaming methods are **async**:
-request [`Streaming`] in, one [`Response`] message out. Server-streaming and
-bidi methods are **async** and return [`Response`]`<Stream>` so initial
-response metadata stays outside the message stream. Stream types are **not**
-`Send`-bounded (bump / current-thread).
+Unary, client-streaming, server-streaming, and bidi methods are **async**.
+Unary returns one [`Response`]. Client-streaming takes a request
+[`Streaming`] and returns one [`Response`]. Server-streaming and bidi return
+[`Response`]`<Stream>` so initial response metadata stays outside the message
+stream. Handler futures and stream types are **not** `Send`-bounded (bump /
+current-thread). An `.await` inside a unary handler returns `Pending` to the
+in-task HTTP/2 mux, so sibling streams on that connection keep moving. A
+blocking call that never awaits still occupies the connection task.
 
 ```rust
 pub trait Greeter<AReq, AResp = AReq>
@@ -120,7 +123,7 @@ where
     AReq: Allocator + Clone,
     AResp: Allocator + Clone,
 {
-    fn say_hello(
+    async fn say_hello(
         &self,
         request: Request<HelloRequest<AReq>>,
     ) -> Result<Response<HelloReply<AResp>>, Status>;
@@ -332,7 +335,7 @@ paths.
 ## Implementation phases
 
 1. **Design** (this document) — lock layering, allocator matrix, transport
-   trailers, `add_service` type-state, codegen names, sync handlers, test bars.
+   trailers, `add_service` type-state, codegen names, async handlers, test bars.
 2. **Core unary over mock transport** — traits + framing + `Request`/`Response`
    + hand-written Greeter; tests 1–6, 8.
 3. **Codegen `rpc` feature** — emit `rpc::{greeter_server, greeter_client}` +
@@ -392,10 +395,12 @@ paths.
    factory; no `dyn Greeter<A>` erasure of message-typed services in v1.
 7. Generated modules: `rpc::{service}_client` / `rpc::{service}_server` (and
    tonic under `tonic::…`) with package glob re-exports; feature `rpc`.
-8. Unary handlers are **sync**. Client-streaming handlers are **async** and
-   return one `Response` after a request `Streaming`. Server-streaming and bidi
-   handlers are **async** and return `Response<Stream>` without a `Send` bound
-   on the stream.
+8. Every RPC handler is **async**, and the returned future is not `Send`-bounded.
+   Unary and client-streaming return one `Response` (client-streaming after a
+   request `Streaming`). Server-streaming and bidi return `Response<Stream>`
+   without a `Send` bound on the stream. Unary waits belong in `.await`
+   (`tokio::fs` and similar). A blocking call inside the `async fn` still
+   stalls that connection's mux.
 
 ## Open choices (not blockers for starting phase 2)
 

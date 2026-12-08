@@ -39,12 +39,12 @@ where
     {
         match path {
             ECHO_PATH => {
-                invoke_unary::<_, Point<_>, Point<_>, _>(
+                invoke_unary::<_, Point<_>, Point<_>, _, _>(
                     request_alloc,
                     metadata,
                     chunks,
                     writer,
-                    |request| {
+                    |request| async move {
                         let alloc = request.alloc();
                         let inner = request.into_inner();
                         let mut reply = Point::new_in(alloc);
@@ -56,12 +56,12 @@ where
                 .await
             }
             PING_PATH => {
-                invoke_unary::<_, Point<_>, Point<_>, _>(
+                invoke_unary::<_, Point<_>, Point<_>, _, _>(
                     request_alloc,
                     metadata,
                     chunks,
                     writer,
-                    |request| {
+                    |request| async move {
                         let alloc = request.alloc();
                         let inner = request.into_inner();
                         let mut reply = Point::new_in(alloc);
@@ -94,12 +94,12 @@ impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
         if path != ECHO_PATH {
             return invoke_unimplemented(path, writer).await;
         }
-        invoke_unary::<_, Point<_>, Point<_>, _>(
+        invoke_unary::<_, Point<_>, Point<_>, _, _>(
             request_alloc,
             metadata,
             chunks,
             writer,
-            |request| {
+            |request| async move {
                 let _req_alloc = request.alloc();
                 let inner = request.into_inner();
                 let mut reply = Point::new();
@@ -131,12 +131,12 @@ impl<'b> RoutedService<Global> for PointEchoGlobalToBump<'b> {
         if path != ECHO_PATH {
             return invoke_unimplemented(path, writer).await;
         }
-        invoke_unary::<_, Point<_>, Point<_>, _>(
+        invoke_unary::<_, Point<_>, Point<_>, _, _>(
             request_alloc,
             metadata,
             chunks,
             writer,
-            |request| {
+            |request| async move {
                 let inner = request.into_inner();
                 let mut reply = Point::new_in(self.bump);
                 *reply.x_mut() = inner.x();
@@ -164,12 +164,12 @@ impl RoutedService<Global> for RejectingEcho {
         if path != ECHO_PATH {
             return invoke_unimplemented(path, writer).await;
         }
-        invoke_unary::<_, Point<Global>, Point<Global>, _>(
+        invoke_unary::<_, Point<Global>, Point<Global>, _, _>(
             request_alloc,
             metadata,
             chunks,
             writer,
-            |_request| Err(Status::new(Code::InvalidArgument, "bad point")),
+            |_request| async move { Err(Status::new(Code::InvalidArgument, "bad point")) },
         )
         .await
     }
@@ -323,12 +323,12 @@ fn request_alloc_matches_framework_global() {
             if path != ECHO_PATH {
                 return invoke_unimplemented(path, writer).await;
             }
-            invoke_unary::<_, Point<_>, Point<_>, _>(
+            invoke_unary::<_, Point<_>, Point<_>, _, _>(
                 request_alloc,
                 metadata,
                 chunks,
                 writer,
-                |request| {
+                |request| async move {
                     self.seen.set(Some(mem::size_of_val(&request.alloc())));
                     Ok(Response::new(Point::new()))
                 },
@@ -372,12 +372,12 @@ fn request_alloc_matches_bump_ref() {
             if path != ECHO_PATH {
                 return invoke_unimplemented(path, writer).await;
             }
-            invoke_unary::<_, Point<_>, Point<_>, _>(
+            invoke_unary::<_, Point<_>, Point<_>, _, _>(
                 request_alloc,
                 metadata,
                 chunks,
                 writer,
-                |request| {
+                |request| async move {
                     let a = request.alloc();
                     self.same.set(ptr::eq(a, self.bump));
                     Ok(Response::new(Point::new()))
@@ -451,12 +451,12 @@ fn bump_unary_on_calling_thread_without_send_bound() {
             if path != ECHO_PATH {
                 return invoke_unimplemented(path, writer).await;
             }
-            invoke_unary::<_, Point<_>, Point<_>, _>(
+            invoke_unary::<_, Point<_>, Point<_>, _, _>(
                 request_alloc,
                 metadata,
                 chunks,
                 writer,
-                |request| {
+                |request| async move {
                     let mut reply = Point::new();
                     *reply.x_mut() = request.into_inner().x() + self.value;
                     Ok(Response::new(reply))

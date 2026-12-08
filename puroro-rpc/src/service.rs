@@ -50,8 +50,12 @@ where
 
 /// Open-stream unary entry for generated / hand-written routers.
 ///
-/// Collects the request body, runs the sync handler, then writes the outcome.
-pub async fn invoke_unary<'a, AReq, Req, Resp, H>(
+/// Collects the request body, awaits the handler, then writes the outcome.
+/// The handler future is not `Send`-bounded (`&Bump` stays on this worker).
+/// An `.await` inside the handler returns `Pending` to the connection task,
+/// so sibling streams on that connection keep being polled. A blocking call
+/// that never `.await`s still occupies the task until it returns.
+pub async fn invoke_unary<'a, AReq, Req, Resp, Fut, H>(
     request_alloc: AReq,
     metadata: Metadata,
     chunks: ByteChunkStream,
@@ -63,10 +67,11 @@ where
     Req: Message<Alloc = AReq> + 'a,
     Resp: Message + 'a,
     Resp::Alloc: Clone,
-    H: FnOnce(Request<Req>) -> Result<Response<Resp>, Status> + 'a,
+    Fut: Future<Output = Result<Response<Resp>, Status>> + 'a,
+    H: FnOnce(Request<Req>) -> Fut + 'a,
 {
     let body = collect_chunks(chunks).await?;
-    let outcome = call_unary(request_alloc, metadata, &body, handler);
+    let outcome = call_unary(request_alloc, metadata, &body, handler).await;
     drive_buffered_outcome(outcome, writer).await
 }
 

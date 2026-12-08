@@ -41,12 +41,12 @@ impl RoutedService<Global> for PointEchoService {
     {
         match path {
             ECHO_PATH => {
-                invoke_unary::<_, Point<_>, Point<_>, _>(
+                invoke_unary::<_, Point<_>, Point<_>, _, _>(
                     request_alloc,
                     metadata,
                     chunks,
                     writer,
-                    |request| {
+                    |request| async move {
                         let alloc = request.alloc();
                         let inner = request.into_inner();
                         let mut reply = Point::new_in(alloc);
@@ -58,12 +58,12 @@ impl RoutedService<Global> for PointEchoService {
                 .await
             }
             CANCEL_PATH => {
-                invoke_unary::<_, Point<Global>, Point<Global>, _>(
+                invoke_unary::<_, Point<Global>, Point<Global>, _, _>(
                     request_alloc,
                     metadata,
                     chunks,
                     writer,
-                    |_request| {
+                    |_request| async move {
                         Err::<Response<Point<Global>>, _>(Status::new(
                             Code::Cancelled,
                             "cancelled by Cancel RPC",

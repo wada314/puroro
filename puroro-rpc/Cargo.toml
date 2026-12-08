@@ -62,6 +62,10 @@ required-features = ["h2"]
 name = "h2_client_streaming"
 required-features = ["h2"]
 
+[[test]]
+name = "h2_unary_async"
+required-features = ["h2"]
+
 # Plan test 9: Send-boundary UI tests (pass + compile_fail). The h2 rejection
 # case needs feature `h2`; run with `cargo test -p puroro-rpc --features h2`.
 [[test]]
