@@ -1,20 +1,21 @@
-//! Convenience TCP / `h2` adapter onto the first-class unary transport surface.
+//! Convenience TCP / `h2` adapter onto open-stream gRPC dispatch.
 //!
-//! Core gRPC dispatch is [`crate::Server::serve`] over [`crate::UnaryIncoming`].
-//! This module only turns `TcpStream` / `Uri` into that shape:
+//! Core routing is [`crate::RoutedService::call`] (incremental request bytes +
+//! [`crate::GrpcWrite`] responses). This module turns `TcpStream` / `Uri` into
+//! that shape:
 //!
-//! - [`serve_h2`] / [`serve_h2_connection`]: accept HTTP/2 streams, then
-//!   `serve`
-//! - [`Channel`]: dial + unary over framed bytes (trailers preserved)
+//! - [`serve_h2`] / [`serve_h2_connection`]: accept HTTP/2 streams and drive
+//! - [`Channel`]: dial + unary / streaming / bidi over framed bytes
 //!
-//! Concurrent HTTP/2 stream body assembly for the `!Send` path lives in
-//! `conn_mux` (HTTP/`Bytes` only).
+//! Concurrent stream body feeding for the in-task (`!Send`) path lives in
+//! `conn_mux`.
 
 mod call;
 mod client;
 mod conn_mux;
 mod error;
 mod server;
+mod writer;
 
 pub use client::Channel;
 pub use error::H2Error;

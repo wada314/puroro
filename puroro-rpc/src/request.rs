@@ -3,31 +3,24 @@
 use crate::metadata::Metadata;
 use ::puroro::Message;
 
-/// A decoded request message plus inbound gRPC call metadata (request headers).
+/// An inbound RPC request: call metadata plus a body.
 ///
-/// The request allocator is the one stored on [`M`](Message) ([`Message::allocator`]).
+/// For unary / server-streaming the body is one decoded [`Message`]. For bidi
+/// it is a [`crate::Streaming`] of request messages.
 #[derive(Debug)]
-pub struct Request<M>
-where
-    M: Message,
-    M::Alloc: Clone,
-{
+pub struct Request<T> {
     metadata: Metadata,
-    message: M,
+    message: T,
 }
 
-impl<M> Request<M>
-where
-    M: Message,
-    M::Alloc: Clone,
-{
-    /// Builds a request from an already-decoded message.
-    pub fn from_parts(metadata: Metadata, message: M) -> Self {
+impl<T> Request<T> {
+    /// Builds a request from an already-prepared body.
+    pub fn from_parts(metadata: Metadata, message: T) -> Self {
         Self { metadata, message }
     }
 
     /// Client-side helper with empty metadata.
-    pub fn new(message: M) -> Self {
+    pub fn new(message: T) -> Self {
         Self {
             metadata: Metadata::new(),
             message,
@@ -42,20 +35,26 @@ where
         &mut self.metadata
     }
 
-    /// Clones the allocator stored on the request message.
-    pub fn alloc(&self) -> M::Alloc {
-        self.message.allocator().clone()
-    }
-
-    pub fn get_ref(&self) -> &M {
+    pub fn get_ref(&self) -> &T {
         &self.message
     }
 
-    pub fn get_mut(&mut self) -> &mut M {
+    pub fn get_mut(&mut self) -> &mut T {
         &mut self.message
     }
 
-    pub fn into_inner(self) -> M {
+    pub fn into_inner(self) -> T {
         self.message
+    }
+}
+
+impl<M> Request<M>
+where
+    M: Message,
+    M::Alloc: Clone,
+{
+    /// Clones the allocator stored on the request message.
+    pub fn alloc(&self) -> M::Alloc {
+        self.message.allocator().clone()
     }
 }

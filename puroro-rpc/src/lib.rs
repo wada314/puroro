@@ -6,36 +6,43 @@
 //! as `&Bump`.
 //!
 //! Core surface: gRPC framing, [`Request`] / [`Response`] / [`Status`],
-//! type-state [`Server`], [`RoutedService`], and [`UnaryIncoming`] (one inbound
-//! HTTP/2-stream-shaped call with a complete request body). Unary handlers are
-//! sync. Server-streaming handlers are **async** and return
-//! [`Response`]`<`[`Stream`]`>` — initial metadata on [`Response`], messages on
-//! the stream (`Send` is not required). Today's transport still `block_on`s
-//! (via `futures_executor`) and drains that stream into consecutive gRPC
-//! frames before respond — ready / iterator streams only, not
-//! Tokio-reactor-backed yet. Incremental flush is deferred. Feature `h2` is
-//! only a TCP/`h2`-crate adapter. Prefer tonic if you only need `Global`.
+//! type-state [`Server`], and [`RoutedService::call`] (open-stream dispatch:
+//! incremental request bytes + [`GrpcWrite`] responses). Unary application
+//! handlers stay sync; server-streaming and bidi handlers are **async** and
+//! return [`Response`]`<`[`Stream`]`>` (`Send` is not required).
+//!
+//! Live HTTP/2 (feature `h2`) calls [`RoutedService::call`] directly.
+//! [`Server::handle`] / [`Server::serve`] / [`UnaryIncoming`] are buffered
+//! helpers for in-memory tests. Prefer tonic if you only need `Global`.
 //!
 //! Public entry points are re-exported below. Modules themselves are private.
 //! Prefer [`Server::builder`] over constructing [`Builder`] directly.
 
+pub use crate::byte_chunks::{ByteChunkSender, ByteChunkStream, byte_chunk_channel};
 pub use crate::frame::{FrameError, decode_frame, decode_frames, encode_frame};
+pub use crate::grpc_write::GrpcWrite;
 pub use crate::metadata::{InvalidMetadata, Metadata};
 pub use crate::request::Request;
 pub use crate::response::Response;
 pub use crate::server::{Builder, Server};
-pub use crate::service::{RoutedService, invoke_server_streaming, invoke_unary};
+pub use crate::service::{
+    RoutedService, invoke_bidi, invoke_server_streaming, invoke_unary, invoke_unimplemented,
+};
 pub use crate::status::{Code, Status};
 pub use crate::streaming::MessageStream;
+pub use crate::streaming::Streaming;
 pub use crate::transport::UnaryIncoming;
 pub use crate::unary::UnaryOutcome;
-/// Message stream for server-streaming responses (`futures_core::Stream`).
+/// Message stream for server-streaming / bidi responses (`futures_core::Stream`).
 ///
 /// Not bounded by `Send` — keep bump-backed streams on one worker.
 pub use ::futures_core::stream::Stream;
 
+mod byte_chunks;
 mod frame;
+mod grpc_write;
 mod metadata;
+mod outcome_write;
 mod request;
 mod response;
 mod server;

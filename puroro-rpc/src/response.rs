@@ -4,10 +4,10 @@ use crate::metadata::Metadata;
 
 /// Initial response headers plus a response body.
 ///
-/// For unary RPCs the body is one message. For server-streaming it is a
-/// [`crate::Stream`] of `Result<message, Status>` (metadata stays outside the
+/// For unary RPCs the body is one message. For server-streaming and bidi it is
+/// a [`crate::Stream`] of `Result<message, Status>` (metadata stays outside the
 /// stream). Trailers (`grpc-status` / `grpc-message`) are produced by the
-/// invoke layer after the body finishes.
+/// invoke / open-stream layer after the body finishes.
 #[derive(Debug)]
 pub struct Response<T> {
     metadata: Metadata,

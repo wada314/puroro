@@ -1,95 +1,120 @@
 //! Multi-method service routing for [`crate::Server`].
 
+use crate::byte_chunks::ByteChunkStream;
+use crate::grpc_write::GrpcWrite;
 use crate::metadata::Metadata;
 use crate::request::Request;
 use crate::response::Response;
-use crate::status::Status;
-use crate::streaming::call_server_streaming;
-use crate::unary::{UnaryOutcome, call_unary};
+use crate::status::{Code, Status};
+use crate::streaming::{
+    Streaming, collect_chunks, drive_bidi, drive_buffered_outcome, drive_server_streaming,
+};
+use crate::unary::call_unary;
 use ::allocator_api2::alloc::Allocator;
 use ::core::future::Future;
 use ::futures_core::Stream;
 use ::puroro::Message;
+use ::std::boxed::Box;
 
 /// gRPC service that routes calls by `:path`.
 ///
 /// Generated `{service}_rpc::{Service}Server` wrappers implement this. Prefer
-/// that over implementing the trait by hand. Unary and server-streaming methods
-/// both return a [`UnaryOutcome`] from this sync entry (streaming handlers are
-/// async; the router `block_on`s them and drains the response [`crate::Stream`]
-/// into consecutive frames for today's transport).
+/// that over implementing the trait by hand.
+///
+/// The sole dispatch entry is [`call`](Self::call): an open-stream future that
+/// reads request bytes incrementally and writes through [`GrpcWrite`]. Live
+/// HTTP/2 uses it directly. In-memory tests go through
+/// [`Server::handle`](crate::Server::handle) / [`Server::serve`](crate::Server::serve),
+/// which feed a complete body into the same method.
 pub trait RoutedService<AReq>
 where
     AReq: Allocator + Clone,
 {
-    /// Dispatches one RPC for `path` over a complete uncompressed request frame.
-    fn call(
-        &self,
-        path: &str,
+    /// Dispatch one open RPC: incremental request bytes + response writer.
+    ///
+    /// `async_fn_in_trait` is allowed on purpose: we must not bake `Send` into
+    /// the returned future (`&Bump` request allocators stay on one worker).
+    #[allow(async_fn_in_trait)]
+    async fn call<'a>(
+        &'a self,
+        path: &'a str,
         request_alloc: AReq,
         metadata: Metadata,
-        framed_request: &[u8],
-    ) -> UnaryOutcome;
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'a>,
+    ) -> Result<(), Status>
+    where
+        AReq: 'a;
 }
 
-/// Runs one unary handler after decode (for generated routers).
+/// Open-stream unary entry for generated / hand-written routers.
 ///
-/// Application code should use [`Server::handle`](crate::Server::handle)
-/// rather than calling this directly.
-pub fn invoke_unary<AReq, Req, Resp, H>(
+/// Collects the request body, runs the sync handler, then writes the outcome.
+pub async fn invoke_unary<'a, AReq, Req, Resp, H>(
     request_alloc: AReq,
     metadata: Metadata,
-    framed_request: &[u8],
+    chunks: ByteChunkStream,
+    writer: Box<dyn GrpcWrite + 'a>,
     handler: H,
-) -> UnaryOutcome
+) -> Result<(), Status>
 where
-    AReq: Allocator + Clone,
-    Req: Message<Alloc = AReq>,
-    Resp: Message,
+    AReq: Allocator + Clone + 'a,
+    Req: Message<Alloc = AReq> + 'a,
+    Resp: Message + 'a,
     Resp::Alloc: Clone,
-    H: FnOnce(Request<Req>) -> Result<Response<Resp>, Status>,
+    H: FnOnce(Request<Req>) -> Result<Response<Resp>, Status> + 'a,
 {
-    call_unary(request_alloc, metadata, framed_request, handler)
+    let body = collect_chunks(chunks).await?;
+    let outcome = call_unary(request_alloc, metadata, &body, handler);
+    drive_buffered_outcome(outcome, writer).await
 }
 
-/// Runs one server-streaming handler after decode (for generated routers).
-///
-/// `handler` returns a [`Future`] that resolves to
-/// [`Response`]`<S>` where `S: `[`Stream`](crate::Stream)`<Item = Result<Resp, Status>>`.
-/// Initial metadata lives on [`Response`]; messages live on the stream.
-/// No `Send` bound — `&Bump` streams stay on the calling worker.
-///
-/// ## Executor / transport limits (today)
-///
-/// Uses [`futures_executor::block_on`] so sync [`RoutedService::call`] can drive
-/// the async method and drain the stream into consecutive gRPC frames. That
-/// means:
-///
-/// - Ready / iterator-backed streams (`futures::stream::iter`, …) work.
-/// - A stream that `.await`s Tokio I/O (timers, sockets, …) will **not** make
-///   progress under this executor — “async `Stream`” here is not
-///   “Tokio-reactor-backed streaming” yet.
-/// - While draining, the calling task does not poll the HTTP/2 connection, so
-///   sibling streams can stall (same caveat as phase-4 sync handlers).
-pub fn invoke_server_streaming<AReq, Req, Resp, S, Fut, H>(
+/// Open-stream server-streaming entry for generated / hand-written routers.
+pub async fn invoke_server_streaming<'a, AReq, Req, Resp, S, Fut, H>(
     request_alloc: AReq,
     metadata: Metadata,
-    framed_request: &[u8],
+    chunks: ByteChunkStream,
+    writer: Box<dyn GrpcWrite + 'a>,
     handler: H,
-) -> UnaryOutcome
+) -> Result<(), Status>
 where
-    AReq: Allocator + Clone,
-    Req: Message<Alloc = AReq>,
-    Resp: Message,
+    AReq: Allocator + Clone + 'a,
+    Req: Message<Alloc = AReq> + 'a,
+    Resp: Message + 'a,
     Resp::Alloc: Clone,
-    S: Stream<Item = Result<Resp, Status>>,
-    Fut: Future<Output = Result<Response<S>, Status>>,
-    H: FnOnce(Request<Req>) -> Fut,
+    S: Stream<Item = Result<Resp, Status>> + 'a,
+    Fut: Future<Output = Result<Response<S>, Status>> + 'a,
+    H: FnOnce(Request<Req>) -> Fut + 'a,
 {
-    ::futures_executor::block_on(call_server_streaming(
-        request_alloc,
-        metadata,
-        framed_request,
-        handler,
-    ))
+    drive_server_streaming(request_alloc, metadata, chunks, writer, handler).await
+}
+
+/// Open-stream bidi entry for generated / hand-written routers.
+pub async fn invoke_bidi<'a, AReq, Req, Resp, S, Fut, H>(
+    request_alloc: AReq,
+    metadata: Metadata,
+    chunks: ByteChunkStream,
+    writer: Box<dyn GrpcWrite + 'a>,
+    handler: H,
+) -> Result<(), Status>
+where
+    AReq: Allocator + Clone + 'a,
+    Req: Message<Alloc = AReq> + 'a,
+    Resp: Message + 'a,
+    Resp::Alloc: Clone,
+    S: Stream<Item = Result<Resp, Status>> + 'a,
+    Fut: Future<Output = Result<Response<S>, Status>> + 'a,
+    H: FnOnce(Request<Streaming<Req>>) -> Fut + 'a,
+{
+    drive_bidi(request_alloc, metadata, chunks, writer, handler).await
+}
+
+/// Write an `Unimplemented` status for an unknown `:path`.
+pub async fn invoke_unimplemented(
+    path: &str,
+    mut writer: Box<dyn GrpcWrite + '_>,
+) -> Result<(), Status> {
+    let status = Status::new(Code::Unimplemented, format!("unknown method {path}"));
+    writer.send_status(&status)?;
+    Ok(())
 }

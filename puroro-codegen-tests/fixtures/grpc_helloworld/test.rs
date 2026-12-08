@@ -28,15 +28,16 @@ mod rpc_stubs {
     };
     use crate::grpc_helloworld::helloworld::{Greeter, GreeterClient, GreeterServer};
     use ::allocator_api2::alloc::Global;
+    use ::futures::channel::mpsc;
     use ::futures::stream;
     use ::futures::StreamExt as _;
     use ::puroro_rpc::h2::{self, Channel};
     use ::puroro_rpc::{
-        Code, Metadata, Request, Response, Server, Status, decode_frame, decode_frames,
-        encode_frame,
+        Code, Metadata, Request, Response, Server, Status, Stream, Streaming, decode_frame,
+        decode_frames, encode_frame,
     };
     use ::std::net::SocketAddr;
-    use ::std::vec::{self, Vec};
+    use ::std::vec::Vec;
     use ::tokio::net::TcpListener;
 
     struct TestGreeter;
@@ -54,13 +55,20 @@ mod rpc_stubs {
             Ok(Response::new(reply))
         }
 
-        type SayHelloStreamStream =
-            stream::Iter<vec::IntoIter<Result<HelloReply<Global>, Status>>>;
+        fn cancel(
+            &self,
+            _request: Request<HelloRequest<Global>>,
+        ) -> Result<Response<HelloReply<Global>>, Status> {
+            Err(Status::new(Code::Cancelled, "cancelled by Cancel RPC"))
+        }
 
         async fn say_hello_stream(
             &self,
             request: Request<HelloRequest<Global>>,
-        ) -> Result<Response<Self::SayHelloStreamStream>, Status> {
+        ) -> Result<
+            Response<impl Stream<Item = Result<HelloReply<Global>, Status>>>,
+            Status,
+        > {
             let name = request.into_inner().name().to_owned();
             let messages = (1..=3)
                 .map(|i| {
@@ -72,6 +80,44 @@ mod rpc_stubs {
                 })
                 .collect::<Vec<_>>();
             Ok(Response::new(stream::iter(messages)))
+        }
+
+        async fn chat(
+            &self,
+            request: Request<Streaming<HelloRequest<Global>>>,
+        ) -> Result<
+            Response<impl Stream<Item = Result<HelloReply<Global>, Status>>>,
+            Status,
+        > {
+            let mut inbound = request.into_inner();
+            let (tx, rx) = mpsc::unbounded();
+
+            let mut hello = HelloReply::new();
+            hello.message_mut().push_str("hello-first");
+            tx.unbounded_send(Ok(hello)).expect("first");
+
+            ::tokio::spawn(async move {
+                while let Some(item) = inbound.next().await {
+                    match item {
+                        Ok(msg) => {
+                            let mut reply = HelloReply::new();
+                            reply
+                                .message_mut()
+                                .push_str(&format!("echo:{}", msg.name()));
+                            if tx.unbounded_send(Ok(reply)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(status) => {
+                            let _ = tx.unbounded_send(Err(status));
+                            break;
+                        }
+                    }
+                }
+                drop(tx);
+            });
+
+            Ok(Response::new(rx))
         }
     }
 
@@ -159,44 +205,71 @@ mod rpc_stubs {
             .add_service(GreeterServer::new(TestGreeter))
             .build();
 
-        let serve = ::tokio::spawn(async move {
+        let server_task = async move {
             let (tcp, _) = listener.accept().await.expect("accept");
             h2::serve_h2_connection(&server, tcp)
                 .await
                 .expect("serve");
-        });
+        };
 
-        let channel = Channel::connect(format!("http://{addr}"))
-            .await
-            .expect("connect");
-        let client = GreeterClient::new(channel);
+        let client_task = async move {
+            let channel = Channel::connect(format!("http://{addr}"))
+                .await
+                .expect("connect");
+            let client = GreeterClient::new(channel);
 
-        let mut req = HelloRequest::new();
-        req.name_mut().push_str("world");
-        let reply = client
-            .say_hello(Request::new(req), Global)
-            .await
-            .expect("SayHello")
-            .into_body();
-        assert_eq!(reply.message(), "Hello world");
+            let mut req = HelloRequest::new();
+            req.name_mut().push_str("world");
+            let reply = client
+                .say_hello(Request::new(req), Global)
+                .await
+                .expect("SayHello")
+                .into_body();
+            assert_eq!(reply.message(), "Hello world");
 
-        let mut req = HelloRequest::new();
-        req.name_mut().push_str("world");
-        let mut stream = client
-            .say_hello_stream(Request::new(req), Global)
-            .await
-            .expect("SayHelloStream")
-            .into_body();
-        let mut messages = Vec::new();
-        while let Some(item) = stream.next().await {
-            messages.push(item.expect("item").message().to_owned());
-        }
-        assert_eq!(
-            messages,
-            ["Hello world #1", "Hello world #2", "Hello world #3"]
-        );
+            let mut req = HelloRequest::new();
+            req.name_mut().push_str("world");
+            let mut stream = client
+                .say_hello_stream(Request::new(req), Global)
+                .await
+                .expect("SayHelloStream")
+                .into_body();
+            let mut messages = Vec::new();
+            while let Some(item) = stream.next().await {
+                messages.push(item.expect("item").message().to_owned());
+            }
+            assert_eq!(
+                messages,
+                ["Hello world #1", "Hello world #2", "Hello world #3"]
+            );
 
-        serve.abort();
+            let cancel_err = client
+                .cancel(Request::new(HelloRequest::new()), Global)
+                .await
+                .expect_err("Cancel");
+            assert_eq!(cancel_err.code(), Code::Cancelled);
+
+            let (req_tx, req_rx) = mpsc::unbounded();
+            let mut chat = client
+                .chat(Request::new(req_rx), Global)
+                .await
+                .expect("Chat")
+                .into_body();
+            let first = chat.next().await.expect("first").expect("ok");
+            assert_eq!(first.message(), "hello-first");
+            let mut follow = HelloRequest::new();
+            follow.name_mut().push_str("later");
+            req_tx
+                .unbounded_send(Ok(follow))
+                .expect("send follow-up");
+            let second = chat.next().await.expect("second").expect("ok");
+            assert_eq!(second.message(), "echo:later");
+            drop(req_tx);
+            assert!(chat.next().await.is_none());
+            drop(client);
+        };
+
+        ::tokio::join!(server_task, client_task);
     }
 }
 
@@ -258,6 +331,40 @@ mod tonic_stubs {
                     .push_str(&format!("Hello {name} #{i}"));
                 Ok(reply)
             });
+            Ok(Response::new(Box::pin(iter(replies))))
+        }
+
+        async fn cancel(
+            &self,
+            _request: Request<HelloRequest>,
+        ) -> Result<Response<HelloReply>, Status> {
+            Err(Status::new(
+                ::tonic::Code::Cancelled,
+                "cancelled by Cancel RPC",
+            ))
+        }
+
+        type ChatStream =
+            Pin<Box<dyn Stream<Item = Result<HelloReply, Status>> + Send>>;
+
+        async fn chat(
+            &self,
+            request: Request<::tonic::Streaming<HelloRequest>>,
+        ) -> Result<Response<Self::ChatStream>, Status> {
+            // Tonic fixture: drain then reply (interleaved bidi is covered by
+            // puroro-rpc h2_bidi). Still exercises the generated bidi shape.
+            let mut inbound = request.into_inner();
+            let mut replies = Vec::new();
+            let mut hello = HelloReply::new();
+            hello.message_mut().push_str("hello-first");
+            replies.push(Ok(hello));
+            while let Some(msg) = inbound.message().await? {
+                let mut reply = HelloReply::new();
+                reply
+                    .message_mut()
+                    .push_str(&format!("echo:{}", msg.name()));
+                replies.push(Ok(reply));
+            }
             Ok(Response::new(Box::pin(iter(replies))))
         }
     }

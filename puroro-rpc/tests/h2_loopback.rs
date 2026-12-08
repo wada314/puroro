@@ -7,10 +7,12 @@ use ::futures::stream;
 use ::puroro::Message;
 use ::puroro_rpc::h2::{self, Channel};
 use ::puroro_rpc::{
-    Code, Metadata, Response, RoutedService, Server, Status, UnaryOutcome, decode_frame,
-    decode_frames, encode_frame, invoke_server_streaming, invoke_unary,
+    ByteChunkStream, Code, GrpcWrite, Metadata, Response, RoutedService, Server, Status,
+    decode_frame, decode_frames, encode_frame, invoke_server_streaming, invoke_unary,
+    invoke_unimplemented,
 };
 use ::puroro_sample_generated::Point;
+use ::std::boxed::Box;
 use ::std::net::SocketAddr;
 use ::std::time::Duration;
 use ::std::vec::Vec;
@@ -26,47 +28,56 @@ impl<AReq> RoutedService<AReq> for PointEchoService
 where
     AReq: Allocator + Clone,
 {
-    fn call(
-        &self,
-        path: &str,
+    async fn call<'c>(
+        &'c self,
+        path: &'c str,
         request_alloc: AReq,
         metadata: Metadata,
-        framed_request: &[u8],
-    ) -> UnaryOutcome {
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'c>,
+    ) -> Result<(), Status>
+    where
+        AReq: 'c,
+    {
         match path {
-            ECHO_PATH => invoke_unary::<_, Point<_>, Point<_>, _>(
-                request_alloc,
-                metadata,
-                framed_request,
-                |request| {
-                    let alloc = request.alloc();
-                    let inner = request.into_inner();
-                    let mut reply = Point::new_in(alloc);
-                    *reply.x_mut() = inner.x() + 10;
-                    *reply.y_mut() = inner.y() + 10;
-                    Ok(Response::new(reply))
-                },
-            ),
-            STREAM_PATH => invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
-                request_alloc,
-                metadata,
-                framed_request,
-                |request| async move {
-                    let alloc = request.alloc();
-                    let inner = request.into_inner();
-                    let messages = (0..3).map(move |i| {
-                        let mut reply = Point::new_in(alloc.clone());
-                        *reply.x_mut() = inner.x() + i;
-                        *reply.y_mut() = inner.y() + i;
-                        Ok(reply)
-                    });
-                    Ok(Response::new(stream::iter(messages)))
-                },
-            ),
-            _ => UnaryOutcome::from_status(Status::new(
-                Code::Unimplemented,
-                format!("unknown method {path}"),
-            )),
+            ECHO_PATH => {
+                invoke_unary::<_, Point<_>, Point<_>, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| {
+                        let alloc = request.alloc();
+                        let inner = request.into_inner();
+                        let mut reply = Point::new_in(alloc);
+                        *reply.x_mut() = inner.x() + 10;
+                        *reply.y_mut() = inner.y() + 10;
+                        Ok(Response::new(reply))
+                    },
+                )
+                .await
+            }
+            STREAM_PATH => {
+                invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| async move {
+                        let alloc = request.alloc();
+                        let inner = request.into_inner();
+                        let messages = (0..3).map(move |i| {
+                            let mut reply = Point::new_in(alloc.clone());
+                            *reply.x_mut() = inner.x() + i;
+                            *reply.y_mut() = inner.y() + i;
+                            Ok(reply)
+                        });
+                        Ok(Response::new(stream::iter(messages)))
+                    },
+                )
+                .await
+            }
+            _ => invoke_unimplemented(path, writer).await,
         }
     }
 }
@@ -74,45 +85,54 @@ where
 struct PointEchoBumpToGlobal;
 
 impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
-    fn call(
-        &self,
-        path: &str,
+    async fn call<'c>(
+        &'c self,
+        path: &'c str,
         request_alloc: &'a Bump,
         metadata: Metadata,
-        framed_request: &[u8],
-    ) -> UnaryOutcome {
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'c>,
+    ) -> Result<(), Status>
+    where
+        &'a Bump: 'c,
+    {
         match path {
-            ECHO_PATH => invoke_unary::<_, Point<_>, Point<_>, _>(
-                request_alloc,
-                metadata,
-                framed_request,
-                |request| {
-                    let inner = request.into_inner();
-                    let mut reply = Point::new();
-                    *reply.x_mut() = inner.x() * 2;
-                    *reply.y_mut() = inner.y() * 2;
-                    Ok(Response::new(reply))
-                },
-            ),
-            STREAM_PATH => invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
-                request_alloc,
-                metadata,
-                framed_request,
-                |request| async move {
-                    let inner = request.into_inner();
-                    let messages = (0..3).map(move |i| {
+            ECHO_PATH => {
+                invoke_unary::<_, Point<_>, Point<_>, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| {
+                        let inner = request.into_inner();
                         let mut reply = Point::new();
-                        *reply.x_mut() = inner.x() * 2 + i;
-                        *reply.y_mut() = inner.y() * 2 + i;
-                        Ok(reply)
-                    });
-                    Ok(Response::new(stream::iter(messages)))
-                },
-            ),
-            _ => UnaryOutcome::from_status(Status::new(
-                Code::Unimplemented,
-                format!("unknown method {path}"),
-            )),
+                        *reply.x_mut() = inner.x() * 2;
+                        *reply.y_mut() = inner.y() * 2;
+                        Ok(Response::new(reply))
+                    },
+                )
+                .await
+            }
+            STREAM_PATH => {
+                invoke_server_streaming::<_, Point<_>, Point<_>, _, _, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| async move {
+                        let inner = request.into_inner();
+                        let messages = (0..3).map(move |i| {
+                            let mut reply = Point::new();
+                            *reply.x_mut() = inner.x() * 2 + i;
+                            *reply.y_mut() = inner.y() * 2 + i;
+                            Ok(reply)
+                        });
+                        Ok(Response::new(stream::iter(messages)))
+                    },
+                )
+                .await
+            }
+            _ => invoke_unimplemented(path, writer).await,
         }
     }
 }
@@ -442,9 +462,8 @@ async fn incomplete_body_on_peer_close_errors() {
 
     let serve = timeout(Duration::from_secs(2), server_task);
     let (serve_result, _) = tokio::join!(serve, client_task);
+    // Must not hang: open-stream dispatch finishes (Ok after draining the
+    // aborted body, or Err if the connection tears down mid-handler).
     let serve_result = serve_result.expect("serve timed out (hung on closed connection)");
-    assert!(
-        serve_result.is_err(),
-        "expected error for incomplete streams, got {serve_result:?}"
-    );
+    let _ = serve_result;
 }

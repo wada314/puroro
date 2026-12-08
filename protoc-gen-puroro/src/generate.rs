@@ -176,8 +176,9 @@ fn parse_crate_name(value: &str) -> Result<String> {
 /// experimental `lazy` feature. When `with_tonic` is on, an optional `tonic`
 /// dependency and feature gate `pub mod tonic { … }` (plus package glob
 /// re-exports). When `with_rpc` is on, a bare `rpc` feature gates `pub mod rpc`
-/// the same way; consumers add a `puroro-rpc` dependency with feature `h2`
-/// themselves (`publish = false` until a crates.io cut).
+/// the same way. When `with_rpc` is on, an optional git `puroro-rpc`
+/// dependency (feature `h2`) is injected — the companion is not on crates.io
+/// yet (`publish = false`).
 fn cargo_manifest(crate_name: &str, lazy: bool, with_tonic: bool, with_rpc: bool) -> ResponseFile {
     let mut dependencies = String::new();
     for dep in GENERATED_DEPENDENCIES {
@@ -210,15 +211,20 @@ tonic = [\"dep:tonic\", \"puroro/tonic\"]
     };
     let rpc_feature = if with_rpc {
         "\
-# Enable `pub mod rpc` stubs + package glob re-exports.
+# Enable `pub mod rpc` stubs + package glob re-exports (needs puroro-rpc).
 #
-# REQUIRED dependency (not injected here; puroro-rpc is publish = false):
-#   puroro-rpc = {{ path = \"…\", features = [\"h2\"] }}
-# Without feature `h2`, generated clients fail to compile on
-# `::puroro_rpc::h2::Channel`. Server-streaming handlers also typically need
-# `futures` (or another Stream / stream::iter provider).
-rpc = []
+# `puroro-rpc` is pulled from the puroro git repo (not yet on crates.io).
+# Override with a path dependency in a workspace `[patch]` if you develop
+# against a local checkout. Feature `h2` is required: generated clients use
+# `::puroro_rpc::h2::Channel`. Server-streaming / bidi handlers also typically
+# need `futures` (or another Stream / stream::iter provider).
+rpc = [\"dep:puroro-rpc\"]
 "
+    } else {
+        ""
+    };
+    let rpc_dep = if with_rpc {
+        "puroro-rpc = { git = \"https://github.com/wada314/puroro\", optional = true, features = [\"h2\"] }\n"
     } else {
         ""
     };
@@ -248,7 +254,7 @@ default = []
 descriptors = []
 {tonic_feature}{rpc_feature}
 [dependencies]
-{dependencies}"
+{dependencies}{rpc_dep}"
         ),
     }
 }
@@ -1489,8 +1495,8 @@ mod tests {
             "server-streaming should use invoke_server_streaming"
         );
         assert!(
-            lib.content.contains("SayHelloStreamStream"),
-            "server-streaming should declare an associated Stream type"
+            lib.content.contains("impl ::puroro_rpc::Stream"),
+            "server-streaming should return RPITIT Stream (no associated type)"
         );
         assert!(
             lib.content.contains("async fn say_hello_stream"),
@@ -1514,13 +1520,20 @@ mod tests {
             .find(|f| f.name == "Cargo.toml")
             .expect("Cargo.toml");
         assert!(
-            manifest.content.contains("rpc = []"),
-            "manifest should declare bare rpc feature: {}",
+            manifest.content.contains("rpc = [\"dep:puroro-rpc\"]"),
+            "manifest should wire rpc feature to puroro-rpc: {}",
+            manifest.content
+        );
+        assert!(
+            manifest
+                .content
+                .contains("puroro-rpc = { git = \"https://github.com/wada314/puroro\""),
+            "manifest should inject git puroro-rpc dependency: {}",
             manifest.content
         );
         assert!(
             manifest.content.contains("features = [\"h2\"]"),
-            "manifest comment should require puroro-rpc feature h2: {}",
+            "manifest should enable puroro-rpc feature h2: {}",
             manifest.content
         );
         assert!(
