@@ -37,11 +37,12 @@ pub(super) async fn send_data_when_capacity(
     }
 
     while !data.is_empty() {
-        if send.capacity() == 0 {
-            wait_for_assigned_capacity(send, data.len()).await?;
-        }
+        let available = match send.capacity() {
+            0 => wait_for_assigned_capacity(send, data.len()).await?,
+            available => available,
+        };
 
-        let n = data.len().min(send.capacity());
+        let n = data.len().min(available);
         debug_assert!(n > 0);
         let chunk = data.split_to(n);
         // `split_to` has already removed `chunk`, so this is the tail.
@@ -51,7 +52,7 @@ pub(super) async fn send_data_when_capacity(
     Ok(())
 }
 
-/// Wait until [`h2::SendStream::capacity`] is non-zero.
+/// Wait until [`h2::SendStream::capacity`] is non-zero and return that value.
 ///
 /// [`h2::SendStream::reserve_capacity`] stores `want` as the total number of
 /// bytes this stream should take from the local connection's current send
@@ -60,24 +61,27 @@ pub(super) async fn send_data_when_capacity(
 /// used up, the connection task makes the assignment only after it applies a
 /// `WINDOW_UPDATE` the remote sent once it had read DATA.
 ///
-/// `Ok` means `capacity()` is non-zero. [`h2::SendStream::poll_capacity`]
-/// yielding `None` (the send side is already gone) is
-/// [`h2::Reason::STREAM_CLOSED`]. A `Some(Err)` is returned unchanged.
+/// `Ok(n)` is `capacity()` after the poll, and `n` is non-zero. The `usize`
+/// inside `poll_capacity`'s `Ok` is not returned: the following `send_data`
+/// is sized from `capacity()`. [`h2::SendStream::poll_capacity`] yielding
+/// `None` (the send side is already gone) is [`h2::Reason::STREAM_CLOSED`].
+/// A `Some(Err)` is returned unchanged.
 async fn wait_for_assigned_capacity(
     send: &mut SendStream<Bytes>,
     want: usize,
-) -> Result<(), ::h2::Error> {
+) -> Result<usize, ::h2::Error> {
     // h2 casts this to a window-sized integer.
     let want = want.min(i32::MAX as usize);
     loop {
         send.reserve_capacity(want);
         match poll_fn(|cx| send.poll_capacity(cx)).await {
             Some(Ok(_)) => {
+                let available = send.capacity();
                 // Zero means the assignment did not stick. Reserve the same total again.
-                if send.capacity() == 0 {
+                if available == 0 {
                     continue;
                 }
-                return Ok(());
+                return Ok(available);
             }
             Some(Err(err)) => return Err(err),
             // Peer reset, or this side already closed the stream.
