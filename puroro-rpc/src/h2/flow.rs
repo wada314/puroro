@@ -38,22 +38,7 @@ pub(super) async fn send_data_when_capacity(
 
     while !data.is_empty() {
         if send.capacity() == 0 {
-            // `reserve_capacity` replaces the total requested. h2 casts the
-            // argument to a window-sized integer, so cap it before the cast.
-            let want = data.len().min(i32::MAX as usize);
-            send.reserve_capacity(want);
-            match poll_fn(|cx| send.poll_capacity(cx)).await {
-                Some(Ok(_)) => {
-                    // The amount actually used below is `capacity()` after the poll.
-                    // Zero means the assignment did not stick; reserve again.
-                    if send.capacity() == 0 {
-                        continue;
-                    }
-                }
-                Some(Err(err)) => return Err(err),
-                // Peer reset, or this side already closed the stream.
-                None => return Err(::h2::Reason::STREAM_CLOSED.into()),
-            }
+            wait_for_assigned_capacity(send, data.len()).await?;
         }
 
         let n = data.len().min(send.capacity());
@@ -64,4 +49,39 @@ pub(super) async fn send_data_when_capacity(
         send.send_data(chunk, eos)?;
     }
     Ok(())
+}
+
+/// Wait until [`h2::SendStream::capacity`] is non-zero.
+///
+/// [`h2::SendStream::reserve_capacity`] stores `want` as the total number of
+/// bytes this stream should take from the local connection's current send
+/// window. It does not send a frame. [`h2::SendStream::poll_capacity`]
+/// completes when that local assignment is made. If the window is already
+/// used up, the connection task makes the assignment only after it applies a
+/// `WINDOW_UPDATE` the remote sent once it had read DATA.
+///
+/// `Ok` means `capacity()` is non-zero. [`h2::SendStream::poll_capacity`]
+/// yielding `None` (the send side is already gone) is
+/// [`h2::Reason::STREAM_CLOSED`]. A `Some(Err)` is returned unchanged.
+async fn wait_for_assigned_capacity(
+    send: &mut SendStream<Bytes>,
+    want: usize,
+) -> Result<(), ::h2::Error> {
+    // h2 casts this to a window-sized integer.
+    let want = want.min(i32::MAX as usize);
+    loop {
+        send.reserve_capacity(want);
+        match poll_fn(|cx| send.poll_capacity(cx)).await {
+            Some(Ok(_)) => {
+                // Zero means the assignment did not stick. Reserve the same total again.
+                if send.capacity() == 0 {
+                    continue;
+                }
+                return Ok(());
+            }
+            Some(Err(err)) => return Err(err),
+            // Peer reset, or this side already closed the stream.
+            None => return Err(::h2::Reason::STREAM_CLOSED.into()),
+        }
+    }
 }
