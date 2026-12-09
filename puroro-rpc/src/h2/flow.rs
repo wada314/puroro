@@ -14,15 +14,16 @@ pub(super) async fn send_data_when_capacity(
     mut data: Bytes,
     end_of_stream: bool,
 ) -> Result<(), ::h2::Error> {
-    loop {
-        if data.is_empty() {
-            // Half-close is an empty DATA frame. It does not consume window.
-            // `reserve_capacity(0)` drops any claim still held from the
-            // previous frame. A reset still fails `send_data`.
-            send.reserve_capacity(0);
-            return send.send_data(Bytes::new(), end_of_stream);
-        }
+    if data.is_empty() {
+        // Half-close is an empty DATA frame. It does not consume window.
+        // `reserve_capacity(0)` drops any claim still held from the previous
+        // frame. A reset still fails `send_data`. A non-empty buffer sends
+        // `end_of_stream` on its last chunk, so this runs only on entry.
+        send.reserve_capacity(0);
+        return send.send_data(Bytes::new(), end_of_stream);
+    }
 
+    while !data.is_empty() {
         if send.capacity() == 0 {
             // `reserve_capacity` takes the total wanted, and the cast inside
             // h2 is a window-sized integer. Ask for the rest of this buffer,
@@ -46,8 +47,6 @@ pub(super) async fn send_data_when_capacity(
         let eos = end_of_stream && data.is_empty();
         // `send_data` still returns immediately. `chunk` fits in `capacity()`.
         send.send_data(chunk, eos)?;
-        if data.is_empty() {
-            return Ok(());
-        }
     }
+    Ok(())
 }
