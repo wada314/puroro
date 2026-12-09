@@ -43,15 +43,16 @@ pub(super) async fn send_data_when_capacity(
             let want = data.len().min(i32::MAX as usize);
             send.reserve_capacity(want);
             match poll_fn(|cx| send.poll_capacity(cx)).await {
-                Some(Ok(_)) => {}
+                Some(Ok(_)) => {
+                    // The amount actually used below is `capacity()` after the poll.
+                    // Zero means the assignment did not stick; reserve again.
+                    if send.capacity() == 0 {
+                        continue;
+                    }
+                }
                 Some(Err(err)) => return Err(err),
                 // Peer reset, or this side already closed the stream.
                 None => return Err(::h2::Reason::STREAM_CLOSED.into()),
-            }
-            // The amount actually used below is `capacity()` after the poll.
-            // Zero means the assignment did not stick; reserve again.
-            if send.capacity() == 0 {
-                continue;
             }
         }
 
