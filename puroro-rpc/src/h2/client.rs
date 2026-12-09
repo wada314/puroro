@@ -1,6 +1,7 @@
 //! Feature `h2` client adapter: dial TCP + HTTP/2, exchange framed RPC bytes.
 
 use super::error::H2Error;
+use super::flow::send_data_when_capacity;
 use crate::byte_chunks::{ByteChunkSender, byte_chunk_channel};
 use crate::metadata::Metadata;
 use crate::status::{Code, Status};
@@ -61,7 +62,7 @@ impl Channel {
         framed_request: Bytes,
     ) -> Result<UnaryOutcome, H2Error> {
         let (mut send_stream, response_fut) = self.open_stream_early(path, request_headers).await?;
-        send_stream.send_data(framed_request, true)?;
+        send_data_when_capacity(&mut send_stream, framed_request, true).await?;
         let http_response = response_fut.await?;
         let mut headers = Metadata::from(http_response.headers().clone());
         headers.as_mut_header_map().remove(header::CONTENT_TYPE);

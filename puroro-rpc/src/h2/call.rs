@@ -3,6 +3,7 @@
 use super::Channel;
 use super::client::{pipe_recv_to_chunks, read_unary_outcome, spawn_response_streaming};
 use super::error::H2Error;
+use super::flow::send_data_when_capacity;
 use crate::byte_chunks::byte_chunk_channel;
 use crate::frame::{decode_frame, decode_frames, encode_frame};
 use crate::metadata::Metadata;
@@ -70,8 +71,8 @@ impl Channel {
             .open_stream_early(path, metadata)
             .await
             .map_err(transport_status)?;
-        send_stream
-            .send_data(Bytes::from(framed), true)
+        send_data_when_capacity(&mut send_stream, Bytes::from(framed), true)
+            .await
             .map_err(|e| transport_status(e.into()))?;
 
         let http_response = response_fut.await.map_err(|e| transport_status(e.into()))?;
@@ -155,12 +156,12 @@ impl Channel {
                 Message::encode(&msg, &mut payload);
                 let mut framed = Vec::new();
                 encode_frame(&payload, &mut framed);
-                send_stream
-                    .send_data(Bytes::from(framed), false)
+                send_data_when_capacity(&mut send_stream, Bytes::from(framed), false)
+                    .await
                     .map_err(|e| Status::new(Code::Unavailable, e.to_string()))?;
             }
-            send_stream
-                .send_data(Bytes::new(), true)
+            send_data_when_capacity(&mut send_stream, Bytes::new(), true)
+                .await
                 .map_err(|e| Status::new(Code::Unavailable, e.to_string()))?;
             Ok::<(), Status>(())
         });
@@ -246,12 +247,12 @@ impl Channel {
                     Message::encode(&msg, &mut payload);
                     let mut framed = Vec::new();
                     encode_frame(&payload, &mut framed);
-                    send_stream
-                        .send_data(Bytes::from(framed), false)
+                    send_data_when_capacity(&mut send_stream, Bytes::from(framed), false)
+                        .await
                         .map_err(|e| Status::new(Code::Unavailable, e.to_string()))?;
                 }
-                send_stream
-                    .send_data(Bytes::new(), true)
+                send_data_when_capacity(&mut send_stream, Bytes::new(), true)
+                    .await
                     .map_err(|e| Status::new(Code::Unavailable, e.to_string()))?;
                 Ok(())
             }

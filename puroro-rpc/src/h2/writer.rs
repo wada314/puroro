@@ -1,7 +1,8 @@
 //! [`GrpcWrite`] adapter over `h2` [`SendResponse`] / [`SendStream`].
 
+use super::flow::send_data_when_capacity;
 use crate::frame::encode_frame;
-use crate::grpc_write::GrpcWrite;
+use crate::grpc_write::{GrpcWrite, GrpcWriteFuture};
 use crate::metadata::Metadata;
 use crate::status::{Code, Status};
 use crate::unary::status_trailers;
@@ -9,6 +10,7 @@ use ::bytes::Bytes;
 use ::h2::SendStream;
 use ::h2::server::SendResponse;
 use ::http::{Response, header};
+use ::std::boxed::Box;
 use ::std::vec::Vec;
 
 const GRPC_CONTENT_TYPE: &str = "application/grpc";
@@ -44,6 +46,22 @@ impl H2GrpcWriter {
             .as_mut()
             .ok_or_else(|| Status::new(Code::Internal, "response stream missing"))
     }
+
+    async fn write_framed(&mut self, framed: Bytes) -> Result<(), Status> {
+        if !self.headers_sent {
+            self.send_headers(&Metadata::new())?;
+        }
+        if framed.is_empty() {
+            return Ok(());
+        }
+        let send = self
+            .send
+            .as_mut()
+            .ok_or_else(|| Status::new(Code::Internal, "response stream missing"))?;
+        send_data_when_capacity(send, framed, false)
+            .await
+            .map_err(h2_status)
+    }
 }
 
 impl GrpcWrite for H2GrpcWriter {
@@ -55,25 +73,16 @@ impl GrpcWrite for H2GrpcWriter {
         Ok(())
     }
 
-    fn send_message_payload(&mut self, protobuf_payload: &[u8]) -> Result<(), Status> {
+    fn send_message_payload<'a>(&'a mut self, protobuf_payload: &'a [u8]) -> GrpcWriteFuture<'a> {
         let mut framed = Vec::new();
         encode_frame(protobuf_payload, &mut framed);
-        self.send_framed_bytes(&framed)
+        let framed = Bytes::from(framed);
+        Box::pin(async move { self.write_framed(framed).await })
     }
 
-    fn send_framed_bytes(&mut self, framed: &[u8]) -> Result<(), Status> {
-        if !self.headers_sent {
-            self.send_headers(&Metadata::new())?;
-        }
-        if framed.is_empty() {
-            return Ok(());
-        }
-        let send = self
-            .send
-            .as_mut()
-            .ok_or_else(|| Status::new(Code::Internal, "response stream missing"))?;
-        send.send_data(Bytes::copy_from_slice(framed), false)
-            .map_err(h2_status)
+    fn send_framed_bytes<'a>(&'a mut self, framed: &'a [u8]) -> GrpcWriteFuture<'a> {
+        let framed = Bytes::copy_from_slice(framed);
+        Box::pin(async move { self.write_framed(framed).await })
     }
 
     fn send_status(&mut self, status: &Status) -> Result<(), Status> {
