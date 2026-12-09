@@ -37,7 +37,10 @@ tokio = { version = "1", optional = true, default-features = false, features = [
 
 [dev-dependencies]
 bumpalo = { version = "3", features = ["allocator-api2"] }
+bytes = "1"
 futures = { version = "0.3", default-features = false, features = ["std"] }
+h2 = "0.4"
+http = "1"
 puroro-sample-generated = { path = "../sample-generated" }
 tokio = { version = "1", default-features = false, features = [
     "net",
@@ -56,6 +59,10 @@ required-features = ["h2"]
 
 [[test]]
 name = "h2_bidi"
+required-features = ["h2"]
+
+[[test]]
+name = "h2_flow"
 required-features = ["h2"]
 
 [[test]]

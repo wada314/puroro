@@ -219,7 +219,7 @@ where
             Ok(message) => {
                 let mut payload = Vec::new();
                 Message::encode(&message, &mut payload);
-                writer.send_message_payload(&payload)?;
+                writer.send_message_payload(&payload).await?;
             }
             Err(status) => {
                 writer.send_status(&status)?;
@@ -264,7 +264,7 @@ where
     let message = response.into_body();
     let mut payload = Vec::new();
     Message::encode(&message, &mut payload);
-    writer.send_message_payload(&payload)?;
+    writer.send_message_payload(&payload).await?;
     writer.send_status(&Status::ok())?;
     Ok(())
 }
@@ -305,7 +305,7 @@ where
             Ok(message) => {
                 let mut payload = Vec::new();
                 Message::encode(&message, &mut payload);
-                writer.send_message_payload(&payload)?;
+                writer.send_message_payload(&payload).await?;
             }
             Err(status) => {
                 writer.send_status(&status)?;
@@ -336,7 +336,7 @@ where
 {
     writer.send_headers(&outcome.headers)?;
     if !outcome.body.is_empty() {
-        writer.send_framed_bytes(&outcome.body)?;
+        writer.send_framed_bytes(&outcome.body).await?;
     }
     let status = outcome.grpc_status();
     writer.send_status(&status)?;

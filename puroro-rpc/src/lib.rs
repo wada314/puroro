@@ -22,7 +22,7 @@
 
 pub use crate::byte_chunks::{ByteChunkSender, ByteChunkStream, byte_chunk_channel};
 pub use crate::frame::{FrameError, decode_frame, decode_frames, encode_frame};
-pub use crate::grpc_write::GrpcWrite;
+pub use crate::grpc_write::{GrpcWrite, GrpcWriteFuture};
 pub use crate::metadata::{InvalidMetadata, Metadata};
 pub use crate::request::Request;
 pub use crate::response::Response;
