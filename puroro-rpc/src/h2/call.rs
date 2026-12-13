@@ -4,7 +4,7 @@ use super::Channel;
 use super::client::{classify_streaming_response, pipe_recv_to_chunks, read_unary_outcome};
 use super::error::H2Error;
 use super::flow::send_data_when_capacity;
-use crate::byte_chunks::{byte_chunk_channel, byte_chunk_channel_with_flow_control};
+use crate::byte_chunks::byte_chunk_channel;
 use crate::frame::{decode_frame, decode_frames, encode_frame};
 use crate::request::Request;
 use crate::response::Response;
@@ -96,8 +96,8 @@ impl Channel {
         let limit = self.decoding_limit();
         let streaming = match maybe_body {
             Some(mut recv_body) => {
-                let (tx, chunks) =
-                    byte_chunk_channel_with_flow_control(recv_body.flow_control().clone(), limit);
+                let (tx, chunks) = byte_chunk_channel();
+                let chunks = chunks.with_max_decoding_message_size(limit);
                 ::tokio::spawn(async move {
                     let _ = pipe_recv_to_chunks(&mut recv_body, tx).await;
                     send_task.abort();
@@ -313,7 +313,6 @@ impl Channel {
         };
         match maybe_body {
             Some(mut recv_body) => {
-                pipe_tx.attach_flow_control(recv_body.flow_control().clone());
                 ::tokio::spawn(async move {
                     let _ = pipe_recv_to_chunks(&mut recv_body, pipe_tx).await;
                 });

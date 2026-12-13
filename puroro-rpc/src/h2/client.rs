@@ -1,7 +1,7 @@
 //! Feature `h2` client adapter: dial TCP + HTTP/2, exchange framed RPC bytes.
 
 use super::error::H2Error;
-use super::flow::send_data_when_capacity;
+use super::flow::{into_flow_controlled_bytes, send_data_when_capacity};
 use crate::byte_chunks::ByteChunkSender;
 use crate::frame::{DEFAULT_MAX_DECODING_MESSAGE_SIZE, FrameError, HEADER_LEN};
 use crate::metadata::Metadata;
@@ -352,12 +352,13 @@ pub(super) async fn read_unary_outcome(
 /// Feed `RecvStream` DATA into a [`ByteChunkSender`] until end, error, or
 /// receiver drop.
 ///
-/// Flow-control capacity is released by [`crate::ByteChunkStream`] as chunks
-/// are consumed or dropped. After DATA ends, reads trailers: non-OK
-/// `grpc-status`, missing `grpc-status`, or missing trailers push an error
-/// with [`ByteChunkSender::send_error`] so the peer observes it after any
-/// messages. OK trailers call [`ByteChunkSender::close`], which ends the
-/// receiver even if another clone of `tx` is still alive.
+/// Each DATA chunk is wrapped so flow-control capacity is released when the
+/// chunk is dropped (after [`crate::ByteChunkStream`] yields it and the
+/// consumer finishes with it, or when the stream is dropped). After DATA ends,
+/// reads trailers: non-OK `grpc-status`, missing `grpc-status`, or missing
+/// trailers push an error with [`ByteChunkSender::send_error`] so the peer
+/// observes it after any messages. OK trailers call [`ByteChunkSender::close`],
+/// which ends the receiver even if another clone of `tx` is still alive.
 pub(super) async fn pipe_recv_to_chunks(
     body: &mut RecvStream,
     tx: ByteChunkSender,
@@ -373,6 +374,9 @@ pub(super) async fn pipe_recv_to_chunks(
                 return Poll::Ready(NextChunk::ReceiverDropped);
             }
             if let Poll::Ready(item) = body.poll_data(cx) {
+                let item = item.map(|res| {
+                    res.map(|chunk| into_flow_controlled_bytes(chunk, body.flow_control()))
+                });
                 return Poll::Ready(NextChunk::Data(item));
             }
             Poll::Pending

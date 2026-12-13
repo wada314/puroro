@@ -5,8 +5,9 @@
 //! while handler futures are polled on the same task.
 
 use super::error::H2Error;
+use super::flow::into_flow_controlled_bytes;
 use super::writer::H2GrpcWriter;
-use crate::byte_chunks::{ByteChunkSender, byte_chunk_channel_with_flow_control};
+use crate::byte_chunks::{ByteChunkSender, byte_chunk_channel};
 use crate::grpc_write::GrpcWrite;
 use crate::metadata::Metadata;
 use crate::server::Server;
@@ -120,10 +121,9 @@ fn start_open_call<'a, AReq, S>(
 {
     let path = request.uri().path().to_owned();
     let metadata = Metadata::from(request.headers().clone());
-    let mut body = request.into_body();
-    let flow_control = body.flow_control().clone();
-    let (tx, chunks) =
-        byte_chunk_channel_with_flow_control(flow_control, server.max_decoding_message_size());
+    let body = request.into_body();
+    let (tx, chunks) = byte_chunk_channel();
+    let chunks = chunks.with_max_decoding_message_size(server.max_decoding_message_size());
     open_bodies.push(OpenBody { body, tx });
 
     let request_alloc = server.request_allocator();
@@ -157,15 +157,19 @@ where
     T: AsyncRead + AsyncWrite + Unpin,
 {
     poll_fn(|cx| {
-        // Reap abandoned request streams and feed active ones. Flow control
-        // capacity is released on consume/drop in `ByteChunkStream`.
+        // Reap abandoned request streams and feed active ones. Each DATA chunk
+        // carries a flow-control drop guard so capacity is released when the
+        // consumer finishes with it or drops `ByteChunkStream`.
         for (index, stream) in open_bodies.iter_mut().enumerate() {
             if stream.tx.poll_receiver_dropped(cx).is_ready() {
                 return Poll::Ready(Ok(ConnEvent::ReceiverDropped { index }));
             }
             if let Poll::Ready(ready) = stream.body.poll_data(cx) {
                 return match ready {
-                    Some(Ok(chunk)) => Poll::Ready(Ok(ConnEvent::BodyChunk { index, chunk })),
+                    Some(Ok(chunk)) => Poll::Ready(Ok(ConnEvent::BodyChunk {
+                        index,
+                        chunk: into_flow_controlled_bytes(chunk, stream.body.flow_control()),
+                    })),
                     Some(Err(e)) => Poll::Ready(Ok(ConnEvent::BodyError { index, error: e })),
                     None => Poll::Ready(Ok(ConnEvent::BodyEnd { index })),
                 };
@@ -175,6 +179,15 @@ where
         // Drain all ready handlers before polling the connection so outbound
         // headers/DATA/trailers and released WINDOW_UPDATEs flush in the same tick.
         while let Poll::Ready(Some(())) = handlers.poll_next_unpin(cx) {}
+
+        // Reap request bodies whose handlers just dropped `ByteChunkStream`
+        // before flushing the connection so `RecvStream` cleanup queues
+        // alongside the response trailers rather than on a later tick.
+        for (index, stream) in open_bodies.iter().enumerate() {
+            if stream.tx.poll_receiver_dropped(cx).is_ready() {
+                return Poll::Ready(Ok(ConnEvent::ReceiverDropped { index }));
+            }
+        }
 
         if !accepting && open_bodies.is_empty() && handlers.is_empty() {
             return Poll::Ready(Ok(ConnEvent::Closed));
