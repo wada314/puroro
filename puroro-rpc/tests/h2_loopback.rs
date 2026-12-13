@@ -518,3 +518,51 @@ async fn channel_clone_shares_connection_and_implements_debug() {
 
     tokio::join!(server_task, client_task);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn loopback_server_streaming_client_bump_response() {
+    use ::futures::StreamExt as _;
+    use ::puroro_rpc::Request;
+
+    let (listener, addr) = bind_loopback().await;
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(PointEchoService)
+        .build();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        h2::serve_h2_connection(&server, tcp).await.expect("serve");
+    };
+
+    let client_task = async move {
+        let client = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let bump = Bump::new();
+        let mut req = Point::new();
+        *req.x_mut() = 10;
+        *req.y_mut() = 20;
+
+        let mut stream = client
+            .call_server_streaming::<Point<Global>, Point<&Bump>>(
+                STREAM_PATH,
+                Request::new(req),
+                &bump,
+            )
+            .await
+            .expect("server streaming")
+            .into_body();
+
+        let mut coords = Vec::new();
+        while let Some(item) = stream.next().await {
+            let reply = item.expect("item");
+            coords.push((reply.x(), reply.y()));
+        }
+        assert_eq!(coords, [(10, 20), (11, 21), (12, 22)]);
+        drop(stream);
+        drop(client);
+    };
+
+    tokio::join!(server_task, client_task);
+}
