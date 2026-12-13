@@ -1,7 +1,7 @@
 //! Typed unary / server-streaming / client-streaming / bidi calls over [`super::Channel`].
 
 use super::Channel;
-use super::client::{pipe_recv_to_chunks, read_unary_outcome, spawn_response_streaming};
+use super::client::{pipe_recv_to_chunks, read_unary_outcome};
 use super::error::H2Error;
 use super::flow::send_data_when_capacity;
 use crate::byte_chunks::byte_chunk_channel;
@@ -71,18 +71,33 @@ impl Channel {
             .open_stream_early(path, metadata)
             .await
             .map_err(transport_status)?;
-        send_data_when_capacity(&mut send_stream, Bytes::from(framed), true)
-            .await
-            .map_err(|e| transport_status(e.into()))?;
 
-        let http_response = response_fut.await.map_err(|e| transport_status(e.into()))?;
+        // Send the request body on a spawned task so an early server response
+        // (e.g. Unimplemented before reading a large request) is still observed
+        // instead of failing or stalling on flow control.
+        let send_task = ::tokio::spawn(async move {
+            let _ = send_data_when_capacity(&mut send_stream, Bytes::from(framed), true).await;
+        });
+
+        let http_response = match response_fut.await {
+            Ok(resp) => resp,
+            Err(e) => {
+                send_task.abort();
+                return Err(transport_status(e.into()));
+            }
+        };
         let mut headers = Metadata::from(http_response.headers().clone());
         headers.as_mut_header_map().remove(header::CONTENT_TYPE);
-        let recv_body = http_response.into_body();
+        let mut recv_body = http_response.into_body();
 
         // Trailers (incl. non-OK grpc-status after some messages) surface as
         // Streaming `Err` items via the response pipe.
-        let streaming = spawn_response_streaming(recv_body, response_alloc);
+        let (tx, chunks) = byte_chunk_channel();
+        ::tokio::spawn(async move {
+            let _ = pipe_recv_to_chunks(&mut recv_body, tx).await;
+            send_task.abort();
+        });
+        let streaming = Streaming::new(chunks, response_alloc);
         Ok(Response::from_parts(headers, streaming))
     }
 
@@ -177,20 +192,20 @@ impl Channel {
         }
         .await;
 
+        if let Ok(outcome) = &outcome_result {
+            let peer = outcome.grpc_status();
+            if peer.code() != Code::Ok {
+                send_task.abort();
+                return Err(peer);
+            }
+        }
+
         let send_result = match send_task.await {
             Ok(result) => result,
             Err(join) => Err(Status::new(Code::Internal, join.to_string())),
         };
 
-        if let Err(send_status) = send_result {
-            if let Ok(outcome) = &outcome_result {
-                let peer = outcome.grpc_status();
-                if peer.code() != Code::Ok {
-                    return Err(peer);
-                }
-            }
-            return Err(send_status);
-        }
+        send_result?;
 
         let outcome = outcome_result?;
         ensure_ok(&outcome)?;

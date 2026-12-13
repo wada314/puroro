@@ -14,11 +14,12 @@ use ::std::future::poll_fn;
 /// DATA frames. `Ok` means every byte of `data` has been passed to `send_data`.
 ///
 /// `end_of_stream` is set on the last frame only. A non-empty buffer sets it
-/// on the last chunk. An empty buffer is the client half-close: one empty
-/// DATA frame, sent without polling, because an empty frame does not consume
-/// window. That empty send is not repeated after a non-empty buffer.
-/// [`h2::SendStream::send_data`] returns an error once `end_of_stream` was
-/// already set.
+/// on the last chunk. An empty buffer with `end_of_stream = true` is the
+/// client half-close: one empty DATA frame, sent without polling, because an
+/// empty frame does not consume window. An empty buffer with
+/// `end_of_stream = false` is a no-op. That empty send is not repeated after a
+/// non-empty buffer. [`h2::SendStream::send_data`] returns an error once
+/// `end_of_stream` was already set.
 ///
 /// [`h2::SendStream::poll_capacity`] yielding `None` (the send side is already
 /// gone) is returned as [`h2::Reason::STREAM_CLOSED`]. A `Some(Err)` from
@@ -30,10 +31,13 @@ pub(super) async fn send_data_when_capacity(
     end_of_stream: bool,
 ) -> Result<(), ::h2::Error> {
     if data.is_empty() {
+        if !end_of_stream {
+            return Ok(());
+        }
         // Release capacity still claimed for a previous frame. Polling while
         // `capacity()` is 0 would block this half-close until `WINDOW_UPDATE`.
         send.reserve_capacity(0);
-        return send.send_data(Bytes::new(), end_of_stream);
+        return send.send_data(Bytes::new(), true);
     }
 
     while !data.is_empty() {

@@ -2,16 +2,16 @@
 
 use super::error::H2Error;
 use super::flow::send_data_when_capacity;
-use crate::byte_chunks::{ByteChunkSender, byte_chunk_channel};
+use crate::byte_chunks::ByteChunkSender;
 use crate::metadata::Metadata;
 use crate::status::{Code, Status};
-use crate::streaming::Streaming;
 use crate::unary::UnaryOutcome;
 use ::bytes::{Bytes, BytesMut};
+use ::core::pin::pin;
+use ::futures_util::future::{Either, select};
 use ::h2::client::{self as h2_client, SendRequest};
 use ::h2::{RecvStream, SendStream};
 use ::http::{Method, Request, Uri, header};
-use ::puroro::Message;
 use ::std::future::poll_fn;
 use ::tokio::net::TcpStream;
 
@@ -62,12 +62,34 @@ impl Channel {
         framed_request: Bytes,
     ) -> Result<UnaryOutcome, H2Error> {
         let (mut send_stream, response_fut) = self.open_stream_early(path, request_headers).await?;
-        send_data_when_capacity(&mut send_stream, framed_request, true).await?;
-        let http_response = response_fut.await?;
-        let mut headers = Metadata::from(http_response.headers().clone());
-        headers.as_mut_header_map().remove(header::CONTENT_TYPE);
-        let mut recv_body = http_response.into_body();
-        read_unary_outcome(&mut recv_body, headers).await
+        let send_fut = send_data_when_capacity(&mut send_stream, framed_request, true);
+        let recv_fut = async move {
+            let http_response = response_fut.await?;
+            let mut headers = Metadata::from(http_response.headers().clone());
+            headers.as_mut_header_map().remove(header::CONTENT_TYPE);
+            let mut recv_body = http_response.into_body();
+            read_unary_outcome(&mut recv_body, headers).await
+        };
+
+        let mut send_fut = pin!(send_fut);
+        let mut recv_fut = pin!(recv_fut);
+
+        match select(send_fut.as_mut(), recv_fut.as_mut()).await {
+            Either::Left((Ok(()), recv_fut)) => recv_fut.await,
+            Either::Left((Err(send_err), recv_fut)) => {
+                // Server may have sent an early error response + RST_STREAM
+                // before reading the entire request; prefer that outcome.
+                match recv_fut.await {
+                    Ok(outcome) => Ok(outcome),
+                    Err(_) => Err(send_err.into()),
+                }
+            }
+            Either::Right((outcome, _send_fut)) => {
+                // Server finished the response without waiting for the
+                // remaining request bytes.
+                outcome
+            }
+        }
     }
 
     /// Open a client stream and return the request [`SendStream`] plus response
@@ -190,17 +212,4 @@ pub(super) async fn pipe_recv_to_chunks(
     }
     tx.close();
     Ok(())
-}
-
-/// Spawn a task that pipes the response body into [`Streaming`].
-pub(super) fn spawn_response_streaming<M>(mut body: RecvStream, alloc: M::Alloc) -> Streaming<M>
-where
-    M: Message + Send + 'static,
-    M::Alloc: Clone + Send + 'static,
-{
-    let (tx, chunks) = byte_chunk_channel();
-    ::tokio::spawn(async move {
-        let _ = pipe_recv_to_chunks(&mut body, tx).await;
-    });
-    Streaming::new(chunks, alloc)
 }
