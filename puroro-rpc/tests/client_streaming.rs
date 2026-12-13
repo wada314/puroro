@@ -253,3 +253,50 @@ fn client_streaming_request_and_stream_alloc_bump() {
     let reply = Point::<Global>::decode(payload.as_slice()).expect("decode");
     assert_eq!((reply.x(), reply.y()), (40, 60));
 }
+
+#[test]
+fn streaming_message_reads_frames_and_ends_after_error() {
+    use ::bytes::Bytes;
+    use ::futures_executor::block_on;
+    use ::puroro_rpc::byte_chunk_channel;
+
+    // Normal EOF with `&Bump` decoding and no `StreamExt` / pinning.
+    let bump = Bump::new();
+    let (tx, chunks) = byte_chunk_channel();
+    tx.send_chunk(Bytes::from(frames(&[point(1, 2), point(3, 4)])))
+        .expect("send");
+    tx.close();
+
+    let mut stream = Streaming::<Point<&Bump>>::new(chunks, &bump);
+    let coords = block_on(async {
+        let mut out = Vec::new();
+        while let Some(msg) = stream.message().await? {
+            out.push((msg.x(), msg.y()));
+        }
+        assert!(stream.message().await?.is_none());
+        Ok::<_, Status>(out)
+    })
+    .expect("ok stream");
+    assert_eq!(coords, [(1, 2), (3, 4)]);
+    drop(stream);
+
+    // Truncated trailing frame surfaces `Err(Internal)` once, then `Ok(None)`.
+    let (tx, chunks) = byte_chunk_channel();
+    let mut partial = frame_point(&point(7, 8));
+    partial.extend_from_slice(&[0_u8, 0, 0, 0, 10]);
+    tx.send_chunk(Bytes::from(partial)).expect("send");
+    tx.close();
+
+    let mut err_stream = Streaming::<Point<Global>>::new(chunks, Global);
+    block_on(async {
+        let first = err_stream
+            .message()
+            .await
+            .expect("first ok")
+            .expect("first some");
+        assert_eq!((first.x(), first.y()), (7, 8));
+        let err = err_stream.message().await.expect_err("truncated error");
+        assert_eq!(err.code(), Code::Internal);
+        assert!(err_stream.message().await.expect("post-error ok").is_none());
+    });
+}
