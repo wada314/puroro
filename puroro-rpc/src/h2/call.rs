@@ -62,8 +62,7 @@ impl Channel {
         Resp: Message,
         Resp::Alloc: Clone,
     {
-        let metadata = request.metadata().clone();
-        let message = request.into_inner();
+        let (metadata, message) = request.into_parts();
         let mut payload = Vec::new();
         Message::encode(&message, &mut payload);
         let mut framed = Vec::new();
@@ -171,8 +170,7 @@ impl Channel {
         Resp: Message,
         Resp::Alloc: Clone,
     {
-        let metadata = request.metadata().clone();
-        let requests = request.into_inner();
+        let (metadata, requests) = request.into_parts();
 
         let (mut send_stream, response_fut) = self
             .open_stream_early(path, metadata)
@@ -259,8 +257,7 @@ impl Channel {
         Resp: Message,
         Resp::Alloc: Clone,
     {
-        let metadata = request.metadata().clone();
-        let requests = request.into_inner();
+        let (metadata, requests) = request.into_parts();
 
         let (mut send_stream, response_fut) = self
             .open_stream_early(path, metadata)
@@ -342,8 +339,7 @@ impl Channel {
         Req: Message,
         Req::Alloc: Clone,
     {
-        let metadata = request.metadata().clone();
-        let message = request.into_inner();
+        let (metadata, message) = request.into_parts();
         let mut payload = Vec::new();
         Message::encode(&message, &mut payload);
         let mut framed = Vec::new();

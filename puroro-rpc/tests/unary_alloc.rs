@@ -46,7 +46,7 @@ where
                     writer,
                     |request| async move {
                         let alloc = request.alloc();
-                        let inner = request.into_inner();
+                        let inner = request.into_body();
                         let mut reply = Point::new_in(alloc);
                         *reply.x_mut() = inner.x() + 10;
                         *reply.y_mut() = inner.y() + 10;
@@ -63,7 +63,7 @@ where
                     writer,
                     |request| async move {
                         let alloc = request.alloc();
-                        let inner = request.into_inner();
+                        let inner = request.into_body();
                         let mut reply = Point::new_in(alloc);
                         *reply.x_mut() = inner.x();
                         *reply.y_mut() = 0;
@@ -101,7 +101,7 @@ impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
             writer,
             |request| async move {
                 let _req_alloc = request.alloc();
-                let inner = request.into_inner();
+                let inner = request.into_body();
                 let mut reply = Point::new();
                 *reply.x_mut() = inner.x() * 2;
                 *reply.y_mut() = inner.y() * 2;
@@ -137,7 +137,7 @@ impl<'b> RoutedService<Global> for PointEchoGlobalToBump<'b> {
             chunks,
             writer,
             |request| async move {
-                let inner = request.into_inner();
+                let inner = request.into_body();
                 let mut reply = Point::new_in(self.bump);
                 *reply.x_mut() = inner.x();
                 Ok(Response::new(reply))
@@ -458,7 +458,7 @@ fn bump_unary_on_calling_thread_without_send_bound() {
                 writer,
                 |request| async move {
                     let mut reply = Point::new();
-                    *reply.x_mut() = request.into_inner().x() + self.value;
+                    *reply.x_mut() = request.into_body().x() + self.value;
                     Ok(Response::new(reply))
                 },
             )
@@ -489,9 +489,9 @@ fn client_request_new_helper_global() {
     let mut p = Point::new();
     *p.x_mut() = 1;
     let request = Request::<Point<Global>>::new(p);
-    assert_eq!(request.get_ref().x(), 1);
+    assert_eq!(request.body().x(), 1);
     assert_eq!(
-        mem::size_of_val(request.get_ref().allocator()),
+        mem::size_of_val(request.body().allocator()),
         mem::size_of::<Global>()
     );
 }

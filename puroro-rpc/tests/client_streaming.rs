@@ -54,7 +54,7 @@ async fn sum_points<AReq>(
 where
     AReq: Allocator + Clone,
 {
-    let mut inbound = ::std::pin::pin!(request.into_inner());
+    let mut inbound = ::std::pin::pin!(request.into_body());
     let mut x = 0;
     let mut y = 0;
     while let Some(item) = inbound.next().await {
@@ -211,7 +211,7 @@ fn client_streaming_request_and_stream_alloc_bump() {
                 writer,
                 |request| async move {
                     let alloc_from_req = request.alloc();
-                    let mut inbound = ::std::pin::pin!(request.into_inner());
+                    let mut inbound = ::std::pin::pin!(request.into_body());
                     let alloc_from_stream = inbound.alloc();
                     let mut x = 0;
                     let mut y = 0;

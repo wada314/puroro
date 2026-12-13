@@ -377,13 +377,16 @@ paths.
   allocator matrix, open-stream bidi). Tonic section stays “no custom alloc on
   tonic stubs”.
 - **Ergonomics backlog (parallelizable PRs).** Small API and codegen usability
-  items (client `connect`, `Status` constructors, `Request`/`Response`
-  `into_parts`, `Metadata` helpers, multi-service `add_service`, `serve_h2_io` /
-  shutdown, keyword escaping, stale docstrings) are tracked in
+  items (client `connect`, `Status` constructors, `Metadata` helpers,
+  multi-service `add_service`, `serve_h2_io` / shutdown, keyword escaping, stale
+  docstrings) are tracked in
   [`puroro-rpc-ergonomics.md`](puroro-rpc-ergonomics.md) with a file-conflict
   matrix for parallel execution. Items 1.1–1.4 (`Clone`/`Debug`, relaxed
   streaming response `Send` bounds, `Streaming::alloc`/`RequestBody`,
-  `Streaming::message`) landed in #204–#207.
+  `Streaming::message`) landed in #204–#207, **E3** (`Request`/`Response`
+  `into_parts`, `map`, `From<T>`, unified `body` / `body_mut` / `into_body`
+  accessors) landed in #209, and **E5a** (`Server::new` and default `Global`
+  allocator on `Builder`) landed in #210.
 - **crates.io cut for `puroro-rpc`.** Generated manifests use a git dependency
   today (`publish = false`); switch to a version dep when published.
 

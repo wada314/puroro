@@ -117,7 +117,7 @@ impl RoutedService<Global> for ReliabilityService {
                     metadata,
                     chunks,
                     writer,
-                    |request| async move { Ok(Response::new(request.into_inner())) },
+                    |request| async move { Ok(Response::new(request.into_body())) },
                 )
                 .await
             }
@@ -139,7 +139,7 @@ impl RoutedService<Global> for ReliabilityService {
                     chunks,
                     writer,
                     |request| async move {
-                        let task = request.into_inner();
+                        let task = request.into_body();
                         Ok(Response::new(stream::iter(vec![Ok(task)])))
                     },
                 )
@@ -153,7 +153,7 @@ impl RoutedService<Global> for ReliabilityService {
                     chunks,
                     writer,
                     |request| async move {
-                        let task = request.into_inner();
+                        let task = request.into_body();
                         Ok(Response::new(stream::iter(vec![
                             Ok(task),
                             Err(Status::new(Code::Internal, err_msg)),
@@ -170,7 +170,7 @@ impl RoutedService<Global> for ReliabilityService {
                     chunks,
                     writer,
                     |request| async move {
-                        let mut inbound = request.into_inner();
+                        let mut inbound = request.into_body();
                         let mut count = 0_usize;
                         while let Some(item) = inbound.next().await {
                             let task = item?;
@@ -208,7 +208,7 @@ impl RoutedService<Global> for ReliabilityService {
                             if let Some(rx) = gate {
                                 let _ = rx.await;
                             }
-                            let mut inbound = request.into_inner();
+                            let mut inbound = request.into_body();
                             let mut count = 0_usize;
                             while let Some(item) = inbound.next().await {
                                 let _task = item?;
@@ -228,7 +228,7 @@ impl RoutedService<Global> for ReliabilityService {
                     chunks,
                     writer,
                     |request| async move {
-                        let mut inbound = request.into_inner();
+                        let mut inbound = request.into_body();
                         let last = inbound.next().await.transpose()?.unwrap_or_default();
                         while inbound.next().await.is_some() {}
                         Ok(Response::new(last))
@@ -243,7 +243,7 @@ impl RoutedService<Global> for ReliabilityService {
                     chunks,
                     writer,
                     |request| async move {
-                        let mut inbound = request.into_inner();
+                        let mut inbound = request.into_body();
                         let first = inbound.next().await.transpose()?.unwrap_or_default();
                         while inbound.next().await.is_some() {}
                         Ok(Response::new(stream::iter(vec![Ok(first)])))
