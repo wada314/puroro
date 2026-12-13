@@ -35,6 +35,10 @@ implement them as independent, parallel PRs.
   to `body`.
 - **1.4 (#207):** Added `Streaming::message(&mut self) -> Result<Option<M>, Status>`
   so callers do not need `futures::StreamExt` or pinning.
+- **E3 (#209):** Added `into_parts`, `map`, and `From<T>` on `Request<T>` and
+  `Response<T>`, unified body accessors on `body` / `body_mut` / `into_body`
+  (removing `get_ref` / `get_mut` / `into_inner` aliases), and replaced
+  `Metadata` clones in `puroro-rpc/src/h2/call.rs` with `into_parts()`.
 
 ---
 
@@ -57,7 +61,7 @@ implement them as independent, parallel PRs.
   - Emit `pub fn max_decoding_message_size(mut self, limit: usize) -> Self`
     delegating to `Channel::max_decoding_message_size`.
   - Emit `pub fn get_mut(&mut self) -> &mut ::puroro_rpc::h2::Channel`.
-  - Optional (coordinate with **E3**): once `From<T> for Request<T>` lands,
+  - Optional: now that `From<T> for Request<T>` landed in **E3 (#209)**,
     consider accepting `impl ::core::convert::Into<::puroro_rpc::Request<...>>`
     on unary / server-streaming client methods (verify type inference with
     `Request::new(...)` and bare messages before committing).
@@ -80,28 +84,6 @@ implement them as independent, parallel PRs.
     `message: impl Into<String>`.
 - **Tests:** Unit tests in `puroro-rpc/src/status.rs` asserting code, message,
   and `is_ok()` for `ok()` and every constructor.
-
-### E3. `Request` / `Response` symmetry and zero-copy decomposition
-
-- **Problem:** Neither `Request<T>` nor `Response<T>` has `into_parts(self)`
-  despite having `from_parts`, forcing internal callers (`h2/call.rs`) to clone
-  `Metadata` before `into_inner()`. Accessor sets are also asymmetric
-  (`Response` lacks `get_mut`; `Request` lacks `body` / `body_mut` / `into_body`).
-- **Primary files:**
-  - `puroro-rpc/src/request.rs`
-  - `puroro-rpc/src/response.rs`
-  - `puroro-rpc/src/h2/call.rs`
-- **Changes:**
-  - Add `into_parts(self) -> (Metadata, T)` to both `Request<T>` and
-    `Response<T>`.
-  - Add `body(&self)`, `body_mut(&mut self)`, `into_body(self)` aliases on
-    `Request<T>`, and `get_mut(&mut self)` on `Response<T>`.
-  - Add `map<U>(self, f: impl FnOnce(T) -> U) -> Request<U>` / `Response<U>`.
-  - Implement `From<T>` for `Request<T>` and `Response<T>`.
-  - Replace `request.metadata().clone()` + `request.into_inner()` in
-    `puroro-rpc/src/h2/call.rs` with `let (metadata, ...) = request.into_parts();`.
-- **Tests:** Unit tests for `into_parts`, `map`, `From`, and symmetric
-  accessors (including with `&Bump` messages).
 
 ### E4. `Metadata` helper methods
 
@@ -206,6 +188,6 @@ implemented and merged in parallel with zero merge conflicts:
 
 | Group | Items | Touched files |
 |---|---|---|
-| Fully disjoint (run in parallel freely) | **E2**, **E3**, **E4**, **E6**, **E8** | `status.rs` / `request.rs`+`response.rs`+`h2/call.rs` / `metadata.rs` / `h2.rs`+`h2/server.rs`+`h2/conn_mux.rs` / `unary.rs`+`service.rs` |
+| Fully disjoint (run in parallel freely) | **E2**, **E4**, **E6**, **E8** | `status.rs` / `metadata.rs` / `h2.rs`+`h2/server.rs`+`h2/conn_mux.rs` / `unary.rs`+`service.rs` |
 | Disjoint from above (1 file) | **E5a** | `server.rs` |
 | Shared codegen (`service_rpc.rs`) | **E1**, **E7**, **E5b** | All touch `protoc-gen-puroro/src/emit/service_rpc.rs` (and **E5b** also touches `server.rs` + `service.rs`). Implement sequentially or rebase after the first lands. |

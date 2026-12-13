@@ -115,7 +115,7 @@ impl RoutedService<Global> for BidiService {
                     writer,
                     |request| async move {
                         let alloc = request.alloc();
-                        let inner = request.into_inner();
+                        let inner = request.into_body();
                         let mut reply = Point::new_in(alloc);
                         *reply.x_mut() = inner.x() + 10;
                         *reply.y_mut() = inner.y() + 10;
@@ -154,7 +154,7 @@ impl RoutedService<Global> for BidiService {
                     |request| async move {
                         match plan {
                             ResponsePlan::EchoUntilRequestEnds => {
-                                let mut inbound = request.into_inner();
+                                let mut inbound = request.into_body();
                                 let (tx, rx) = mpsc::unbounded::<Result<Point<Global>, Status>>();
                                 tx.unbounded_send(Ok(point(ECHO_HELLO.0, ECHO_HELLO.1)))
                                     .expect("hello");
@@ -179,7 +179,7 @@ impl RoutedService<Global> for BidiService {
                                 Ok(Response::new(rx))
                             }
                             ResponsePlan::OkAfterHello | ResponsePlan::StatusAfterHello => {
-                                let mut inbound = request.into_inner();
+                                let mut inbound = request.into_body();
                                 ::tokio::spawn(async move {
                                     while inbound.next().await.is_some() {}
                                     signal_drained(drained);

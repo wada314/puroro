@@ -59,7 +59,7 @@ impl RoutedService<Global> for SlowUnary {
                     chunks,
                     writer,
                     |request| async move {
-                        let x = request.into_inner().x();
+                        let x = request.into_body().x();
                         if let Some(tx) = self.started.lock().expect("started").take() {
                             let _ = tx.send(());
                         }
@@ -79,7 +79,7 @@ impl RoutedService<Global> for SlowUnary {
                     chunks,
                     writer,
                     |request| async move {
-                        let x = request.into_inner().x();
+                        let x = request.into_body().x();
                         let mut reply = Point::new();
                         *reply.x_mut() = x + 1;
                         Ok(Response::new(reply))

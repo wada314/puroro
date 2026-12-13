@@ -48,7 +48,7 @@ mod rpc_stubs {
             &self,
             request: Request<HelloRequest<Global>>,
         ) -> Result<Response<HelloReply<Global>>, Status> {
-            let name = request.into_inner().name().to_owned();
+            let name = request.into_body().name().to_owned();
             let mut reply = HelloReply::new();
             reply
                 .message_mut()
@@ -70,7 +70,7 @@ mod rpc_stubs {
             Response<impl Stream<Item = Result<HelloReply<Global>, Status>>>,
             Status,
         > {
-            let name = request.into_inner().name().to_owned();
+            let name = request.into_body().name().to_owned();
             let messages = (1..=3)
                 .map(|i| {
                     let mut reply = HelloReply::new();
@@ -87,7 +87,7 @@ mod rpc_stubs {
             &self,
             request: Request<Streaming<HelloRequest<Global>>>,
         ) -> Result<Response<HelloReply<Global>>, Status> {
-            let mut inbound = request.into_inner();
+            let mut inbound = request.into_body();
             let mut names = Vec::new();
             while let Some(msg) = inbound.message().await? {
                 names.push(msg.name().to_owned());
@@ -106,7 +106,7 @@ mod rpc_stubs {
             Response<impl Stream<Item = Result<HelloReply<Global>, Status>>>,
             Status,
         > {
-            let mut inbound = request.into_inner();
+            let mut inbound = request.into_body();
             let (tx, rx) = mpsc::unbounded();
 
             let mut hello = HelloReply::new();

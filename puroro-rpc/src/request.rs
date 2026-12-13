@@ -75,6 +75,11 @@ impl<T> Request<T> {
         Self { metadata, body }
     }
 
+    /// Consumes this request and returns its metadata and body.
+    pub fn into_parts(self) -> (Metadata, T) {
+        (self.metadata, self.body)
+    }
+
     /// Client-side helper with empty metadata.
     pub fn new(body: T) -> Self {
         Self {
@@ -91,16 +96,30 @@ impl<T> Request<T> {
         &mut self.metadata
     }
 
-    pub fn get_ref(&self) -> &T {
+    pub fn body(&self) -> &T {
         &self.body
     }
 
-    pub fn get_mut(&mut self) -> &mut T {
+    pub fn body_mut(&mut self) -> &mut T {
         &mut self.body
     }
 
-    pub fn into_inner(self) -> T {
+    pub fn into_body(self) -> T {
         self.body
+    }
+
+    /// Transforms the request body while preserving its metadata.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Request<U> {
+        Request {
+            metadata: self.metadata,
+            body: f(self.body),
+        }
+    }
+}
+
+impl<T> From<T> for Request<T> {
+    fn from(body: T) -> Self {
+        Self::new(body)
     }
 }
 
@@ -111,5 +130,79 @@ where
     /// Clones the allocator stored on the request message or request stream.
     pub fn alloc(&self) -> T::Alloc {
         self.body.alloc()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Request;
+    use crate::metadata::Metadata;
+    use ::bumpalo::Bump;
+    use ::puroro_sample_generated::Point;
+
+    #[test]
+    fn from_and_into_parts_round_trip() {
+        let mut metadata = Metadata::new();
+        metadata.insert_str("x-trace-id", "abc-123").unwrap();
+
+        let req = Request::from_parts(metadata, 42_i32);
+        assert_eq!(req.metadata().get("x-trace-id").unwrap(), "abc-123");
+        assert_eq!(*req.body(), 42);
+
+        let (md, body) = req.into_parts();
+        assert_eq!(md.get("x-trace-id").unwrap(), "abc-123");
+        assert_eq!(body, 42);
+    }
+
+    #[test]
+    fn body_accessors_and_from() {
+        let mut req = Request::new(10_i32);
+        *req.body_mut() += 5;
+        assert_eq!(*req.body(), 15);
+        assert_eq!(req.into_body(), 15);
+
+        let req = Request::from(7_i32);
+        assert!(req.metadata().as_header_map().is_empty());
+        assert_eq!(req.into_body(), 7);
+    }
+
+    #[test]
+    fn map_preserves_metadata_and_transforms_body() {
+        let mut req = Request::from(21_i32);
+        req.metadata_mut().insert_str("x-req", "keep").unwrap();
+
+        let mapped: Request<i64> = req.map(|v| i64::from(v) * 2);
+        let (md, body) = mapped.into_parts();
+        assert_eq!(md.get("x-req").unwrap(), "keep");
+        assert_eq!(body, 42_i64);
+    }
+
+    #[test]
+    fn works_with_bump_allocated_message() {
+        let bump = Bump::new();
+        let mut point = Point::new_in(&bump);
+        *point.x_mut() = 3;
+        *point.y_mut() = 4;
+
+        let mut req: Request<Point<&Bump>> = point.into();
+        req.metadata_mut().insert_str("x-alloc", "bump").unwrap();
+        assert_eq!(req.body().x(), 3);
+        assert_eq!(req.body().y(), 4);
+
+        *req.body_mut().x_mut() = 30;
+        *req.body_mut().y_mut() = 40;
+
+        let alloc = req.alloc();
+        let mapped = req.map(|p| {
+            let mut doubled = Point::new_in(alloc);
+            *doubled.x_mut() = p.x() * 2;
+            *doubled.y_mut() = p.y() * 2;
+            doubled
+        });
+
+        let (md, out) = mapped.into_parts();
+        assert_eq!(md.get("x-alloc").unwrap(), "bump");
+        assert_eq!(out.x(), 60);
+        assert_eq!(out.y(), 80);
     }
 }
