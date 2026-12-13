@@ -1,7 +1,7 @@
 //! Type-state server builder and buffered test helpers over [`RoutedService::call`].
 
 use crate::byte_chunks::byte_chunk_channel;
-use crate::grpc_write::GrpcWrite;
+use crate::grpc_write::{self, GrpcWrite, GrpcWriteFuture};
 use crate::metadata::Metadata;
 use crate::outcome_write::OutcomeWriter;
 use crate::service::RoutedService;
@@ -163,14 +163,12 @@ impl GrpcWrite for SharedOutcomeWriter {
         self.inner.borrow_mut().send_headers(metadata)
     }
 
-    fn send_message_payload(&mut self, protobuf_payload: &[u8]) -> Result<(), Status> {
-        self.inner
-            .borrow_mut()
-            .send_message_payload(protobuf_payload)
+    fn send_message_payload<'a>(&'a mut self, protobuf_payload: &'a [u8]) -> GrpcWriteFuture<'a> {
+        grpc_write::ready(self.inner.borrow_mut().push_message(protobuf_payload))
     }
 
-    fn send_framed_bytes(&mut self, framed: &[u8]) -> Result<(), Status> {
-        self.inner.borrow_mut().send_framed_bytes(framed)
+    fn send_framed_bytes<'a>(&'a mut self, framed: &'a [u8]) -> GrpcWriteFuture<'a> {
+        grpc_write::ready(self.inner.borrow_mut().push_framed(framed))
     }
 
     fn send_status(&mut self, status: &Status) -> Result<(), Status> {

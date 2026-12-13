@@ -59,6 +59,10 @@ name = "h2_bidi"
 required-features = ["h2"]
 
 [[test]]
+name = "h2_flow"
+required-features = ["h2"]
+
+[[test]]
 name = "h2_client_streaming"
 required-features = ["h2"]
 
