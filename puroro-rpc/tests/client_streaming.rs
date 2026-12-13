@@ -178,3 +178,78 @@ fn client_streaming_bump_request_global_response() {
     let reply = Point::<Global>::decode(payload.as_slice()).expect("decode");
     assert_eq!((reply.x(), reply.y()), (12, 14));
 }
+
+#[test]
+fn client_streaming_request_and_stream_alloc_bump() {
+    use ::core::ptr;
+    use ::puroro_rpc::byte_chunk_channel;
+
+    struct PointSumSameAllocService;
+
+    impl<AReq> RoutedService<AReq> for PointSumSameAllocService
+    where
+        AReq: Allocator + Clone,
+    {
+        async fn call<'c>(
+            &'c self,
+            path: &'c str,
+            request_alloc: AReq,
+            metadata: Metadata,
+            chunks: ByteChunkStream,
+            writer: Box<dyn GrpcWrite + 'c>,
+        ) -> Result<(), Status>
+        where
+            AReq: 'c,
+        {
+            if path != SUM_PATH {
+                return invoke_unimplemented(path, writer).await;
+            }
+            invoke_client_streaming::<_, Point<_>, Point<_>, _, _>(
+                request_alloc,
+                metadata,
+                chunks,
+                writer,
+                |request| async move {
+                    let alloc_from_req = request.alloc();
+                    let mut inbound = ::std::pin::pin!(request.into_inner());
+                    let alloc_from_stream = inbound.alloc();
+                    let mut x = 0;
+                    let mut y = 0;
+                    while let Some(item) = inbound.next().await {
+                        let msg = item?;
+                        x += msg.x();
+                        y += msg.y();
+                    }
+                    let mut reply = Point::new_in(alloc_from_req);
+                    let _other = Point::new_in(alloc_from_stream);
+                    *reply.x_mut() = x;
+                    *reply.y_mut() = y;
+                    Ok(Response::new(reply))
+                },
+            )
+            .await
+        }
+    }
+
+    let mut bump = Bump::new();
+    let (tx, chunks) = byte_chunk_channel();
+    tx.close();
+    let direct_stream = Streaming::<Point<&Bump>>::new(chunks, &bump);
+    assert!(ptr::eq(direct_stream.alloc(), &bump));
+    let direct_req = Request::new(direct_stream);
+    assert!(ptr::eq(direct_req.alloc(), &bump));
+    drop(direct_req);
+
+    let server = Server::builder()
+        .request_allocator(&bump)
+        .add_service(PointSumSameAllocService)
+        .build();
+    let body = frames(&[point(10, 20), point(30, 40)]);
+    let out = server.handle(SUM_PATH, Metadata::new(), &body);
+    assert_eq!(out.grpc_status_code(), Code::Ok);
+    let payload = decode_frame(&out.body).expect("response frame").to_vec();
+    bump.reset();
+
+    let reply = Point::<Global>::decode(payload.as_slice()).expect("decode");
+    assert_eq!((reply.x(), reply.y()), (40, 60));
+}

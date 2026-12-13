@@ -26,7 +26,7 @@ pub use crate::frame::{
 };
 pub use crate::grpc_write::{GrpcWrite, GrpcWriteFuture};
 pub use crate::metadata::{InvalidMetadata, Metadata};
-pub use crate::request::Request;
+pub use crate::request::{Request, RequestBody};
 pub use crate::response::Response;
 pub use crate::server::{Builder, Server};
 pub use crate::service::{
