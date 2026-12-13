@@ -1,6 +1,7 @@
 //! Type-state server builder and buffered test helpers over [`RoutedService::call`].
 
 use crate::byte_chunks::byte_chunk_channel;
+use crate::frame::DEFAULT_MAX_DECODING_MESSAGE_SIZE;
 use crate::grpc_write::{self, GrpcWrite, GrpcWriteFuture};
 use crate::metadata::Metadata;
 use crate::outcome_write::OutcomeWriter;
@@ -23,6 +24,7 @@ use ::std::rc::Rc;
 pub struct Builder<AReq, S = ()> {
     request_alloc: AReq,
     service: S,
+    max_decoding_message_size: usize,
 }
 
 impl Builder<(), ()> {
@@ -30,6 +32,7 @@ impl Builder<(), ()> {
         Self {
             request_alloc: (),
             service: (),
+            max_decoding_message_size: DEFAULT_MAX_DECODING_MESSAGE_SIZE,
         }
     }
 
@@ -41,6 +44,7 @@ impl Builder<(), ()> {
         Builder {
             request_alloc,
             service: (),
+            max_decoding_message_size: self.max_decoding_message_size,
         }
     }
 }
@@ -54,7 +58,17 @@ where
         Builder {
             request_alloc: self.request_alloc,
             service,
+            max_decoding_message_size: self.max_decoding_message_size,
         }
+    }
+}
+
+impl<AReq, S> Builder<AReq, S> {
+    /// Sets the maximum inbound gRPC message payload size accepted by the
+    /// server (defaults to [`DEFAULT_MAX_DECODING_MESSAGE_SIZE`]).
+    pub fn max_decoding_message_size(mut self, limit: usize) -> Self {
+        self.max_decoding_message_size = limit;
+        self
     }
 }
 
@@ -68,6 +82,7 @@ where
         Server {
             request_alloc: self.request_alloc,
             service: self.service,
+            max_decoding_message_size: self.max_decoding_message_size,
         }
     }
 }
@@ -81,6 +96,7 @@ where
 pub struct Server<AReq, S> {
     request_alloc: AReq,
     service: S,
+    max_decoding_message_size: usize,
 }
 
 impl Server<(), ()> {
@@ -93,6 +109,11 @@ impl<AReq, S> Server<AReq, S> {
     /// Borrow the registered service.
     pub fn service(&self) -> &S {
         &self.service
+    }
+
+    /// Returns the maximum inbound gRPC message payload size for this server.
+    pub fn max_decoding_message_size(&self) -> usize {
+        self.max_decoding_message_size
     }
 }
 
@@ -133,6 +154,7 @@ where
     /// [`futures_executor::block_on`]. Prefer live `h2` for incremental I/O.
     pub fn handle(&self, path: &str, metadata: Metadata, framed_request: &[u8]) -> UnaryOutcome {
         let (tx, chunks) = byte_chunk_channel();
+        let chunks = chunks.with_max_decoding_message_size(self.max_decoding_message_size);
         if !framed_request.is_empty() {
             let _ = tx.send_chunk(Bytes::copy_from_slice(framed_request));
         }

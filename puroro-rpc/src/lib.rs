@@ -21,7 +21,9 @@
 //! Prefer [`Server::builder`] over constructing [`Builder`] directly.
 
 pub use crate::byte_chunks::{ByteChunkSender, ByteChunkStream, byte_chunk_channel};
-pub use crate::frame::{FrameError, decode_frame, decode_frames, encode_frame};
+pub use crate::frame::{
+    DEFAULT_MAX_DECODING_MESSAGE_SIZE, FrameError, decode_frame, decode_frames, encode_frame,
+};
 pub use crate::grpc_write::{GrpcWrite, GrpcWriteFuture};
 pub use crate::metadata::{InvalidMetadata, Metadata};
 pub use crate::request::Request;

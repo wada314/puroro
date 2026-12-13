@@ -11,7 +11,7 @@
 //! [`crate::RoutedService::call`].
 
 use crate::byte_chunks::ByteChunkStream;
-use crate::frame::HEADER_LEN;
+use crate::frame::{FrameError, HEADER_LEN};
 use crate::grpc_write::GrpcWrite;
 use crate::metadata::Metadata;
 use crate::request::Request;
@@ -69,6 +69,7 @@ where
     chunks: ByteChunkStream,
     buf: BytesMut,
     alloc: M::Alloc,
+    max_decoding_message_size: usize,
     done: bool,
 }
 
@@ -79,12 +80,20 @@ where
 {
     /// Build a decoding stream over open-stream body chunks.
     pub fn new(chunks: ByteChunkStream, alloc: M::Alloc) -> Self {
+        let max_decoding_message_size = chunks.max_decoding_message_size();
         Self {
             chunks,
             buf: BytesMut::new(),
             alloc,
+            max_decoding_message_size,
             done: false,
         }
+    }
+
+    /// Sets the maximum decoded gRPC message payload size (in bytes) for this stream.
+    pub fn max_decoding_message_size(mut self, limit: usize) -> Self {
+        self.max_decoding_message_size = limit;
+        self
     }
 
     fn decode_one(&mut self) -> Result<Option<M>, Status> {
@@ -93,13 +102,27 @@ where
         }
         let compressed = self.buf[0];
         if compressed != 0 {
-            return Err(Status::new(
-                Code::Internal,
-                "compressed gRPC frames are not supported yet",
-            ));
+            return Err(Status::from(FrameError::CompressedNotSupported));
         }
         let len = u32::from_be_bytes(self.buf[1..5].try_into().expect("4 bytes")) as usize;
-        let total = HEADER_LEN + len;
+        if len > self.max_decoding_message_size {
+            return Err(Status::new(
+                Code::ResourceExhausted,
+                format!(
+                    "gRPC message length {len} exceeds maximum {}",
+                    self.max_decoding_message_size
+                ),
+            ));
+        }
+        let Some(total) = HEADER_LEN.checked_add(len) else {
+            return Err(Status::new(
+                Code::ResourceExhausted,
+                format!(
+                    "gRPC message length {len} exceeds maximum {}",
+                    self.max_decoding_message_size
+                ),
+            ));
+        };
         if self.buf.len() < total {
             return Ok(None);
         }
@@ -317,12 +340,63 @@ where
     Ok(())
 }
 
-/// Read every chunk into one buffer (buffered unary / mock path helper).
+/// Read every chunk into one unary frame buffer while enforcing
+/// [`ByteChunkStream::max_decoding_message_size`] before buffering oversized payloads.
 pub(crate) async fn collect_chunks(mut chunks: ByteChunkStream) -> Result<Bytes, Status> {
+    let limit = chunks.max_decoding_message_size();
     let mut buf = BytesMut::new();
+    let mut expected_total: Option<usize> = None;
+
     while let Some(chunk) = chunks.next().await {
-        buf.extend_from_slice(&chunk?);
+        let chunk = chunk?;
+        if chunk.is_empty() {
+            continue;
+        }
+        if let Some(total) = expected_total {
+            let remaining_in_frame = total - buf.len();
+            if chunk.len() > remaining_in_frame {
+                return Err(Status::from(FrameError::TrailingBytes {
+                    remaining: chunk.len() - remaining_in_frame,
+                }));
+            }
+            buf.extend_from_slice(&chunk);
+            continue;
+        }
+
+        // Copy only up to the 5-byte frame header first so an oversized length
+        // prefix is rejected before buffering payload bytes.
+        let needed = HEADER_LEN - buf.len();
+        let head_take = chunk.len().min(needed);
+        buf.extend_from_slice(&chunk[..head_take]);
+        if buf[0] != 0 {
+            return Err(Status::from(FrameError::CompressedNotSupported));
+        }
+        if buf.len() < HEADER_LEN {
+            continue;
+        }
+
+        let len = u32::from_be_bytes(buf[1..5].try_into().expect("4 bytes")) as usize;
+        if len > limit {
+            return Err(Status::new(
+                Code::ResourceExhausted,
+                format!("gRPC message length {len} exceeds maximum {limit}"),
+            ));
+        }
+        let total = HEADER_LEN
+            .checked_add(len)
+            .ok_or_else(|| Status::new(Code::ResourceExhausted, "gRPC frame size overflow"))?;
+        expected_total = Some(total);
+
+        let rest = &chunk[head_take..];
+        let remaining_in_frame = total - buf.len();
+        if rest.len() > remaining_in_frame {
+            return Err(Status::from(FrameError::TrailingBytes {
+                remaining: rest.len() - remaining_in_frame,
+            }));
+        }
+        buf.extend_from_slice(rest);
     }
+
     Ok(buf.freeze())
 }
 
@@ -334,7 +408,9 @@ pub(crate) async fn drive_buffered_outcome<W>(
 where
     W: GrpcWrite,
 {
-    writer.send_headers(&outcome.headers)?;
+    if !outcome.body.is_empty() || !outcome.headers.as_header_map().is_empty() {
+        writer.send_headers(&outcome.headers)?;
+    }
     if !outcome.body.is_empty() {
         writer.send_framed_bytes(&outcome.body).await?;
     }

@@ -1,20 +1,19 @@
 //! Typed unary / server-streaming / client-streaming / bidi calls over [`super::Channel`].
 
 use super::Channel;
-use super::client::{pipe_recv_to_chunks, read_unary_outcome};
+use super::client::{classify_streaming_response, pipe_recv_to_chunks, read_unary_outcome};
 use super::error::H2Error;
 use super::flow::send_data_when_capacity;
-use crate::byte_chunks::byte_chunk_channel;
+use crate::byte_chunks::{byte_chunk_channel, byte_chunk_channel_with_flow_control};
 use crate::frame::{decode_frame, decode_frames, encode_frame};
-use crate::metadata::Metadata;
 use crate::request::Request;
 use crate::response::Response;
 use crate::status::{Code, Status};
 use crate::streaming::{MessageStream, Streaming};
 use ::bytes::Bytes;
+use ::core::pin::pin;
 use ::futures_core::Stream;
-use ::futures_util::StreamExt as _;
-use ::http::header;
+use ::futures_util::{FutureExt as _, StreamExt as _};
 use ::puroro::Message;
 use ::std::vec::Vec;
 
@@ -86,18 +85,32 @@ impl Channel {
                 return Err(transport_status(e.into()));
             }
         };
-        let mut headers = Metadata::from(http_response.headers().clone());
-        headers.as_mut_header_map().remove(header::CONTENT_TYPE);
-        let mut recv_body = http_response.into_body();
+        let (headers, maybe_body) = match classify_streaming_response(http_response) {
+            Ok(ok) => ok,
+            Err(status) => {
+                send_task.abort();
+                return Err(status);
+            }
+        };
 
-        // Trailers (incl. non-OK grpc-status after some messages) surface as
-        // Streaming `Err` items via the response pipe.
-        let (tx, chunks) = byte_chunk_channel();
-        ::tokio::spawn(async move {
-            let _ = pipe_recv_to_chunks(&mut recv_body, tx).await;
-            send_task.abort();
-        });
-        let streaming = Streaming::new(chunks, response_alloc);
+        let limit = self.decoding_limit();
+        let streaming = match maybe_body {
+            Some(mut recv_body) => {
+                let (tx, chunks) =
+                    byte_chunk_channel_with_flow_control(recv_body.flow_control().clone(), limit);
+                ::tokio::spawn(async move {
+                    let _ = pipe_recv_to_chunks(&mut recv_body, tx).await;
+                    send_task.abort();
+                });
+                Streaming::new(chunks, response_alloc)
+            }
+            None => {
+                send_task.abort();
+                let (tx, chunks) = byte_chunk_channel();
+                tx.close();
+                Streaming::new(chunks.with_max_decoding_message_size(limit), response_alloc)
+            }
+        };
         Ok(Response::from_parts(headers, streaming))
     }
 
@@ -163,8 +176,8 @@ impl Channel {
             .await
             .map_err(transport_status)?;
 
-        let send_task = ::tokio::spawn(async move {
-            let mut requests = ::std::pin::pin!(requests);
+        let mut send_task = ::tokio::spawn(async move {
+            let mut requests = pin!(requests);
             while let Some(item) = requests.next().await {
                 let msg = item?;
                 let mut payload = Vec::new();
@@ -181,34 +194,39 @@ impl Channel {
             Ok::<(), Status>(())
         });
 
+        let max_decoding_message_size = self.decoding_limit();
         let outcome_result = async {
             let http_response = response_fut.await.map_err(|e| transport_status(e.into()))?;
-            let mut headers = Metadata::from(http_response.headers().clone());
-            headers.as_mut_header_map().remove(header::CONTENT_TYPE);
-            let mut recv_body = http_response.into_body();
-            read_unary_outcome(&mut recv_body, headers)
+            read_unary_outcome(http_response, max_decoding_message_size)
                 .await
                 .map_err(transport_status)
         }
         .await;
 
-        if let Ok(outcome) = &outcome_result {
-            let peer = outcome.grpc_status();
-            if peer.code() != Code::Ok {
-                send_task.abort();
-                return Err(peer);
+        let outcome = match outcome_result {
+            Ok(outcome) => {
+                let peer = outcome.grpc_status();
+                if peer.code() != Code::Ok {
+                    send_task.abort();
+                    return Err(peer);
+                }
+                outcome
             }
-        }
+            Err(err) => {
+                if let Some(Ok(Err(send_status))) = (&mut send_task).now_or_never() {
+                    return Err(send_status);
+                }
+                send_task.abort();
+                return Err(err);
+            }
+        };
 
         let send_result = match send_task.await {
             Ok(result) => result,
             Err(join) => Err(Status::new(Code::Internal, join.to_string())),
         };
-
         send_result?;
 
-        let outcome = outcome_result?;
-        ensure_ok(&outcome)?;
         let payload = decode_frame(&outcome.body)
             .map_err(|e| Status::new(Code::Internal, format!("decode response frame: {e}")))?;
         let mut message = Resp::new_in(response_alloc);
@@ -250,11 +268,12 @@ impl Channel {
         // `send_error` on that clone is then a no-op, and `Streaming` yields
         // `None` without waiting for the request stream to end.
         let (chunk_tx, chunk_rx) = byte_chunk_channel();
+        let chunk_rx = chunk_rx.with_max_decoding_message_size(self.decoding_limit());
         let err_tx = chunk_tx.clone();
         let pipe_tx = chunk_tx;
 
-        ::tokio::spawn(async move {
-            let mut requests = ::std::pin::pin!(requests);
+        let send_task = ::tokio::spawn(async move {
+            let mut requests = pin!(requests);
             let send_result: Result<(), Status> = async {
                 while let Some(item) = requests.next().await {
                     let msg = item?;
@@ -278,13 +297,31 @@ impl Channel {
             // Drop `send_stream` only after the Status is queued.
         });
 
-        let http_response = response_fut.await.map_err(|e| transport_status(e.into()))?;
-        let mut headers = Metadata::from(http_response.headers().clone());
-        headers.as_mut_header_map().remove(header::CONTENT_TYPE);
-        let mut recv_body = http_response.into_body();
-        ::tokio::spawn(async move {
-            let _ = pipe_recv_to_chunks(&mut recv_body, pipe_tx).await;
-        });
+        let http_response = match response_fut.await {
+            Ok(resp) => resp,
+            Err(e) => {
+                send_task.abort();
+                return Err(transport_status(e.into()));
+            }
+        };
+        let (headers, maybe_body) = match classify_streaming_response(http_response) {
+            Ok(ok) => ok,
+            Err(status) => {
+                send_task.abort();
+                return Err(status);
+            }
+        };
+        match maybe_body {
+            Some(mut recv_body) => {
+                pipe_tx.attach_flow_control(recv_body.flow_control().clone());
+                ::tokio::spawn(async move {
+                    let _ = pipe_recv_to_chunks(&mut recv_body, pipe_tx).await;
+                });
+            }
+            None => {
+                pipe_tx.close();
+            }
+        }
         let streaming = Streaming::new(chunk_rx, response_alloc);
 
         Ok(Response::from_parts(headers, streaming))

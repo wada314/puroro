@@ -6,7 +6,7 @@
 
 use super::error::H2Error;
 use super::writer::H2GrpcWriter;
-use crate::byte_chunks::{ByteChunkSender, byte_chunk_channel};
+use crate::byte_chunks::{ByteChunkSender, byte_chunk_channel_with_flow_control};
 use crate::grpc_write::GrpcWrite;
 use crate::metadata::Metadata;
 use crate::server::Server;
@@ -18,9 +18,10 @@ use ::core::future::Future;
 use ::core::pin::Pin;
 use ::core::task::Poll;
 use ::futures_util::stream::{FuturesUnordered, StreamExt as _};
-use ::h2::server::{self as h2_server, SendResponse};
-use ::h2::{RecvStream, server::Connection};
+use ::h2::server::{self as h2_server, Connection, SendResponse};
+use ::h2::{Error as H2CrateError, RecvStream};
 use ::http::Request;
+use ::std::boxed::Box;
 use ::std::future::poll_fn;
 use ::std::vec::Vec;
 use ::tokio::io::{AsyncRead, AsyncWrite};
@@ -69,15 +70,9 @@ where
                 start_open_call(server, request, respond, &mut open_bodies, &mut handlers);
             }
             ConnEvent::BodyChunk { index, chunk } => {
-                let len = chunk.len();
                 let stream = &mut open_bodies[index];
-                stream
-                    .body
-                    .flow_control()
-                    .release_capacity(len)
-                    .map_err(H2Error::from)?;
-                if let Err(status) = stream.tx.send_chunk(chunk) {
-                    stream.tx.send_error(status);
+                if stream.tx.send_chunk(chunk).is_err() {
+                    open_bodies.swap_remove(index);
                 }
             }
             ConnEvent::BodyEnd { index } => {
@@ -91,16 +86,24 @@ where
                     .send_error(Status::new(Code::Unavailable, error.to_string()));
                 stream.tx.close();
             }
-            ConnEvent::HandlerDone => {}
+            ConnEvent::ReceiverDropped { index } => {
+                open_bodies.swap_remove(index);
+            }
             ConnEvent::AcceptClosed => {
                 accepting = false;
-                for stream in open_bodies.drain(..) {
-                    stream
-                        .tx
-                        .send_error(Status::new(Code::Unavailable, "HTTP/2 connection closed"));
-                    stream.tx.close();
+                if !open_bodies.is_empty() {
+                    for stream in open_bodies.drain(..) {
+                        stream
+                            .tx
+                            .send_error(Status::new(Code::Unavailable, "HTTP/2 connection closed"));
+                        stream.tx.close();
+                    }
+                    return Err(H2Error::message(
+                        "HTTP/2 connection closed with incomplete request streams",
+                    ));
                 }
             }
+            ConnEvent::Closed => return Ok(()),
         }
     }
 }
@@ -117,8 +120,10 @@ fn start_open_call<'a, AReq, S>(
 {
     let path = request.uri().path().to_owned();
     let metadata = Metadata::from(request.headers().clone());
-    let body = request.into_body();
-    let (tx, chunks) = byte_chunk_channel();
+    let mut body = request.into_body();
+    let flow_control = body.flow_control().clone();
+    let (tx, chunks) =
+        byte_chunk_channel_with_flow_control(flow_control, server.max_decoding_message_size());
     open_bodies.push(OpenBody { body, tx });
 
     let request_alloc = server.request_allocator();
@@ -136,9 +141,10 @@ enum ConnEvent {
     Accepted(Box<(Request<RecvStream>, SendResponse<Bytes>)>),
     BodyChunk { index: usize, chunk: Bytes },
     BodyEnd { index: usize },
-    BodyError { index: usize, error: ::h2::Error },
-    HandlerDone,
+    BodyError { index: usize, error: H2CrateError },
+    ReceiverDropped { index: usize },
     AcceptClosed,
+    Closed,
 }
 
 async fn next_event<'a, T>(
@@ -151,8 +157,12 @@ where
     T: AsyncRead + AsyncWrite + Unpin,
 {
     poll_fn(|cx| {
-        // Prefer feeding request bodies so Streaming handlers can progress.
+        // Reap abandoned request streams and feed active ones. Flow control
+        // capacity is released on consume/drop in `ByteChunkStream`.
         for (index, stream) in open_bodies.iter_mut().enumerate() {
+            if stream.tx.poll_receiver_dropped(cx).is_ready() {
+                return Poll::Ready(Ok(ConnEvent::ReceiverDropped { index }));
+            }
             if let Poll::Ready(ready) = stream.body.poll_data(cx) {
                 return match ready {
                     Some(Ok(chunk)) => Poll::Ready(Ok(ConnEvent::BodyChunk { index, chunk })),
@@ -162,8 +172,12 @@ where
             }
         }
 
-        if let Poll::Ready(Some(())) = handlers.poll_next_unpin(cx) {
-            return Poll::Ready(Ok(ConnEvent::HandlerDone));
+        // Drain all ready handlers before polling the connection so outbound
+        // headers/DATA/trailers and released WINDOW_UPDATEs flush in the same tick.
+        while let Poll::Ready(Some(())) = handlers.poll_next_unpin(cx) {}
+
+        if !accepting && open_bodies.is_empty() && handlers.is_empty() {
+            return Poll::Ready(Ok(ConnEvent::Closed));
         }
 
         if accepting {
@@ -172,23 +186,9 @@ where
                     return Poll::Ready(Ok(ConnEvent::Accepted(Box::new((request, respond)))));
                 }
                 Poll::Ready(Some(Err(e))) => return Poll::Ready(Err(e.into())),
-                Poll::Ready(None) => {
-                    if open_bodies.is_empty() && handlers.is_empty() {
-                        return Poll::Ready(Ok(ConnEvent::AcceptClosed));
-                    }
-                    // Connection closed while calls remain: fail incomplete bodies.
-                    if !open_bodies.is_empty() {
-                        return Poll::Ready(Err(H2Error::message(
-                            "HTTP/2 connection closed with incomplete request streams",
-                        )));
-                    }
-                    // Handlers still running (e.g. producing responses) — keep polling.
-                    return Poll::Pending;
-                }
+                Poll::Ready(None) => return Poll::Ready(Ok(ConnEvent::AcceptClosed)),
                 Poll::Pending => {}
             }
-        } else if open_bodies.is_empty() && handlers.is_empty() {
-            return Poll::Ready(Ok(ConnEvent::AcceptClosed));
         }
 
         Poll::Pending
