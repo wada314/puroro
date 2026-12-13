@@ -1483,6 +1483,26 @@ mod tests {
             "server should implement RoutedService"
         );
         assert!(
+            lib.content
+                .contains("pub const SERVICE_NAME: &'static str = \"helloworld.Greeter\""),
+            "server should expose SERVICE_NAME constant"
+        );
+        assert!(
+            lib.content
+                .contains("fn handles_path(&self, path: &str) -> bool"),
+            "server should implement RoutedService::handles_path"
+        );
+        assert!(
+            lib.content.contains(
+                "::core::matches!(\n                    path,\n                    \"/helloworld.Greeter/SayHello\" | \"/helloworld.Greeter/SayHelloStream\"\n                    | \"/helloworld.Greeter/SayHelloClientStream\"\n                )"
+            ) || (lib.content.contains("::core::matches!(")
+                && lib.content.contains("\"/helloworld.Greeter/SayHello\"")
+                && lib.content.contains("\"/helloworld.Greeter/SayHelloStream\"")
+                && lib.content.contains("\"/helloworld.Greeter/SayHelloClientStream\"")),
+            "handles_path should match all generated method paths: {}",
+            lib.content
+        );
+        assert!(
             lib.content.contains("::puroro_rpc::h2::Channel"),
             "client should wrap h2::Channel"
         );
@@ -1568,6 +1588,64 @@ mod tests {
         assert!(
             !manifest.content.contains("tonic ="),
             "no tonic dep when tonic=false"
+        );
+    }
+
+    #[test]
+    fn rpc_empty_package_and_empty_service_codegen() {
+        let mut request = desc::request(vec![ProtoFile {
+            messages: vec![
+                MessageDesc {
+                    fields: vec![desc::field("text", 1, FieldType::String)],
+                    ..desc::message("PingReq")
+                },
+                MessageDesc {
+                    fields: vec![desc::field("text", 1, FieldType::String)],
+                    ..desc::message("PingResp")
+                },
+            ],
+            services: vec![
+                desc::service(
+                    "Ping",
+                    vec![desc::method(
+                        "Call",
+                        ProtoFqn::parse(".PingReq"),
+                        ProtoFqn::parse(".PingResp"),
+                    )],
+                ),
+                desc::service("Noop", vec![]),
+            ],
+            ..desc::proto_file("ping.proto", "")
+        }]);
+        request.meta.parameter = Some("tonic=false,rpc=true".into());
+        let response = generate(&request).expect("generate empty-package rpc");
+        let lib = response
+            .files
+            .iter()
+            .find(|f| f.name == "lib.rs")
+            .expect("lib.rs");
+        assert!(
+            lib.content
+                .contains("pub const SERVICE_NAME: &'static str = \"Ping\""),
+            "empty package SERVICE_NAME should omit package prefix: {}",
+            lib.content
+        );
+        assert!(
+            lib.content.contains("\"/Ping/Call\""),
+            "empty package gRPC path should omit package prefix: {}",
+            lib.content
+        );
+        assert!(
+            lib.content
+                .contains("pub const SERVICE_NAME: &'static str = \"Noop\""),
+            "empty service should emit SERVICE_NAME: {}",
+            lib.content
+        );
+        assert!(
+            lib.content
+                .contains("fn handles_path(&self, _path: &str) -> bool"),
+            "empty service should underscore unused _path: {}",
+            lib.content
         );
     }
 

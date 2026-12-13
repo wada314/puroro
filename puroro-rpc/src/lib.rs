@@ -6,19 +6,19 @@
 //! as `&Bump`.
 //!
 //! Core surface: gRPC framing, [`Request`] / [`Response`] / [`Status`],
-//! type-state [`Server`], and [`RoutedService::call`] (open-stream dispatch:
-//! incremental request bytes + [`GrpcWrite`] responses). Application
-//! handlers are async. Unary and client-streaming return one [`Response`]
-//! (client-streaming takes a request [`Streaming`]). Server-streaming and bidi
-//! return [`Response`]`<`[`Stream`]`>`. The handler future is not required to
-//! be `Send`.
+//! multi-service [`Server`] / [`Builder`] / [`Router`], and
+//! [`RoutedService::call`] (open-stream dispatch: incremental request bytes +
+//! [`GrpcWrite`] responses). Application handlers are async. Unary and
+//! client-streaming return one [`Response`] (client-streaming takes a request
+//! [`Streaming`]). Server-streaming and bidi return [`Response`]`<`[`Stream`]`>`.
+//! The handler future is not required to be `Send`.
 //!
-//! Live HTTP/2 (feature `h2`) calls [`RoutedService::call`] directly.
+//! Live HTTP/2 (feature `h2`) dispatches through [`Server`] directly.
 //! [`Server::handle`] / [`Server::serve`] / [`UnaryIncoming`] are buffered
 //! helpers for in-memory tests. Prefer tonic if you only need `Global`.
 //!
 //! Public entry points are re-exported below. Modules themselves are private.
-//! Prefer [`Server::builder`] over constructing [`Builder`] directly.
+//! Start servers via [`Server::new`] or [`Server::builder`].
 
 pub use crate::byte_chunks::{ByteChunkSender, ByteChunkStream, byte_chunk_channel};
 pub use crate::frame::{
@@ -28,10 +28,10 @@ pub use crate::grpc_write::{GrpcWrite, GrpcWriteFuture};
 pub use crate::metadata::{InvalidMetadata, Metadata};
 pub use crate::request::{Request, RequestBody};
 pub use crate::response::Response;
-pub use crate::server::{Builder, Server};
+pub use crate::server::{Builder, Router, Server};
 pub use crate::service::{
-    RoutedService, invoke_bidi, invoke_client_streaming, invoke_server_streaming, invoke_unary,
-    invoke_unimplemented,
+    DynService, IntoService, RoutedService, invoke_bidi, invoke_client_streaming,
+    invoke_server_streaming, invoke_unary, invoke_unimplemented,
 };
 pub use crate::status::{Code, Status};
 pub use crate::streaming::MessageStream;

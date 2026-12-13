@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+package multiservice;
+
+message PingRequest {
+  string payload = 1;
+}
+
+message PingReply {
+  string payload = 1;
+}
+
+service Alpha {
+  rpc Echo(PingRequest) returns (PingReply);
+  rpc Upper(PingRequest) returns (PingReply);
+}
+
+service Beta {
+  rpc Reverse(PingRequest) returns (PingReply);
+}
+
+service Empty {}

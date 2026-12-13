@@ -95,6 +95,10 @@ impl BidiService {
 }
 
 impl RoutedService<Global> for BidiService {
+    fn handles_path(&self, path: &str) -> bool {
+        matches!(path, ECHO_PATH | CANCEL_PATH | BIDI_PATH)
+    }
+
     async fn call<'a>(
         &'a self,
         path: &'a str,

@@ -11,7 +11,7 @@ use crate::byte_chunks::{ByteChunkSender, byte_chunk_channel};
 use crate::grpc_write::GrpcWrite;
 use crate::metadata::Metadata;
 use crate::server::Server;
-use crate::service::RoutedService;
+use crate::service::DynService;
 use crate::status::{Code, Status};
 use ::allocator_api2::alloc::Allocator;
 use ::bytes::Bytes;
@@ -40,7 +40,7 @@ pub(super) async fn serve_connection<AReq, S>(
 ) -> Result<(), H2Error>
 where
     AReq: Allocator + Clone,
-    S: RoutedService<AReq>,
+    S: DynService<AReq> + ?Sized,
 {
     let conn = h2_server::handshake(tcp).await?;
     run(server, conn).await
@@ -52,7 +52,7 @@ async fn run<'a, AReq, S, T>(
 ) -> Result<(), H2Error>
 where
     AReq: Allocator + Clone + 'a,
-    S: RoutedService<AReq> + 'a,
+    S: DynService<AReq> + ?Sized + 'a,
     T: AsyncRead + AsyncWrite + Unpin,
 {
     let mut open_bodies: Vec<OpenBody> = Vec::new();
@@ -117,7 +117,7 @@ fn start_open_call<'a, AReq, S>(
     handlers: &mut FuturesUnordered<Pin<Box<dyn Future<Output = ()> + 'a>>>,
 ) where
     AReq: Allocator + Clone + 'a,
-    S: RoutedService<AReq> + 'a,
+    S: DynService<AReq> + ?Sized + 'a,
 {
     let path = request.uri().path().to_owned();
     let metadata = Metadata::from(request.headers().clone());
@@ -126,14 +126,10 @@ fn start_open_call<'a, AReq, S>(
     let chunks = chunks.with_max_decoding_message_size(server.max_decoding_message_size());
     open_bodies.push(OpenBody { body, tx });
 
-    let request_alloc = server.request_allocator();
-    let service = server.service();
     let writer: Box<dyn GrpcWrite + 'a> = Box::new(H2GrpcWriter::new(respond));
     handlers.push(Box::pin(async move {
         let path_ref = path.as_str();
-        let _ = service
-            .call(path_ref, request_alloc, metadata, chunks, writer)
-            .await;
+        let _ = server.dispatch(path_ref, metadata, chunks, writer).await;
     }));
 }
 

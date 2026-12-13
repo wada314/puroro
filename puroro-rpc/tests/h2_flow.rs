@@ -177,6 +177,10 @@ struct FloodService {
 }
 
 impl RoutedService<Global> for FloodService {
+    fn handles_path(&self, path: &str) -> bool {
+        path == BIDI_PATH
+    }
+
     async fn call<'a>(
         &'a self,
         path: &'a str,

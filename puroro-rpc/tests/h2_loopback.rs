@@ -28,6 +28,10 @@ impl<AReq> RoutedService<AReq> for PointEchoService
 where
     AReq: Allocator + Clone,
 {
+    fn handles_path(&self, path: &str) -> bool {
+        matches!(path, ECHO_PATH | STREAM_PATH)
+    }
+
     async fn call<'c>(
         &'c self,
         path: &'c str,
@@ -85,6 +89,10 @@ where
 struct PointEchoBumpToGlobal;
 
 impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
+    fn handles_path(&self, path: &str) -> bool {
+        matches!(path, ECHO_PATH | STREAM_PATH)
+    }
+
     async fn call<'c>(
         &'c self,
         path: &'c str,
@@ -208,6 +216,7 @@ async fn loopback_bump_server_global_client() {
         h2::serve_h2_connection(&server, tcp)
             .await
             .expect("serve conn");
+        drop(server);
         bump.reset();
     };
 
@@ -295,6 +304,7 @@ async fn loopback_bump_concurrent_streams() {
         h2::serve_h2_connection(&server, tcp)
             .await
             .expect("serve conn");
+        drop(server);
         bump.reset();
     };
 
@@ -387,6 +397,7 @@ async fn loopback_bump_server_streaming() {
         h2::serve_h2_connection(&server, tcp)
             .await
             .expect("serve conn");
+        drop(server);
         bump.reset();
     };
 

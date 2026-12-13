@@ -23,6 +23,10 @@ impl<AReq> RoutedService<AReq> for PointSumService
 where
     AReq: Allocator + Clone,
 {
+    fn handles_path(&self, path: &str) -> bool {
+        path == SUM_PATH
+    }
+
     async fn call<'c>(
         &'c self,
         path: &'c str,
@@ -173,6 +177,7 @@ fn client_streaming_bump_request_global_response() {
     let payload = decode_frame(&out.body).expect("response frame").to_vec();
     drop(a);
     drop(b);
+    drop(server);
     bump.reset();
 
     let reply = Point::<Global>::decode(payload.as_slice()).expect("decode");
@@ -190,6 +195,10 @@ fn client_streaming_request_and_stream_alloc_bump() {
     where
         AReq: Allocator + Clone,
     {
+        fn handles_path(&self, path: &str) -> bool {
+            path == SUM_PATH
+        }
+
         async fn call<'c>(
             &'c self,
             path: &'c str,
@@ -248,6 +257,7 @@ fn client_streaming_request_and_stream_alloc_bump() {
     let out = server.handle(SUM_PATH, Metadata::new(), &body);
     assert_eq!(out.grpc_status_code(), Code::Ok);
     let payload = decode_frame(&out.body).expect("response frame").to_vec();
+    drop(server);
     bump.reset();
 
     let reply = Point::<Global>::decode(payload.as_slice()).expect("decode");

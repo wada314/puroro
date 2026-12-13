@@ -3,6 +3,7 @@
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bumpalo::Bump;
 use ::bytes::Bytes;
+use ::core::fmt::Debug;
 use ::core::marker::PhantomData;
 use ::core::mem;
 use ::core::ptr;
@@ -14,6 +15,7 @@ use ::puroro_rpc::{
 use ::puroro_sample_generated::Point;
 use ::std::boxed::Box;
 use ::std::cell::Cell;
+use ::std::rc::Rc;
 use ::std::vec::Vec;
 
 const ECHO_PATH: &str = "/sample.PointEcho/Echo";
@@ -26,6 +28,10 @@ impl<AReq> RoutedService<AReq> for PointEchoService
 where
     AReq: Allocator + Clone,
 {
+    fn handles_path(&self, path: &str) -> bool {
+        matches!(path, ECHO_PATH | PING_PATH)
+    }
+
     async fn call<'c>(
         &'c self,
         path: &'c str,
@@ -80,6 +86,10 @@ where
 struct PointEchoBumpToGlobal;
 
 impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
+    fn handles_path(&self, path: &str) -> bool {
+        path == ECHO_PATH
+    }
+
     async fn call<'c>(
         &'c self,
         path: &'c str,
@@ -117,6 +127,10 @@ struct PointEchoGlobalToBump<'b> {
 }
 
 impl<'b> RoutedService<Global> for PointEchoGlobalToBump<'b> {
+    fn handles_path(&self, path: &str) -> bool {
+        path == ECHO_PATH
+    }
+
     async fn call<'c>(
         &'c self,
         path: &'c str,
@@ -150,6 +164,10 @@ impl<'b> RoutedService<Global> for PointEchoGlobalToBump<'b> {
 struct RejectingEcho;
 
 impl RoutedService<Global> for RejectingEcho {
+    fn handles_path(&self, path: &str) -> bool {
+        path == ECHO_PATH
+    }
+
     async fn call<'c>(
         &'c self,
         path: &'c str,
@@ -249,11 +267,12 @@ fn unary_bump_request_global_response() {
 
     let out = server.handle(ECHO_PATH, Metadata::new(), &framed);
     assert_eq!(out.grpc_status_code(), Code::Ok);
-    let payload = decode_frame(&out.body).expect("response frame");
+    let payload = decode_frame(&out.body).expect("response frame").to_vec();
     drop(req);
+    drop(server);
     bump.reset();
 
-    let reply = Point::<Global>::decode(payload).expect("decode reply");
+    let reply = Point::<Global>::decode(payload.as_slice()).expect("decode reply");
     assert_eq!(reply.x(), 10);
     assert_eq!(reply.y(), 12);
 }
@@ -275,6 +294,7 @@ fn unary_bump_bump_encoded_survives_reset() {
     assert_eq!(out.grpc_status_code(), Code::Ok);
     let body = out.body.clone();
     drop(req);
+    drop(server);
     bump.reset();
 
     let payload = decode_frame(&body).expect("response frame");
@@ -287,6 +307,7 @@ fn unary_bump_bump_encoded_survives_reset() {
 fn unary_global_request_bump_response() {
     let bump = Bump::new();
     let server = Server::builder()
+        .local()
         .request_allocator(Global)
         .add_service(PointEchoGlobalToBump { bump: &bump })
         .build();
@@ -305,10 +326,14 @@ fn unary_global_request_bump_response() {
 #[test]
 fn request_alloc_matches_framework_global() {
     struct CaptureSize {
-        seen: Cell<Option<usize>>,
+        seen: Rc<Cell<Option<usize>>>,
     }
 
     impl RoutedService<Global> for CaptureSize {
+        fn handles_path(&self, path: &str) -> bool {
+            path == ECHO_PATH
+        }
+
         async fn call<'c>(
             &'c self,
             path: &'c str,
@@ -337,27 +362,33 @@ fn request_alloc_matches_framework_global() {
         }
     }
 
+    let seen = Rc::new(Cell::new(None));
     let svc = CaptureSize {
-        seen: Cell::new(None),
+        seen: Rc::clone(&seen),
     };
     let server = Server::builder()
+        .local()
         .request_allocator(Global)
         .add_service(svc)
         .build();
 
     let framed = frame_point(&Point::new());
     let _ = server.handle(ECHO_PATH, Metadata::new(), &framed);
-    assert_eq!(server.service().seen.get(), Some(mem::size_of::<Global>()));
+    assert_eq!(seen.get(), Some(mem::size_of::<Global>()));
 }
 
 #[test]
 fn request_alloc_matches_bump_ref() {
     struct CapturePtr<'a> {
         bump: &'a Bump,
-        same: Cell<bool>,
+        same: Rc<Cell<bool>>,
     }
 
     impl<'a> RoutedService<&'a Bump> for CapturePtr<'a> {
+        fn handles_path(&self, path: &str) -> bool {
+            path == ECHO_PATH
+        }
+
         async fn call<'c>(
             &'c self,
             path: &'c str,
@@ -388,18 +419,20 @@ fn request_alloc_matches_bump_ref() {
     }
 
     let bump = Bump::new();
+    let same = Rc::new(Cell::new(false));
     let svc = CapturePtr {
         bump: &bump,
-        same: Cell::new(false),
+        same: Rc::clone(&same),
     };
     let server = Server::builder()
         .request_allocator(&bump)
+        .local()
         .add_service(svc)
         .build();
 
     let framed = frame_point(&Point::new_in(&bump));
     let _ = server.handle(ECHO_PATH, Metadata::new(), &framed);
-    assert!(server.service().same.get());
+    assert!(same.get());
 }
 
 #[test]
@@ -437,6 +470,10 @@ fn bump_unary_on_calling_thread_without_send_bound() {
     }
 
     impl<'a> RoutedService<&'a Bump> for NotSendEcho {
+        fn handles_path(&self, path: &str) -> bool {
+            path == ECHO_PATH
+        }
+
         async fn call<'c>(
             &'c self,
             path: &'c str,
@@ -468,6 +505,7 @@ fn bump_unary_on_calling_thread_without_send_bound() {
 
     let bump = Bump::new();
     let server = Server::builder()
+        .local()
         .request_allocator(&bump)
         .add_service(NotSendEcho {
             _marker: PhantomData,
@@ -581,14 +619,265 @@ fn server_new_and_default_global_builder() {
     let reply = Point::<Global>::decode(decode_frame(&out.body).unwrap()).unwrap();
     assert_eq!((reply.x(), reply.y()), (13, 14));
 
-    // Calling `add_service` before `request_allocator(&bump)` also works.
+    // `Builder::local()` and `request_allocator(&bump)` compose in either order.
     let bump = Bump::new();
     let bump_server = Server::builder()
-        .add_service(PointEchoBumpToGlobal)
+        .local()
         .request_allocator(&bump)
+        .add_service(PointEchoBumpToGlobal)
         .build();
     let out = bump_server.handle(ECHO_PATH, Metadata::new(), &framed);
     assert_eq!(out.grpc_status_code(), Code::Ok);
     let reply = Point::<Global>::decode(decode_frame(&out.body).unwrap()).unwrap();
     assert_eq!((reply.x(), reply.y()), (6, 8));
+}
+
+const SCALE_PATH: &str = "/sample.PointMath/Scale";
+const NEGATE_PATH: &str = "/sample.PointMath/Negate";
+
+struct PointScaleService {
+    factor: i32,
+}
+
+impl<AReq> RoutedService<AReq> for PointScaleService
+where
+    AReq: Allocator + Clone,
+{
+    fn handles_path(&self, path: &str) -> bool {
+        path == SCALE_PATH
+    }
+
+    async fn call<'c>(
+        &'c self,
+        path: &'c str,
+        request_alloc: AReq,
+        metadata: Metadata,
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'c>,
+    ) -> Result<(), Status>
+    where
+        AReq: 'c,
+    {
+        if path != SCALE_PATH {
+            return invoke_unimplemented(path, writer).await;
+        }
+        let factor = self.factor;
+        invoke_unary::<_, Point<_>, Point<_>, _, _>(
+            request_alloc,
+            metadata,
+            chunks,
+            writer,
+            move |request| async move {
+                let alloc = request.alloc();
+                let inner = request.into_body();
+                let mut reply = Point::new_in(alloc);
+                *reply.x_mut() = inner.x() * factor;
+                *reply.y_mut() = inner.y() * factor;
+                Ok(Response::new(reply))
+            },
+        )
+        .await
+    }
+}
+
+struct PointNegateService;
+
+impl<AReq> RoutedService<AReq> for PointNegateService
+where
+    AReq: Allocator + Clone,
+{
+    fn handles_path(&self, path: &str) -> bool {
+        path == NEGATE_PATH
+    }
+
+    async fn call<'c>(
+        &'c self,
+        path: &'c str,
+        request_alloc: AReq,
+        metadata: Metadata,
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'c>,
+    ) -> Result<(), Status>
+    where
+        AReq: 'c,
+    {
+        if path != NEGATE_PATH {
+            return invoke_unimplemented(path, writer).await;
+        }
+        invoke_unary::<_, Point<_>, Point<_>, _, _>(
+            request_alloc,
+            metadata,
+            chunks,
+            writer,
+            |request| async move {
+                let alloc = request.alloc();
+                let inner = request.into_body();
+                let mut reply = Point::new_in(alloc);
+                *reply.x_mut() = -inner.x();
+                *reply.y_mut() = -inner.y();
+                Ok(Response::new(reply))
+            },
+        )
+        .await
+    }
+}
+
+#[test]
+fn multi_service_dispatch_global_fixed_type_and_dynamic_loop() {
+    let mut req = Point::new();
+    *req.x_mut() = 2;
+    *req.y_mut() = 5;
+    let framed = frame_point(&req);
+
+    // Adding services dynamically in a loop keeps the exact `Server<Global>` type
+    // without requiring `Clone` or `Debug` on individual service types.
+    let mut router = Server::builder()
+        .max_decoding_message_size(2048)
+        .into_router()
+        .add_service(PointEchoService);
+    for factor in [3, 99] {
+        // Second `PointScaleService` shares `SCALE_PATH`; first registration wins.
+        router = router.add_service(PointScaleService { factor });
+    }
+    router = router.add_service(PointNegateService);
+    let server: Server<Global> = router.build();
+
+    assert_eq!(server.service_count(), 4);
+    assert_eq!(server.max_decoding_message_size(), 2048);
+
+    fn assert_debug_send_sync<T: Debug + Send + Sync + 'static>(_: &T) {}
+    assert_debug_send_sync(&server);
+    assert!(format!("{server:?}").contains("service_count: 4"));
+
+    let echo_out = server.handle(ECHO_PATH, Metadata::new(), &framed);
+    assert_eq!(echo_out.grpc_status_code(), Code::Ok);
+    let echo_reply = Point::<Global>::decode(decode_frame(&echo_out.body).unwrap()).unwrap();
+    assert_eq!((echo_reply.x(), echo_reply.y()), (12, 15));
+
+    let ping_out = server.handle(PING_PATH, Metadata::new(), &framed);
+    assert_eq!(ping_out.grpc_status_code(), Code::Ok);
+    let ping_reply = Point::<Global>::decode(decode_frame(&ping_out.body).unwrap()).unwrap();
+    assert_eq!((ping_reply.x(), ping_reply.y()), (2, 0));
+
+    let scale_out = server.handle(SCALE_PATH, Metadata::new(), &framed);
+    assert_eq!(scale_out.grpc_status_code(), Code::Ok);
+    let scale_reply = Point::<Global>::decode(decode_frame(&scale_out.body).unwrap()).unwrap();
+    assert_eq!((scale_reply.x(), scale_reply.y()), (6, 15));
+
+    let negate_out = server.handle(NEGATE_PATH, Metadata::new(), &framed);
+    assert_eq!(negate_out.grpc_status_code(), Code::Ok);
+    let negate_reply = Point::<Global>::decode(decode_frame(&negate_out.body).unwrap()).unwrap();
+    assert_eq!((negate_reply.x(), negate_reply.y()), (-2, -5));
+
+    let unknown = server.handle("/sample.Unknown/Call", Metadata::new(), &framed);
+    assert_eq!(unknown.grpc_status_code(), Code::Unimplemented);
+}
+
+#[test]
+fn multi_service_dispatch_bump_mixed_response_allocs() {
+    let mut bump = Bump::new();
+    let mut req = Point::new_in(&bump);
+    *req.x_mut() = 3;
+    *req.y_mut() = 7;
+    let framed = frame_point(&req);
+    drop(req);
+
+    // Both services share `AReq = &Bump` while using different response
+    // allocators (`Global` in `PointEchoBumpToGlobal`, `&Bump` in `PointScaleService`).
+    let server = Server::builder()
+        .request_allocator(&bump)
+        .local()
+        .add_service(PointEchoBumpToGlobal)
+        .add_service(PointScaleService { factor: 10 })
+        .build();
+    assert_eq!(server.service_count(), 2);
+
+    let echo_out = server.handle(ECHO_PATH, Metadata::new(), &framed);
+    assert_eq!(echo_out.grpc_status_code(), Code::Ok);
+    let echo_body = echo_out.body.clone();
+
+    let scale_out = server.handle(SCALE_PATH, Metadata::new(), &framed);
+    assert_eq!(scale_out.grpc_status_code(), Code::Ok);
+    let scale_body = scale_out.body.clone();
+
+    let unknown = server.handle(NEGATE_PATH, Metadata::new(), &framed);
+    assert_eq!(unknown.grpc_status_code(), Code::Unimplemented);
+
+    drop(server);
+    bump.reset();
+
+    let echo_reply = Point::<Global>::decode(decode_frame(&echo_body).unwrap()).unwrap();
+    assert_eq!((echo_reply.x(), echo_reply.y()), (6, 14));
+    let scale_reply = Point::<Global>::decode(decode_frame(&scale_body).unwrap()).unwrap();
+    assert_eq!((scale_reply.x(), scale_reply.y()), (30, 70));
+}
+
+#[test]
+fn multi_service_optional_service_and_empty_router() {
+    let mut req = Point::new();
+    *req.x_mut() = 4;
+    *req.y_mut() = 9;
+    let framed = frame_point(&req);
+
+    let build_server = |enable_scale: bool, enable_negate: bool| -> Server<Global> {
+        Server::builder()
+            .add_optional_service(enable_scale.then_some(PointScaleService { factor: 2 }))
+            .add_optional_service(enable_negate.then_some(PointNegateService))
+            .build()
+    };
+
+    let both_on = build_server(true, true);
+    assert_eq!(both_on.service_count(), 2);
+    assert_eq!(
+        both_on
+            .handle(SCALE_PATH, Metadata::new(), &framed)
+            .grpc_status_code(),
+        Code::Ok
+    );
+    assert_eq!(
+        both_on
+            .handle(NEGATE_PATH, Metadata::new(), &framed)
+            .grpc_status_code(),
+        Code::Ok
+    );
+
+    let only_negate = build_server(false, true);
+    assert_eq!(only_negate.service_count(), 1);
+    assert_eq!(
+        only_negate
+            .handle(SCALE_PATH, Metadata::new(), &framed)
+            .grpc_status_code(),
+        Code::Unimplemented
+    );
+    let negate_out = only_negate.handle(NEGATE_PATH, Metadata::new(), &framed);
+    assert_eq!(negate_out.grpc_status_code(), Code::Ok);
+    let reply = Point::<Global>::decode(decode_frame(&negate_out.body).unwrap()).unwrap();
+    assert_eq!((reply.x(), reply.y()), (-4, -9));
+
+    // Zero registered services cleanly returns `Unimplemented` for every path.
+    let both_off = build_server(false, false);
+    assert_eq!(both_off.service_count(), 0);
+    assert_eq!(
+        both_off
+            .handle(SCALE_PATH, Metadata::new(), &framed)
+            .grpc_status_code(),
+        Code::Unimplemented
+    );
+    assert_eq!(
+        both_off
+            .handle(NEGATE_PATH, Metadata::new(), &framed)
+            .grpc_status_code(),
+        Code::Unimplemented
+    );
+
+    let empty = Server::builder()
+        .add_optional_service(None::<PointScaleService>)
+        .build();
+    assert_eq!(empty.service_count(), 0);
+    assert_eq!(
+        empty
+            .handle(SCALE_PATH, Metadata::new(), &framed)
+            .grpc_status_code(),
+        Code::Unimplemented
+    );
 }

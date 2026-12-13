@@ -9,6 +9,10 @@ use ::std::boxed::Box;
 struct Echo;
 
 impl<'a> RoutedService<&'a Bump> for Echo {
+    fn handles_path(&self, _path: &str) -> bool {
+        true
+    }
+
     async fn call<'c>(
         &'c self,
         _path: &'c str,

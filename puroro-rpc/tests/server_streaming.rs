@@ -20,6 +20,10 @@ impl<AReq> RoutedService<AReq> for PointStreamService
 where
     AReq: Allocator + Clone,
 {
+    fn handles_path(&self, path: &str) -> bool {
+        path == STREAM_PATH
+    }
+
     async fn call<'c>(
         &'c self,
         path: &'c str,
@@ -58,6 +62,10 @@ where
 struct PointStreamBumpToGlobal;
 
 impl<'a> RoutedService<&'a Bump> for PointStreamBumpToGlobal {
+    fn handles_path(&self, path: &str) -> bool {
+        path == STREAM_PATH
+    }
+
     async fn call<'c>(
         &'c self,
         path: &'c str,
@@ -162,6 +170,7 @@ fn server_streaming_bump_request_global_response() {
     assert_eq!(out.grpc_status_code(), Code::Ok);
     let body = out.body.clone();
     drop(req);
+    drop(server);
     bump.reset();
 
     let replies = decode_point_stream(&body);
