@@ -26,6 +26,7 @@ const GRPC_CONTENT_TYPE: &str = "application/grpc";
 ///
 /// Not the first-class transport surface — dial/`h2` only. Speaks framed bytes;
 /// choose `A` when encoding the request and when decoding responses.
+#[derive(Debug, Clone)]
 pub struct Channel {
     sender: SendRequest<Bytes>,
     max_decoding_message_size: usize,

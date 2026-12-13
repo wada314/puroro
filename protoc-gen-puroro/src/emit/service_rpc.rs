@@ -132,6 +132,29 @@ pub(super) fn render_rpc_service_items(
                 }
             }
 
+            impl<T, AResp> ::core::clone::Clone for #server_ident <T, AResp>
+            where
+                T: ::core::clone::Clone,
+            {
+                fn clone(&self) -> Self {
+                    Self {
+                        inner: ::core::clone::Clone::clone(&self.inner),
+                        _response_alloc: ::core::marker::PhantomData,
+                    }
+                }
+            }
+
+            impl<T, AResp> ::core::fmt::Debug for #server_ident <T, AResp>
+            where
+                T: ::core::fmt::Debug,
+            {
+                fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    f.debug_struct(stringify!(#server_ident))
+                        .field("inner", &self.inner)
+                        .finish()
+                }
+            }
+
             impl<AReq, AResp, T> ::puroro_rpc::RoutedService<AReq> for #server_ident <T, AResp>
             where
                 AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
@@ -167,6 +190,7 @@ pub(super) fn render_rpc_service_items(
             /// Requires a `puroro-rpc` dependency with feature `h2`. Request and
             /// response allocators are independent (`AReq` / `AResp`); pass the
             /// response allocator into each call (`Global` or `&Bump`).
+            #[derive(::core::clone::Clone, ::core::fmt::Debug)]
             pub struct #client_ident {
                 channel: ::puroro_rpc::h2::Channel,
             }
