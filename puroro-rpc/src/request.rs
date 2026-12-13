@@ -8,16 +8,17 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// Request body that carries a cloneable message allocator (`AReq`).
+/// Shared properties of an inbound [`Request`] body.
 ///
-/// Implemented for any decoded [`Message`] (with `Alloc: Clone`) and for
-/// [`Streaming`]`<M>`, so [`Request::alloc`] works uniformly across unary,
-/// server-streaming, client-streaming, and bidi handlers.
-pub trait RequestAlloc: sealed::Sealed {
+/// Sealed and implemented for any decoded [`Message`] (with `Alloc: Clone`) and
+/// for [`Streaming`]`<M>`, so [`Request::alloc`] (and any future body-level
+/// helpers) works uniformly across unary, server-streaming, client-streaming,
+/// and bidi handlers.
+pub trait RequestBody: sealed::Sealed {
     type Alloc;
 
     /// Clones the allocator associated with this request body.
-    fn request_alloc(&self) -> Self::Alloc;
+    fn alloc(&self) -> Self::Alloc;
 }
 
 impl<M> sealed::Sealed for M
@@ -27,14 +28,14 @@ where
 {
 }
 
-impl<M> RequestAlloc for M
+impl<M> RequestBody for M
 where
     M: Message,
     M::Alloc: Clone,
 {
     type Alloc = M::Alloc;
 
-    fn request_alloc(&self) -> Self::Alloc {
+    fn alloc(&self) -> Self::Alloc {
         self.allocator().clone()
     }
 }
@@ -46,15 +47,15 @@ where
 {
 }
 
-impl<M> RequestAlloc for Streaming<M>
+impl<M> RequestBody for Streaming<M>
 where
     M: Message,
     M::Alloc: Clone,
 {
     type Alloc = M::Alloc;
 
-    fn request_alloc(&self) -> Self::Alloc {
-        self.alloc()
+    fn alloc(&self) -> Self::Alloc {
+        Streaming::alloc(self)
     }
 }
 
@@ -105,10 +106,10 @@ impl<T> Request<T> {
 
 impl<T> Request<T>
 where
-    T: RequestAlloc,
+    T: RequestBody,
 {
     /// Clones the allocator stored on the request message or request stream.
     pub fn alloc(&self) -> T::Alloc {
-        self.body.request_alloc()
+        self.body.alloc()
     }
 }
