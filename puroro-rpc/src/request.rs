@@ -65,20 +65,20 @@ where
 #[derive(Debug)]
 pub struct Request<T> {
     metadata: Metadata,
-    message: T,
+    body: T,
 }
 
 impl<T> Request<T> {
     /// Builds a request from an already-prepared body.
-    pub fn from_parts(metadata: Metadata, message: T) -> Self {
-        Self { metadata, message }
+    pub fn from_parts(metadata: Metadata, body: T) -> Self {
+        Self { metadata, body }
     }
 
     /// Client-side helper with empty metadata.
-    pub fn new(message: T) -> Self {
+    pub fn new(body: T) -> Self {
         Self {
             metadata: Metadata::new(),
-            message,
+            body,
         }
     }
 
@@ -91,15 +91,15 @@ impl<T> Request<T> {
     }
 
     pub fn get_ref(&self) -> &T {
-        &self.message
+        &self.body
     }
 
     pub fn get_mut(&mut self) -> &mut T {
-        &mut self.message
+        &mut self.body
     }
 
     pub fn into_inner(self) -> T {
-        self.message
+        self.body
     }
 }
 
@@ -109,6 +109,6 @@ where
 {
     /// Clones the allocator stored on the request message or request stream.
     pub fn alloc(&self) -> T::Alloc {
-        self.message.request_alloc()
+        self.body.request_alloc()
     }
 }
