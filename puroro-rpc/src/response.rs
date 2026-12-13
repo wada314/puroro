@@ -52,21 +52,6 @@ impl<T> Response<T> {
         self.body
     }
 
-    /// Alias for [`body`](Self::body).
-    pub fn get_ref(&self) -> &T {
-        self.body()
-    }
-
-    /// Alias for [`body_mut`](Self::body_mut).
-    pub fn get_mut(&mut self) -> &mut T {
-        self.body_mut()
-    }
-
-    /// Alias for [`into_body`](Self::into_body).
-    pub fn into_inner(self) -> T {
-        self.into_body()
-    }
-
     /// Transforms the response body while preserving its metadata.
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Response<U> {
         Response {
@@ -97,7 +82,6 @@ mod tests {
         let resp = Response::from_parts(metadata, 99_i32);
         assert_eq!(resp.metadata().get("x-resp-id").unwrap(), "xyz-789");
         assert_eq!(*resp.body(), 99);
-        assert_eq!(*resp.get_ref(), 99);
 
         let (md, body) = resp.into_parts();
         assert_eq!(md.get("x-resp-id").unwrap(), "xyz-789");
@@ -105,17 +89,15 @@ mod tests {
     }
 
     #[test]
-    fn symmetric_accessors_and_into_inner() {
+    fn body_accessors_and_from() {
         let mut resp = Response::new(10_i32);
         *resp.body_mut() += 5;
-        assert_eq!(*resp.get_ref(), 15);
-        *resp.get_mut() *= 2;
-        assert_eq!(*resp.body(), 30);
-        assert_eq!(resp.into_body(), 30);
+        assert_eq!(*resp.body(), 15);
+        assert_eq!(resp.into_body(), 15);
 
         let resp = Response::from(7_i32);
         assert!(resp.metadata().as_header_map().is_empty());
-        assert_eq!(resp.into_inner(), 7);
+        assert_eq!(resp.into_body(), 7);
     }
 
     #[test]
@@ -139,10 +121,10 @@ mod tests {
         let mut resp: Response<Point<&Bump>> = point.into();
         resp.metadata_mut().insert_str("x-alloc", "bump").unwrap();
         assert_eq!(resp.body().x(), 5);
-        assert_eq!(resp.get_ref().y(), 6);
+        assert_eq!(resp.body().y(), 6);
 
         *resp.body_mut().x_mut() = 50;
-        *resp.get_mut().y_mut() = 60;
+        *resp.body_mut().y_mut() = 60;
 
         let mapped = resp.map(|p| {
             let mut doubled = Point::new_in(&bump);

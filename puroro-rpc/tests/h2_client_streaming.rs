@@ -46,7 +46,7 @@ impl RoutedService<Global> for PointSumService {
 async fn sum_points(
     request: Request<Streaming<Point<Global>>>,
 ) -> Result<Response<Point<Global>>, Status> {
-    let mut inbound = request.into_inner();
+    let mut inbound = request.into_body();
     let mut x = 0;
     let mut y = 0;
     while let Some(item) = inbound.next().await {

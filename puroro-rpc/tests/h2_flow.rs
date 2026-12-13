@@ -204,7 +204,7 @@ impl RoutedService<Global> for FloodService {
             chunks,
             writer,
             |request| async move {
-                let mut inbound = request.into_inner();
+                let mut inbound = request.into_body();
                 ::tokio::spawn(async move {
                     while inbound.next().await.is_some() {}
                     if let Some(drained) = drained {

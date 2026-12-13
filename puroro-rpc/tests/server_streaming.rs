@@ -41,7 +41,7 @@ where
             writer,
             |request| async move {
                 let alloc = request.alloc();
-                let inner = request.into_inner();
+                let inner = request.into_body();
                 let messages = (0..3).map(move |i| {
                     let mut reply = Point::new_in(alloc.clone());
                     *reply.x_mut() = inner.x() + i;
@@ -78,7 +78,7 @@ impl<'a> RoutedService<&'a Bump> for PointStreamBumpToGlobal {
             chunks,
             writer,
             |request| async move {
-                let inner = request.into_inner();
+                let inner = request.into_body();
                 let messages = (0..3).map(move |i| {
                     let mut reply = Point::new();
                     *reply.x_mut() = inner.x() * 2 + i;

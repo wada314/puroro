@@ -108,21 +108,6 @@ impl<T> Request<T> {
         self.body
     }
 
-    /// Alias for [`body`](Self::body).
-    pub fn get_ref(&self) -> &T {
-        self.body()
-    }
-
-    /// Alias for [`body_mut`](Self::body_mut).
-    pub fn get_mut(&mut self) -> &mut T {
-        self.body_mut()
-    }
-
-    /// Alias for [`into_body`](Self::into_body).
-    pub fn into_inner(self) -> T {
-        self.into_body()
-    }
-
     /// Transforms the request body while preserving its metadata.
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Request<U> {
         Request {
@@ -163,7 +148,6 @@ mod tests {
         let req = Request::from_parts(metadata, 42_i32);
         assert_eq!(req.metadata().get("x-trace-id").unwrap(), "abc-123");
         assert_eq!(*req.body(), 42);
-        assert_eq!(*req.get_ref(), 42);
 
         let (md, body) = req.into_parts();
         assert_eq!(md.get("x-trace-id").unwrap(), "abc-123");
@@ -171,17 +155,15 @@ mod tests {
     }
 
     #[test]
-    fn symmetric_accessors_and_into_body() {
+    fn body_accessors_and_from() {
         let mut req = Request::new(10_i32);
         *req.body_mut() += 5;
-        assert_eq!(*req.get_ref(), 15);
-        *req.get_mut() *= 2;
-        assert_eq!(*req.body(), 30);
-        assert_eq!(req.into_body(), 30);
+        assert_eq!(*req.body(), 15);
+        assert_eq!(req.into_body(), 15);
 
         let req = Request::from(7_i32);
         assert!(req.metadata().as_header_map().is_empty());
-        assert_eq!(req.into_inner(), 7);
+        assert_eq!(req.into_body(), 7);
     }
 
     #[test]
@@ -205,10 +187,10 @@ mod tests {
         let mut req: Request<Point<&Bump>> = point.into();
         req.metadata_mut().insert_str("x-alloc", "bump").unwrap();
         assert_eq!(req.body().x(), 3);
-        assert_eq!(req.get_ref().y(), 4);
+        assert_eq!(req.body().y(), 4);
 
         *req.body_mut().x_mut() = 30;
-        *req.get_mut().y_mut() = 40;
+        *req.body_mut().y_mut() = 40;
 
         let alloc = req.alloc();
         let mapped = req.map(|p| {
