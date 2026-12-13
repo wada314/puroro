@@ -89,8 +89,8 @@ mod rpc_stubs {
         ) -> Result<Response<HelloReply<Global>>, Status> {
             let mut inbound = request.into_inner();
             let mut names = Vec::new();
-            while let Some(item) = inbound.next().await {
-                names.push(item?.name().to_owned());
+            while let Some(msg) = inbound.message().await? {
+                names.push(msg.name().to_owned());
             }
             let mut reply = HelloReply::new();
             reply

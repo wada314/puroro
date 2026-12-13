@@ -20,7 +20,7 @@ use crate::status::{Code, Status};
 use crate::unary::UnaryOutcome;
 use ::allocator_api2::alloc::Allocator;
 use ::bytes::{Bytes, BytesMut};
-use ::core::future::Future;
+use ::core::future::{Future, poll_fn};
 use ::core::pin::Pin;
 use ::core::pin::pin;
 use ::core::task::{Context, Poll};
@@ -101,6 +101,53 @@ where
         self.alloc.clone()
     }
 
+    /// Awaits the next decoded message from this stream.
+    ///
+    /// Returns `Ok(Some(msg))` for each frame, `Ok(None)` on clean end-of-stream,
+    /// or `Err(status)` on a decode or transport failure (after which subsequent
+    /// calls return `Ok(None)`). Unlike [`Stream::poll_next`], this does not
+    /// require importing `futures::StreamExt` or pinning the stream.
+    pub async fn message(&mut self) -> Result<Option<M>, Status> {
+        poll_fn(|cx| self.poll_next_inner(cx)).await.transpose()
+    }
+
+    fn poll_next_inner(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<M, Status>>> {
+        if self.done {
+            return Poll::Ready(None);
+        }
+        loop {
+            match self.decode_one() {
+                Ok(Some(msg)) => return Poll::Ready(Some(Ok(msg))),
+                Ok(None) => {}
+                Err(status) => {
+                    self.done = true;
+                    return Poll::Ready(Some(Err(status)));
+                }
+            }
+
+            match Pin::new(&mut self.chunks).poll_next(cx) {
+                Poll::Ready(Some(Ok(chunk))) => {
+                    self.buf.extend_from_slice(&chunk);
+                }
+                Poll::Ready(Some(Err(status))) => {
+                    self.done = true;
+                    return Poll::Ready(Some(Err(status)));
+                }
+                Poll::Ready(None) => {
+                    self.done = true;
+                    if self.buf.is_empty() {
+                        return Poll::Ready(None);
+                    }
+                    return Poll::Ready(Some(Err(Status::new(
+                        Code::Internal,
+                        "truncated gRPC frame at end of stream",
+                    ))));
+                }
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+
     fn decode_one(&mut self) -> Result<Option<M>, Status> {
         if self.buf.len() < HEADER_LEN {
             return Ok(None);
@@ -149,40 +196,7 @@ where
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = unsafe { self.get_unchecked_mut() };
-        if this.done {
-            return Poll::Ready(None);
-        }
-        loop {
-            match this.decode_one() {
-                Ok(Some(msg)) => return Poll::Ready(Some(Ok(msg))),
-                Ok(None) => {}
-                Err(status) => {
-                    this.done = true;
-                    return Poll::Ready(Some(Err(status)));
-                }
-            }
-
-            match Pin::new(&mut this.chunks).poll_next(cx) {
-                Poll::Ready(Some(Ok(chunk))) => {
-                    this.buf.extend_from_slice(&chunk);
-                }
-                Poll::Ready(Some(Err(status))) => {
-                    this.done = true;
-                    return Poll::Ready(Some(Err(status)));
-                }
-                Poll::Ready(None) => {
-                    this.done = true;
-                    if this.buf.is_empty() {
-                        return Poll::Ready(None);
-                    }
-                    return Poll::Ready(Some(Err(Status::new(
-                        Code::Internal,
-                        "truncated gRPC frame at end of stream",
-                    ))));
-                }
-                Poll::Pending => return Poll::Pending,
-            }
-        }
+        this.poll_next_inner(cx)
     }
 }
 
