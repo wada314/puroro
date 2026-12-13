@@ -376,6 +376,14 @@ paths.
   short experimental note (full-path vs glob, `GreeterClient::new(Channel)`,
   allocator matrix, open-stream bidi). Tonic section stays “no custom alloc on
   tonic stubs”.
+- **Ergonomics backlog (parallelizable PRs).** Small API and codegen usability
+  items (client `connect`, `Status` constructors, `Request`/`Response`
+  `into_parts`, `Metadata` helpers, multi-service `add_service`, `serve_h2_io` /
+  shutdown, keyword escaping, stale docstrings) are tracked in
+  [`puroro-rpc-ergonomics.md`](puroro-rpc-ergonomics.md) with a file-conflict
+  matrix for parallel execution. Items 1.1–1.4 (`Clone`/`Debug`, relaxed
+  streaming response `Send` bounds, `Streaming::alloc`/`RequestBody`,
+  `Streaming::message`) landed in #204–#207.
 - **crates.io cut for `puroro-rpc`.** Generated manifests use a git dependency
   today (`publish = false`); switch to a version dep when published.
 
