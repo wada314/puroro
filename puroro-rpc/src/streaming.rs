@@ -96,6 +96,11 @@ where
         self
     }
 
+    /// Clones the allocator used to decode messages from this stream.
+    pub fn alloc(&self) -> M::Alloc {
+        self.alloc.clone()
+    }
+
     fn decode_one(&mut self) -> Result<Option<M>, Status> {
         if self.buf.len() < HEADER_LEN {
             return Ok(None);

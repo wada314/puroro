@@ -1,7 +1,62 @@
 //! Inbound RPC request wrapper.
 
 use crate::metadata::Metadata;
+use crate::streaming::Streaming;
 use ::puroro::Message;
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// Request body that carries a cloneable message allocator (`AReq`).
+///
+/// Implemented for any decoded [`Message`] (with `Alloc: Clone`) and for
+/// [`Streaming`]`<M>`, so [`Request::alloc`] works uniformly across unary,
+/// server-streaming, client-streaming, and bidi handlers.
+pub trait RequestAlloc: sealed::Sealed {
+    type Alloc;
+
+    /// Clones the allocator associated with this request body.
+    fn request_alloc(&self) -> Self::Alloc;
+}
+
+impl<M> sealed::Sealed for M
+where
+    M: Message,
+    M::Alloc: Clone,
+{
+}
+
+impl<M> RequestAlloc for M
+where
+    M: Message,
+    M::Alloc: Clone,
+{
+    type Alloc = M::Alloc;
+
+    fn request_alloc(&self) -> Self::Alloc {
+        self.allocator().clone()
+    }
+}
+
+impl<M> sealed::Sealed for Streaming<M>
+where
+    M: Message,
+    M::Alloc: Clone,
+{
+}
+
+impl<M> RequestAlloc for Streaming<M>
+where
+    M: Message,
+    M::Alloc: Clone,
+{
+    type Alloc = M::Alloc;
+
+    fn request_alloc(&self) -> Self::Alloc {
+        self.alloc()
+    }
+}
 
 /// An inbound RPC request: call metadata plus a body.
 ///
@@ -48,13 +103,12 @@ impl<T> Request<T> {
     }
 }
 
-impl<M> Request<M>
+impl<T> Request<T>
 where
-    M: Message,
-    M::Alloc: Clone,
+    T: RequestAlloc,
 {
-    /// Clones the allocator stored on the request message.
-    pub fn alloc(&self) -> M::Alloc {
-        self.message.allocator().clone()
+    /// Clones the allocator stored on the request message or request stream.
+    pub fn alloc(&self) -> T::Alloc {
+        self.message.request_alloc()
     }
 }
