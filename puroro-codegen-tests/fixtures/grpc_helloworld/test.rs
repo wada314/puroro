@@ -342,6 +342,97 @@ mod rpc_stubs {
 
         ::tokio::join!(server_task, client_task);
     }
+
+    #[::tokio::test(flavor = "current_thread")]
+    async fn typed_client_streaming_accepts_non_send_non_static_response_alloc() {
+        use ::allocator_api2::alloc::{AllocError, Allocator, Layout};
+        use ::core::marker::PhantomData;
+        use ::core::ptr::NonNull;
+        use ::std::rc::Rc;
+
+        #[derive(Clone)]
+        struct LocalAlloc<'a> {
+            _anchor: &'a (),
+            _not_send: PhantomData<Rc<()>>,
+        }
+
+        // SAFETY: delegates directly to `Global`.
+        unsafe impl Allocator for LocalAlloc<'_> {
+            fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+                Global.allocate(layout)
+            }
+
+            unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+                unsafe { Global.deallocate(ptr, layout) }
+            }
+        }
+
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        let server = Server::builder()
+            .request_allocator(Global)
+            .add_service(GreeterServer::new(TestGreeter))
+            .build();
+
+        let server_task = async move {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            h2::serve_h2_connection(&server, tcp)
+                .await
+                .expect("serve");
+        };
+
+        let client_task = async move {
+            let channel = Channel::connect(format!("http://{addr}"))
+                .await
+                .expect("connect");
+            let client = GreeterClient::new(channel);
+            let scope_anchor = ();
+            let alloc = LocalAlloc {
+                _anchor: &scope_anchor,
+                _not_send: PhantomData,
+            };
+
+            let mut req = HelloRequest::new();
+            req.name_mut().push_str("local");
+            let mut stream = client
+                .say_hello_stream(Request::new(req), alloc.clone())
+                .await
+                .expect("SayHelloStream")
+                .into_body();
+            let mut replies = Vec::new();
+            while let Some(item) = stream.next().await {
+                replies.push(item.expect("item").message().to_owned());
+            }
+            assert_eq!(
+                replies,
+                ["Hello local #1", "Hello local #2", "Hello local #3"]
+            );
+
+            let (req_tx, req_rx) = mpsc::unbounded();
+            let mut chat = client
+                .chat(Request::new(req_rx), alloc)
+                .await
+                .expect("Chat")
+                .into_body();
+            let first = chat.next().await.expect("first").expect("ok");
+            assert_eq!(first.message(), "hello-first");
+            let mut follow = HelloRequest::new();
+            follow.name_mut().push_str("arena");
+            req_tx
+                .unbounded_send(Ok(follow))
+                .expect("send follow-up");
+            let second = chat.next().await.expect("second").expect("ok");
+            assert_eq!(second.message(), "echo:arena");
+            drop(req_tx);
+            assert!(chat.next().await.is_none());
+            drop(chat);
+            drop(client);
+        };
+
+        ::tokio::join!(server_task, client_task);
+    }
 }
 
 #[cfg(feature = "tonic")]

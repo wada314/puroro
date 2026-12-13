@@ -258,8 +258,7 @@ fn push_method(
                 >
                 where
                     AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
-                    AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone + ::std::marker::Send + 'static,
-                    #resp_path <AResp>: ::std::marker::Send,
+                    AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
                 {
                     self.channel
                         .call_server_streaming(#grpc_path, request, response_alloc)
@@ -358,8 +357,7 @@ fn push_method(
                         + 'static,
                     AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
                     #req_path <AReq>: ::std::marker::Send + 'static,
-                    AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone + ::std::marker::Send + 'static,
-                    #resp_path <AResp>: ::std::marker::Send,
+                    AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
                 {
                     self.channel
                         .call_bidi(#grpc_path, request, response_alloc)

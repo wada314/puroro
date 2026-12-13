@@ -47,6 +47,9 @@ impl Channel {
     }
 
     /// Encode `request`, send one RPC, decode response frames as they arrive.
+    ///
+    /// Response messages are decoded on the calling task, so `Resp` and
+    /// `Resp::Alloc` are not required to be `Send` or `'static` (`&Bump` works).
     pub async fn call_server_streaming<Req, Resp>(
         &self,
         path: &str,
@@ -56,8 +59,8 @@ impl Channel {
     where
         Req: Message,
         Req::Alloc: Clone,
-        Resp: Message + Send + 'static,
-        Resp::Alloc: Clone + Send + 'static,
+        Resp: Message,
+        Resp::Alloc: Clone,
     {
         let metadata = request.metadata().clone();
         let message = request.into_inner();
@@ -239,6 +242,10 @@ impl Channel {
     /// Bidirectional streaming: send each request message as it arrives, receive
     /// response messages as each frame arrives. Request half-close happens when
     /// `requests` ends.
+    ///
+    /// The request half is sent on a spawned task (`Req` / `ReqStream: Send + 'static`).
+    /// Response messages are decoded on the calling task, so `Resp` and
+    /// `Resp::Alloc` are not required to be `Send` or `'static` (`&Bump` works).
     pub async fn call_bidi<ReqStream, Req, Resp>(
         &self,
         path: &str,
@@ -249,8 +256,8 @@ impl Channel {
         ReqStream: Stream<Item = Result<Req, Status>> + Send + 'static,
         Req: Message + Send + 'static,
         Req::Alloc: Clone,
-        Resp: Message + Send + 'static,
-        Resp::Alloc: Clone + Send + 'static,
+        Resp: Message,
+        Resp::Alloc: Clone,
     {
         let metadata = request.metadata().clone();
         let requests = request.into_inner();
