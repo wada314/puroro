@@ -550,3 +550,45 @@ fn serve_mock_incoming_writes_trailers() {
     let reply = Point::<Global>::decode(decode_frame(&out.body).unwrap()).unwrap();
     assert_eq!((reply.x(), reply.y()), (11, 12));
 }
+
+#[test]
+fn server_new_and_default_global_builder() {
+    let mut req = Point::new();
+    *req.x_mut() = 3;
+    *req.y_mut() = 4;
+    let framed = frame_point(&req);
+
+    // Shorthand constructor using Global allocator + defaults.
+    let server = Server::new(PointEchoService);
+    assert_eq!(
+        server.max_decoding_message_size(),
+        ::puroro_rpc::DEFAULT_MAX_DECODING_MESSAGE_SIZE
+    );
+    let out = server.handle(ECHO_PATH, Metadata::new(), &framed);
+    assert_eq!(out.grpc_status_code(), Code::Ok);
+    let reply = Point::<Global>::decode(decode_frame(&out.body).unwrap()).unwrap();
+    assert_eq!((reply.x(), reply.y()), (13, 14));
+
+    // Builder without calling `request_allocator(Global)` explicitly.
+    let custom_limit = 1024;
+    let server = Server::builder()
+        .max_decoding_message_size(custom_limit)
+        .add_service(PointEchoService)
+        .build();
+    assert_eq!(server.max_decoding_message_size(), custom_limit);
+    let out = server.handle(ECHO_PATH, Metadata::new(), &framed);
+    assert_eq!(out.grpc_status_code(), Code::Ok);
+    let reply = Point::<Global>::decode(decode_frame(&out.body).unwrap()).unwrap();
+    assert_eq!((reply.x(), reply.y()), (13, 14));
+
+    // Calling `add_service` before `request_allocator(&bump)` also works.
+    let bump = Bump::new();
+    let bump_server = Server::builder()
+        .add_service(PointEchoBumpToGlobal)
+        .request_allocator(&bump)
+        .build();
+    let out = bump_server.handle(ECHO_PATH, Metadata::new(), &framed);
+    assert_eq!(out.grpc_status_code(), Code::Ok);
+    let reply = Point::<Global>::decode(decode_frame(&out.body).unwrap()).unwrap();
+    assert_eq!((reply.x(), reply.y()), (6, 8));
+}

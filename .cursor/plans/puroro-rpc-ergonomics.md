@@ -39,6 +39,9 @@ implement them as independent, parallel PRs.
   `Response<T>`, unified body accessors on `body` / `body_mut` / `into_body`
   (removing `get_ref` / `get_mut` / `into_inner` aliases), and replaced
   `Metadata` clones in `puroro-rpc/src/h2/call.rs` with `into_parts()`.
+- **E5a (#210):** Added `Server::new(service)`, defaulted `Builder`'s request
+  allocator to `Global`, and allowed `Builder::request_allocator` before or
+  after `add_service`.
 
 ---
 
@@ -106,16 +109,7 @@ implement them as independent, parallel PRs.
 
 ### E5. `Server::builder()` convenience and multi-service registration
 
-Can be split into two PRs (**E5a** first, then **E5b**):
-
-- **E5a — `Global` shortcut / flexible builder:**
-  - **Primary files:** `puroro-rpc/src/server.rs`
-  - **Changes:** Add a `Global` convenience constructor (e.g.
-    `Server::new(service)` returning `Server<Global, S>`, or allowing
-    `Builder::add_service` without forcing `request_allocator(Global)` first).
-    Keep `Server::builder().request_allocator(A).add_service(S).build()` working
-    unchanged.
-  - **Tests:** Unit test in `puroro-rpc/tests/unary_alloc.rs`.
+- **E5a — `Global` shortcut / flexible builder:** **Done (#210).**
 
 - **E5b — Multi-service routing (`add_service` chaining):**
   - **Primary files:** `puroro-rpc/src/server.rs`, `puroro-rpc/src/service.rs`,
@@ -189,5 +183,4 @@ implemented and merged in parallel with zero merge conflicts:
 | Group | Items | Touched files |
 |---|---|---|
 | Fully disjoint (run in parallel freely) | **E2**, **E4**, **E6**, **E8** | `status.rs` / `metadata.rs` / `h2.rs`+`h2/server.rs`+`h2/conn_mux.rs` / `unary.rs`+`service.rs` |
-| Disjoint from above (1 file) | **E5a** | `server.rs` |
 | Shared codegen (`service_rpc.rs`) | **E1**, **E7**, **E5b** | All touch `protoc-gen-puroro/src/emit/service_rpc.rs` (and **E5b** also touches `server.rs` + `service.rs`). Implement sequentially or rebase after the first lands. |
