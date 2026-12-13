@@ -104,6 +104,7 @@ pub(super) fn render_rpc_service_items(
             /// type parameter on the `RoutedService` impl. Prefer [`Self::new`]
             /// when responses use [`::allocator_api2::alloc::Global`]; use
             /// [`Self::with_response_alloc`] for a different `AResp`.
+            #[derive(::core::clone::Clone, ::core::fmt::Debug)]
             pub struct #server_ident <T, AResp = ::allocator_api2::alloc::Global> {
                 inner: T,
                 _response_alloc: ::core::marker::PhantomData<fn() -> AResp>,
@@ -129,29 +130,6 @@ pub(super) fn render_rpc_service_items(
 
                 pub fn get_ref(&self) -> &T {
                     &self.inner
-                }
-            }
-
-            impl<T, AResp> ::core::clone::Clone for #server_ident <T, AResp>
-            where
-                T: ::core::clone::Clone,
-            {
-                fn clone(&self) -> Self {
-                    Self {
-                        inner: ::core::clone::Clone::clone(&self.inner),
-                        _response_alloc: ::core::marker::PhantomData,
-                    }
-                }
-            }
-
-            impl<T, AResp> ::core::fmt::Debug for #server_ident <T, AResp>
-            where
-                T: ::core::fmt::Debug,
-            {
-                fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                    f.debug_struct(stringify!(#server_ident))
-                        .field("inner", &self.inner)
-                        .finish()
                 }
             }
 

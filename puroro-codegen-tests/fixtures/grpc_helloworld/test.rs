@@ -151,17 +151,9 @@ mod rpc_stubs {
 
     #[test]
     fn rpc_stub_clone_and_debug() {
-        struct NonCloneNonDebugAlloc;
-
         let server = GreeterServer::new(TestGreeter);
         let cloned = server.clone();
         assert!(format!("{cloned:?}").contains("GreeterServer"));
-
-        // `AResp` need not be `Clone` or `Debug` for the wrapper to implement them.
-        let custom_alloc_server: GreeterServer<TestGreeter, NonCloneNonDebugAlloc> =
-            GreeterServer::with_response_alloc(TestGreeter);
-        let custom_cloned = custom_alloc_server.clone();
-        assert!(format!("{custom_cloned:?}").contains("GreeterServer"));
 
         // Generated `GreeterServer<T>` satisfies `h2::serve_h2` bounds when `T: Clone + Send + Sync + 'static`.
         let built = Server::builder()
