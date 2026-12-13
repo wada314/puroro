@@ -20,6 +20,7 @@ pub(super) struct H2GrpcWriter {
     respond: Option<SendResponse<Bytes>>,
     send: Option<SendStream<Bytes>>,
     headers_sent: bool,
+    finished: bool,
 }
 
 impl H2GrpcWriter {
@@ -28,6 +29,7 @@ impl H2GrpcWriter {
             respond: Some(respond),
             send: None,
             headers_sent: false,
+            finished: false,
         }
     }
 
@@ -48,6 +50,9 @@ impl H2GrpcWriter {
     }
 
     async fn write_framed(&mut self, framed: Bytes) -> Result<(), Status> {
+        if self.finished {
+            return Err(Status::new(Code::Internal, "response already finished"));
+        }
         if !self.headers_sent {
             self.send_headers(&Metadata::new())?;
         }
@@ -66,6 +71,9 @@ impl H2GrpcWriter {
 
 impl GrpcWrite for H2GrpcWriter {
     fn send_headers(&mut self, metadata: &Metadata) -> Result<(), Status> {
+        if self.finished {
+            return Err(Status::new(Code::Internal, "response already finished"));
+        }
         if self.headers_sent {
             return Err(Status::new(Code::Internal, "response headers already sent"));
         }
@@ -86,17 +94,29 @@ impl GrpcWrite for H2GrpcWriter {
     }
 
     fn send_status(&mut self, status: &Status) -> Result<(), Status> {
+        if self.finished {
+            return Err(Status::new(Code::Internal, "response already finished"));
+        }
         let trailers = status_trailers(status);
         if !self.headers_sent {
-            // Trailers-only error response: headers then immediate trailers.
-            self.send_headers(&Metadata::new())?;
+            let mut respond = self
+                .respond
+                .take()
+                .ok_or_else(|| Status::new(Code::Internal, "response already finished"))?;
+            let response = build_response(&trailers)?;
+            respond.send_response(response, true).map_err(h2_status)?;
+            self.headers_sent = true;
+            self.finished = true;
+            return Ok(());
         }
         let send = self
             .send
             .as_mut()
             .ok_or_else(|| Status::new(Code::Internal, "response stream missing"))?;
         send.send_trailers(trailers.into_header_map())
-            .map_err(h2_status)
+            .map_err(h2_status)?;
+        self.finished = true;
+        Ok(())
     }
 }
 

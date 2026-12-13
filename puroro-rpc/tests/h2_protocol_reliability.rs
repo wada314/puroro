@@ -1,0 +1,1225 @@
+//! Protocol interoperability, error mapping, percent-encoding, inbound flow
+//! control, `max_decoding_message_size`, and `conn_mux` stream-cleanup tests.
+
+use ::allocator_api2::alloc::Global;
+use ::bytes::Bytes;
+use ::core::future::poll_fn;
+use ::core::sync::atomic::{AtomicUsize, Ordering};
+use ::core::time::Duration;
+use ::futures::channel::mpsc;
+use ::futures::stream::{self, StreamExt as _};
+use ::h2::client as h2_client;
+use ::h2::server as h2_server;
+use ::http::{Method, Request as HttpRequest, Response as HttpResponse, StatusCode, header};
+use ::puroro::{Message, StringMut as _};
+use ::puroro_rpc::h2::{self, Channel};
+use ::puroro_rpc::{
+    ByteChunkStream, Code, DEFAULT_MAX_DECODING_MESSAGE_SIZE, GrpcWrite, Metadata, Request,
+    Response, RoutedService, Server, Status, encode_frame, invoke_bidi, invoke_client_streaming,
+    invoke_server_streaming, invoke_unary, invoke_unimplemented,
+};
+use ::puroro_sample_generated::{Point, Task};
+use ::std::boxed::Box;
+use ::std::net::SocketAddr;
+use ::std::sync::{Arc, Mutex};
+use ::std::vec::Vec;
+use ::tokio::net::{TcpListener, TcpStream};
+use ::tokio::sync::oneshot;
+use ::tokio::time::{sleep, timeout};
+
+const ECHO_TASK_PATH: &str = "/sample.Reliability/EchoTask";
+const STREAM_TASK_PATH: &str = "/sample.Reliability/StreamTask";
+const CLIENT_STREAM_TASK_PATH: &str = "/sample.Reliability/ClientStreamTask";
+const BIDI_TASK_PATH: &str = "/sample.Reliability/BidiTask";
+const ECHO_CS_TASK_PATH: &str = "/sample.Reliability/EchoClientStreamTask";
+const ECHO_BIDI_TASK_PATH: &str = "/sample.Reliability/EchoBidiTask";
+const FAIL_TASK_PATH: &str = "/sample.Reliability/FailTask";
+const FAIL_STREAM_PATH: &str = "/sample.Reliability/FailStream";
+const MISSING_PATH: &str = "/sample.Reliability/Missing";
+
+fn task_with_title(title: &str) -> Task<Global> {
+    let mut task = Task::new();
+    task.title_mut().set(title);
+    task
+}
+
+fn frame_task(title: &str) -> Bytes {
+    let mut payload = Vec::new();
+    Message::encode(&task_with_title(title), &mut payload);
+    let mut framed = Vec::new();
+    encode_frame(&payload, &mut framed);
+    Bytes::from(framed)
+}
+
+fn point(x: i32, y: i32) -> Point<Global> {
+    let mut message = Point::new();
+    *message.x_mut() = x;
+    *message.y_mut() = y;
+    message
+}
+
+async fn bind_loopback() -> (TcpListener, SocketAddr) {
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    (listener, addr)
+}
+
+struct ReliabilityService {
+    error_message: &'static str,
+    pause_gate: Mutex<Option<oneshot::Receiver<()>>>,
+    pause_entered: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+impl ReliabilityService {
+    fn plain() -> Self {
+        Self {
+            error_message: "handler error",
+            pause_gate: Mutex::new(None),
+            pause_entered: Mutex::new(None),
+        }
+    }
+
+    fn with_error(error_message: &'static str) -> Self {
+        Self {
+            error_message,
+            pause_gate: Mutex::new(None),
+            pause_entered: Mutex::new(None),
+        }
+    }
+
+    fn with_bidi_pause(entered: oneshot::Sender<()>, release: oneshot::Receiver<()>) -> Self {
+        Self {
+            error_message: "handler error",
+            pause_gate: Mutex::new(Some(release)),
+            pause_entered: Mutex::new(Some(entered)),
+        }
+    }
+}
+
+impl RoutedService<Global> for ReliabilityService {
+    async fn call<'a>(
+        &'a self,
+        path: &'a str,
+        request_alloc: Global,
+        metadata: Metadata,
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'a>,
+    ) -> Result<(), Status>
+    where
+        Global: 'a,
+    {
+        match path {
+            ECHO_TASK_PATH => {
+                invoke_unary::<_, Task<_>, Task<_>, _, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| async move { Ok(Response::new(request.into_inner())) },
+                )
+                .await
+            }
+            FAIL_TASK_PATH => {
+                let err_msg = self.error_message;
+                invoke_unary::<_, Task<Global>, Task<Global>, _, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |_request| async move { Err(Status::new(Code::InvalidArgument, err_msg)) },
+                )
+                .await
+            }
+            STREAM_TASK_PATH => {
+                invoke_server_streaming::<_, Task<_>, Task<_>, _, _, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| async move {
+                        let task = request.into_inner();
+                        Ok(Response::new(stream::iter(vec![Ok(task)])))
+                    },
+                )
+                .await
+            }
+            FAIL_STREAM_PATH => {
+                let err_msg = self.error_message;
+                invoke_server_streaming::<_, Task<_>, Task<_>, _, _, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| async move {
+                        let task = request.into_inner();
+                        Ok(Response::new(stream::iter(vec![
+                            Ok(task),
+                            Err(Status::new(Code::Internal, err_msg)),
+                        ])))
+                    },
+                )
+                .await
+            }
+            CLIENT_STREAM_TASK_PATH => {
+                let err_msg = self.error_message;
+                invoke_client_streaming::<_, Task<_>, Task<_>, _, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| async move {
+                        let mut inbound = request.into_inner();
+                        let mut count = 0_usize;
+                        while let Some(item) = inbound.next().await {
+                            let task = item?;
+                            if task.title().get() == "fail" {
+                                return Err(Status::new(Code::FailedPrecondition, err_msg));
+                            }
+                            count += 1;
+                        }
+                        Ok(Response::new(task_with_title(&format!("count={count}"))))
+                    },
+                )
+                .await
+            }
+            BIDI_TASK_PATH => {
+                let entered = self
+                    .pause_entered
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take();
+                let gate = self
+                    .pause_gate
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take();
+                invoke_bidi::<_, Task<_>, Task<_>, _, _, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| async move {
+                        let response_stream = stream::once(async move {
+                            if let Some(tx) = entered {
+                                let _ = tx.send(());
+                            }
+                            if let Some(rx) = gate {
+                                let _ = rx.await;
+                            }
+                            let mut inbound = request.into_inner();
+                            let mut count = 0_usize;
+                            while let Some(item) = inbound.next().await {
+                                let _task = item?;
+                                count += 1;
+                            }
+                            Ok(task_with_title(&format!("count={count}")))
+                        });
+                        Ok(Response::new(response_stream))
+                    },
+                )
+                .await
+            }
+            ECHO_CS_TASK_PATH => {
+                invoke_client_streaming::<_, Task<_>, Task<_>, _, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| async move {
+                        let mut inbound = request.into_inner();
+                        let last = inbound.next().await.transpose()?.unwrap_or_default();
+                        while inbound.next().await.is_some() {}
+                        Ok(Response::new(last))
+                    },
+                )
+                .await
+            }
+            ECHO_BIDI_TASK_PATH => {
+                invoke_bidi::<_, Task<_>, Task<_>, _, _, _>(
+                    request_alloc,
+                    metadata,
+                    chunks,
+                    writer,
+                    |request| async move {
+                        let mut inbound = request.into_inner();
+                        let first = inbound.next().await.transpose()?.unwrap_or_default();
+                        while inbound.next().await.is_some() {}
+                        Ok(Response::new(stream::iter(vec![Ok(first)])))
+                    },
+                )
+                .await
+            }
+            _ => invoke_unimplemented(path, writer).await,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trailers_only_non_ok_across_all_four_rpc_shapes() {
+    let (listener, addr) = bind_loopback().await;
+    // "100% 拒否\n詳細\tend" percent-encoded in gRPC trailer/header form.
+    let encoded_msg = "100%25%20%E6%8B%92%E5%90%A6%0A%E8%A9%B3%E7%B4%B0%09end";
+    let expected_msg = "100% 拒否\n詳細\tend";
+
+    let server = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut conn = h2_server::handshake(tcp).await.expect("handshake");
+        for _ in 0..4 {
+            let (request, mut respond) = conn.accept().await.expect("accept ok").expect("request");
+            drop(request);
+            let response = HttpResponse::builder()
+                .status(200)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .header("grpc-status", "7")
+                .header("grpc-message", encoded_msg)
+                .body(())
+                .expect("response");
+            respond.send_response(response, true).expect("send");
+        }
+        while let Some(res) = conn.accept().await {
+            if res.is_err() {
+                break;
+            }
+        }
+    };
+
+    let client = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+
+        let err = channel
+            .call_unary::<Point<Global>, Point<Global>>(
+                "/s/Unary",
+                Request::new(point(1, 2)),
+                Global,
+            )
+            .await
+            .expect_err("unary error");
+        assert_eq!(err.code(), Code::PermissionDenied);
+        assert_eq!(err.message(), expected_msg);
+
+        let err = channel
+            .call_server_streaming::<Point<Global>, Point<Global>>(
+                "/s/ServerStream",
+                Request::new(point(1, 2)),
+                Global,
+            )
+            .await
+            .err()
+            .expect("server-streaming error");
+        assert_eq!(err.code(), Code::PermissionDenied);
+        assert_eq!(err.message(), expected_msg);
+
+        let err = channel
+            .call_client_streaming::<_, Point<Global>, Point<Global>>(
+                "/s/ClientStream",
+                Request::new(stream::iter(vec![Ok(point(1, 2))])),
+                Global,
+            )
+            .await
+            .expect_err("client-streaming error");
+        assert_eq!(err.code(), Code::PermissionDenied);
+        assert_eq!(err.message(), expected_msg);
+
+        let (_tx, rx) = mpsc::unbounded::<Result<Point<Global>, Status>>();
+        let err = channel
+            .call_bidi::<_, Point<Global>, Point<Global>>("/s/Bidi", Request::new(rx), Global)
+            .await
+            .err()
+            .expect("bidi error");
+        assert_eq!(err.code(), Code::PermissionDenied);
+        assert_eq!(err.message(), expected_msg);
+
+        drop(channel);
+    };
+
+    tokio::join!(server, client);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trailers_only_ok_on_streaming_calls_yields_empty_stream() {
+    let (listener, addr) = bind_loopback().await;
+
+    let server = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut conn = h2_server::handshake(tcp).await.expect("handshake");
+        for _ in 0..2 {
+            let (request, mut respond) = conn.accept().await.expect("accept ok").expect("request");
+            drop(request);
+            let response = HttpResponse::builder()
+                .status(200)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .header("grpc-status", "0")
+                .body(())
+                .expect("response");
+            respond.send_response(response, true).expect("send");
+        }
+        while let Some(res) = conn.accept().await {
+            if res.is_err() {
+                break;
+            }
+        }
+    };
+
+    let client = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+
+        let mut ss = channel
+            .call_server_streaming::<Point<Global>, Point<Global>>(
+                "/s/ServerStream",
+                Request::new(point(1, 2)),
+                Global,
+            )
+            .await
+            .expect("server-streaming ok")
+            .into_body();
+        assert!(
+            timeout(Duration::from_secs(2), ss.next())
+                .await
+                .expect("ss timeout")
+                .is_none()
+        );
+
+        let (req_tx, req_rx) = mpsc::unbounded::<Result<Point<Global>, Status>>();
+        let mut bidi = channel
+            .call_bidi::<_, Point<Global>, Point<Global>>("/s/Bidi", Request::new(req_rx), Global)
+            .await
+            .expect("bidi ok")
+            .into_body();
+        // Even with `req_tx` held open, Trailers-Only OK ends the response stream.
+        assert!(
+            timeout(Duration::from_secs(2), bidi.next())
+                .await
+                .expect("bidi timeout")
+                .is_none()
+        );
+        drop(req_tx);
+        drop(channel);
+    };
+
+    tokio::join!(server, client);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn server_emits_single_frame_trailers_only_for_empty_errors() {
+    let (listener, addr) = bind_loopback().await;
+    let err_msg = "100% 日本語エラー\n行2\t終わり";
+    let server = Server::builder()
+        .request_allocator(Global)
+        .max_decoding_message_size(256)
+        .add_service(ReliabilityService::with_error(err_msg))
+        .build();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        h2::serve_h2_connection(&server, tcp).await.expect("serve");
+    };
+
+    let client_task = async move {
+        let tcp = TcpStream::connect(addr).await.expect("connect");
+        let (mut send_req, conn) = h2_client::handshake(tcp).await.expect("handshake");
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+
+        let cases = [
+            (MISSING_PATH, frame_task("ok"), "12", None),
+            (
+                FAIL_TASK_PATH,
+                frame_task("ok"),
+                "3",
+                Some(
+                    "100%25 %E6%97%A5%E6%9C%AC%E8%AA%9E%E3%82%A8%E3%83%A9%E3%83%BC%0A%E8%A1%8C2%09%E7%B5%82%E3%82%8F%E3%82%8A",
+                ),
+            ),
+            (ECHO_TASK_PATH, frame_task(&"a".repeat(512)), "8", None),
+        ];
+
+        for (path, body_bytes, expected_status, expected_encoded_msg) in cases {
+            poll_fn(|cx| send_req.poll_ready(cx)).await.expect("ready");
+            let req = HttpRequest::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .header("te", "trailers")
+                .body(())
+                .expect("request");
+            let (resp_fut, mut send_stream) = send_req.send_request(req, false).expect("open");
+            send_stream.send_data(body_bytes, true).expect("send");
+
+            let resp = resp_fut.await.expect("response headers");
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert!(
+                resp.body().is_end_stream(),
+                "{path}: expected single-frame Trailers-Only response (END_STREAM on initial HEADERS)"
+            );
+            assert_eq!(
+                resp.headers()
+                    .get("grpc-status")
+                    .and_then(|v| v.to_str().ok()),
+                Some(expected_status),
+                "{path}: grpc-status mismatch"
+            );
+            if let Some(expected_msg) = expected_encoded_msg {
+                assert_eq!(
+                    resp.headers()
+                        .get("grpc-message")
+                        .and_then(|v| v.to_str().ok()),
+                    Some(expected_msg),
+                    "{path}: grpc-message encoding mismatch"
+                );
+            }
+        }
+        drop(send_req);
+    };
+
+    tokio::join!(server_task, client_task);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_status_invalid_content_type_and_missing_trailers_map_to_grpc_errors() {
+    let (listener, addr) = bind_loopback().await;
+
+    let server = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut conn = h2_server::handshake(tcp).await.expect("handshake");
+
+        // 1-2: HTTP 404 (unary + server-streaming)
+        for _ in 0..2 {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::NOT_FOUND)
+                .header(header::CONTENT_TYPE, "text/plain")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            send.send_data(Bytes::from_static(b"not found"), true)
+                .unwrap();
+        }
+        // 3: HTTP 503
+        {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::SERVICE_UNAVAILABLE)
+                .body(())
+                .unwrap();
+            respond.send_response(resp, true).unwrap();
+        }
+        // 4: HTTP 401
+        {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::UNAUTHORIZED)
+                .body(())
+                .unwrap();
+            respond.send_response(resp, true).unwrap();
+        }
+        // 5: HTTP 400
+        {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .body(())
+                .unwrap();
+            respond.send_response(resp, true).unwrap();
+        }
+        // 6-7: HTTP 200 with non-gRPC content-type (unary + server-streaming)
+        for _ in 0..2 {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "text/plain")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            send.send_data(Bytes::from_static(b"plain text"), true)
+                .unwrap();
+        }
+        // 8-10: HTTP 200 application/grpc, valid frame, END_STREAM with no trailers (unary, server-streaming, bidi)
+        for _ in 0..3 {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            send.send_data(frame_task("hello"), true).unwrap();
+        }
+
+        while let Some(res) = conn.accept().await {
+            if res.is_err() {
+                break;
+            }
+        }
+    };
+
+    let client = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+
+        let err = channel
+            .call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title("a")),
+                Global,
+            )
+            .await
+            .expect_err("404 unary");
+        assert_eq!(err.code(), Code::Unimplemented);
+
+        let err = channel
+            .call_server_streaming::<Task<Global>, Task<Global>>(
+                STREAM_TASK_PATH,
+                Request::new(task_with_title("a")),
+                Global,
+            )
+            .await
+            .err()
+            .expect("404 stream");
+        assert_eq!(err.code(), Code::Unimplemented);
+
+        for (expected, label) in [
+            (Code::Unavailable, "503"),
+            (Code::Unauthenticated, "401"),
+            (Code::Internal, "400"),
+        ] {
+            let err = channel
+                .call_unary::<Task<Global>, Task<Global>>(
+                    ECHO_TASK_PATH,
+                    Request::new(task_with_title("a")),
+                    Global,
+                )
+                .await
+                .expect_err(label);
+            assert_eq!(err.code(), expected, "{label}");
+        }
+
+        let err = channel
+            .call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title("a")),
+                Global,
+            )
+            .await
+            .expect_err("text/plain unary");
+        assert_eq!(err.code(), Code::Unknown);
+
+        let err = channel
+            .call_server_streaming::<Task<Global>, Task<Global>>(
+                STREAM_TASK_PATH,
+                Request::new(task_with_title("a")),
+                Global,
+            )
+            .await
+            .err()
+            .expect("text/plain stream");
+        assert_eq!(err.code(), Code::Unknown);
+
+        let err = channel
+            .call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title("a")),
+                Global,
+            )
+            .await
+            .expect_err("missing trailers unary");
+        assert_eq!(err.code(), Code::Unknown);
+
+        let mut ss = channel
+            .call_server_streaming::<Task<Global>, Task<Global>>(
+                STREAM_TASK_PATH,
+                Request::new(task_with_title("a")),
+                Global,
+            )
+            .await
+            .expect("headers")
+            .into_body();
+        assert_eq!(ss.next().await.unwrap().unwrap().title().get(), "hello");
+        let err = ss.next().await.unwrap().expect_err("missing trailers ss");
+        assert_eq!(err.code(), Code::Unknown);
+
+        let (tx, rx) = mpsc::unbounded::<Result<Task<Global>, Status>>();
+        let mut bidi = channel
+            .call_bidi::<_, Task<Global>, Task<Global>>(BIDI_TASK_PATH, Request::new(rx), Global)
+            .await
+            .expect("headers")
+            .into_body();
+        assert_eq!(bidi.next().await.unwrap().unwrap().title().get(), "hello");
+        let err = bidi
+            .next()
+            .await
+            .unwrap()
+            .expect_err("missing trailers bidi");
+        assert_eq!(err.code(), Code::Unknown);
+
+        drop(tx);
+        drop(channel);
+    };
+
+    tokio::join!(server, client);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grpc_message_percent_encoding_round_trip_in_trailers() {
+    let (listener, addr) = bind_loopback().await;
+    let err_msg = "100% 失敗\n次の行\tタブ";
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(ReliabilityService::with_error(err_msg))
+        .build();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        h2::serve_h2_connection(&server, tcp).await.expect("serve");
+    };
+
+    let client_task = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+
+        let err = channel
+            .call_unary::<Task<Global>, Task<Global>>(
+                FAIL_TASK_PATH,
+                Request::new(task_with_title("req")),
+                Global,
+            )
+            .await
+            .expect_err("unary error");
+        assert_eq!(err.code(), Code::InvalidArgument);
+        assert_eq!(err.message(), err_msg);
+
+        let err = channel
+            .call_client_streaming::<_, Task<Global>, Task<Global>>(
+                CLIENT_STREAM_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title("fail"))])),
+                Global,
+            )
+            .await
+            .expect_err("client-streaming error");
+        assert_eq!(err.code(), Code::FailedPrecondition);
+        assert_eq!(err.message(), err_msg);
+
+        let mut stream = channel
+            .call_server_streaming::<Task<Global>, Task<Global>>(
+                FAIL_STREAM_PATH,
+                Request::new(task_with_title("first")),
+                Global,
+            )
+            .await
+            .expect("headers")
+            .into_body();
+        assert_eq!(stream.next().await.unwrap().unwrap().title().get(), "first");
+        let err = stream.next().await.unwrap().expect_err("stream error");
+        assert_eq!(err.code(), Code::Internal);
+        assert_eq!(err.message(), err_msg);
+
+        drop(channel);
+    };
+
+    tokio::join!(server_task, client_task);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inbound_backpressure_stalls_peer_until_handler_consumes() {
+    let (listener, addr) = bind_loopback().await;
+    let (entered_tx, entered_rx) = oneshot::channel::<()>();
+    let (release_tx, release_rx) = oneshot::channel::<()>();
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(ReliabilityService::with_bidi_pause(entered_tx, release_rx))
+        .build();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        h2::serve_h2_connection(&server, tcp).await.expect("serve");
+    };
+
+    let client_task = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+
+        let total = 100_usize;
+        let payload = "x".repeat(2048);
+        let messages: Vec<Result<Task<Global>, Status>> =
+            (0..total).map(|_| Ok(task_with_title(&payload))).collect();
+        let pulled = Arc::new(AtomicUsize::new(0));
+        let pulled_counter = Arc::clone(&pulled);
+        let req_stream = stream::iter(messages).inspect(move |_| {
+            pulled_counter.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let mut inbound = channel
+            .call_bidi::<_, Task<Global>, Task<Global>>(
+                BIDI_TASK_PATH,
+                Request::new(req_stream),
+                Global,
+            )
+            .await
+            .expect("bidi open")
+            .into_body();
+
+        entered_rx.await.expect("handler entered");
+        sleep(Duration::from_millis(200)).await;
+        let pulled_before = pulled.load(Ordering::SeqCst);
+        assert!(
+            pulled_before < total,
+            "inbound backpressure did not stall client producer: pulled {pulled_before}/{total} while handler was paused"
+        );
+
+        release_tx.send(()).expect("release handler");
+        let reply = timeout(Duration::from_secs(5), inbound.next())
+            .await
+            .expect("reply timeout")
+            .expect("reply item")
+            .expect("reply ok");
+        assert_eq!(reply.title().get(), format!("count={total}"));
+        assert!(inbound.next().await.is_none());
+        assert_eq!(pulled.load(Ordering::SeqCst), total);
+
+        drop(channel);
+    };
+
+    tokio::join!(server_task, client_task);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn multi_window_single_message_succeeds() {
+    let (listener, addr) = bind_loopback().await;
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(ReliabilityService::plain())
+        .build();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        h2::serve_h2_connection(&server, tcp).await.expect("serve");
+    };
+
+    let client_task = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let big = "m".repeat(150 * 1024);
+
+        let reply = timeout(
+            Duration::from_secs(5),
+            channel.call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title(&big)),
+                Global,
+            ),
+        )
+        .await
+        .expect("unary timeout")
+        .expect("unary ok")
+        .into_body();
+        assert_eq!(reply.title().get().len(), big.len());
+
+        let mut stream = timeout(
+            Duration::from_secs(5),
+            channel.call_server_streaming::<Task<Global>, Task<Global>>(
+                STREAM_TASK_PATH,
+                Request::new(task_with_title(&big)),
+                Global,
+            ),
+        )
+        .await
+        .expect("stream open timeout")
+        .expect("stream open ok")
+        .into_body();
+        let item = timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("stream item timeout")
+            .expect("stream item")
+            .expect("stream ok");
+        assert_eq!(item.title().get().len(), big.len());
+        assert!(stream.next().await.is_none());
+
+        drop(channel);
+    };
+
+    tokio::join!(server_task, client_task);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn max_decoding_message_size_enforced_on_server_and_client() {
+    assert_eq!(DEFAULT_MAX_DECODING_MESSAGE_SIZE, 4 * 1024 * 1024);
+
+    // Buffered Server::handle check (unary + streaming)
+    let small_server = Server::builder()
+        .request_allocator(Global)
+        .max_decoding_message_size(256)
+        .add_service(ReliabilityService::plain())
+        .build();
+    let oversized_frame = frame_task(&"x".repeat(300));
+    assert_eq!(
+        small_server
+            .handle(ECHO_TASK_PATH, Metadata::new(), &oversized_frame)
+            .grpc_status_code(),
+        Code::ResourceExhausted
+    );
+    assert_eq!(
+        small_server
+            .handle(BIDI_TASK_PATH, Metadata::new(), &oversized_frame)
+            .grpc_status_code(),
+        Code::ResourceExhausted
+    );
+
+    // Live h2 server limit check across unary, server-streaming, client-streaming, bidi
+    let (listener, addr) = bind_loopback().await;
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        h2::serve_h2_connection(&small_server, tcp)
+            .await
+            .expect("serve");
+    };
+    let client_task = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+
+        let err = channel
+            .call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title(&"x".repeat(300))),
+                Global,
+            )
+            .await
+            .expect_err("unary limit");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+
+        let err = channel
+            .call_server_streaming::<Task<Global>, Task<Global>>(
+                STREAM_TASK_PATH,
+                Request::new(task_with_title(&"x".repeat(300))),
+                Global,
+            )
+            .await
+            .err()
+            .expect("ss limit");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+
+        let err = channel
+            .call_client_streaming::<_, Task<Global>, Task<Global>>(
+                CLIENT_STREAM_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title(&"x".repeat(300)))])),
+                Global,
+            )
+            .await
+            .expect_err("cs limit");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+
+        let (tx, rx) = mpsc::unbounded::<Result<Task<Global>, Status>>();
+        tx.unbounded_send(Ok(task_with_title(&"x".repeat(300))))
+            .unwrap();
+        let mut bidi = channel
+            .call_bidi::<_, Task<Global>, Task<Global>>(BIDI_TASK_PATH, Request::new(rx), Global)
+            .await
+            .expect("bidi headers")
+            .into_body();
+        let err = bidi.next().await.unwrap().expect_err("bidi limit");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+        drop(tx);
+        drop(channel);
+    };
+    tokio::join!(server_task, client_task);
+
+    // Live h2 client limit check across unary, server-streaming, client-streaming, bidi
+    let (listener, addr) = bind_loopback().await;
+    let big_server = Server::builder()
+        .request_allocator(Global)
+        .add_service(ReliabilityService::plain())
+        .build();
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        // Client closes after rejecting oversized responses before reading trailers.
+        let _ = timeout(
+            Duration::from_secs(5),
+            h2::serve_h2_connection(&big_server, tcp),
+        )
+        .await
+        .expect("big_server timed out");
+    };
+    let client_task = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect")
+            .max_decoding_message_size(256);
+
+        let err = channel
+            .call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title(&"y".repeat(300))),
+                Global,
+            )
+            .await
+            .expect_err("client unary limit");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+
+        let mut ss = channel
+            .call_server_streaming::<Task<Global>, Task<Global>>(
+                STREAM_TASK_PATH,
+                Request::new(task_with_title(&"y".repeat(300))),
+                Global,
+            )
+            .await
+            .expect("client ss headers")
+            .into_body();
+        let err = ss.next().await.unwrap().expect_err("client ss limit");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+        drop(ss);
+
+        let err = channel
+            .call_client_streaming::<_, Task<Global>, Task<Global>>(
+                ECHO_CS_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title(&"y".repeat(300)))])),
+                Global,
+            )
+            .await
+            .expect_err("client cs limit");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+
+        let mut bidi = channel
+            .call_bidi::<_, Task<Global>, Task<Global>>(
+                ECHO_BIDI_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title(&"y".repeat(300)))])),
+                Global,
+            )
+            .await
+            .expect("client bidi headers")
+            .into_body();
+        let err = bidi.next().await.unwrap().expect_err("client bidi limit");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+        drop(bidi);
+        drop(channel);
+    };
+    tokio::join!(server_task, client_task);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn malicious_huge_frame_header_fails_immediately_without_buffering() {
+    // Frame header declaring 100 MiB followed by only 10 bytes, no END_STREAM.
+    let mut malicious = Vec::with_capacity(15);
+    malicious.push(0_u8);
+    malicious.extend_from_slice(&(100_u32 * 1024 * 1024).to_be_bytes());
+    malicious.extend_from_slice(&[1_u8; 10]);
+    let malicious = Bytes::from(malicious);
+
+    // 1. Server side rejects oversized header immediately
+    let (listener, addr) = bind_loopback().await;
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(ReliabilityService::plain())
+        .build();
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let _ = h2::serve_h2_connection(&server, tcp).await;
+    };
+    let malicious_req = malicious.clone();
+    let client_task = async move {
+        let tcp = TcpStream::connect(addr).await.expect("connect");
+        let (mut send_req, conn) = h2_client::handshake(tcp).await.expect("handshake");
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        poll_fn(|cx| send_req.poll_ready(cx)).await.expect("ready");
+        let req = HttpRequest::builder()
+            .method(Method::POST)
+            .uri(ECHO_TASK_PATH)
+            .header(header::CONTENT_TYPE, "application/grpc")
+            .header("te", "trailers")
+            .body(())
+            .expect("request");
+        let (resp_fut, mut send_stream) = send_req.send_request(req, false).expect("open");
+        // Keep stream half-open (`end_of_stream = false`).
+        send_stream.send_data(malicious_req, false).expect("send");
+
+        let resp = timeout(Duration::from_secs(2), resp_fut)
+            .await
+            .expect("server did not fail immediately on 100 MiB header")
+            .expect("headers");
+        assert_eq!(
+            resp.headers()
+                .get("grpc-status")
+                .and_then(|v| v.to_str().ok()),
+            Some("8"),
+            "expected ResourceExhausted (8)"
+        );
+        drop(send_stream);
+        drop(send_req);
+    };
+    tokio::join!(server_task, client_task);
+
+    // 2. Client side rejects oversized header immediately on unary and server-streaming
+    let (listener, addr) = bind_loopback().await;
+    let malicious_resp = malicious;
+    let raw_server = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut conn = h2_server::handshake(tcp).await.expect("handshake");
+        let mut held_sends = Vec::new();
+        for _ in 0..2 {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            // Send 100 MiB header + 10 bytes and hold `send` open without END_STREAM.
+            send.send_data(malicious_resp.clone(), false).unwrap();
+            held_sends.push(send);
+        }
+        while let Some(res) = conn.accept().await {
+            if res.is_err() {
+                break;
+            }
+        }
+        drop(held_sends);
+    };
+    let rpc_client = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+
+        let err = timeout(
+            Duration::from_secs(2),
+            channel.call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title("hi")),
+                Global,
+            ),
+        )
+        .await
+        .expect("client unary hung on 100 MiB header")
+        .expect_err("expected ResourceExhausted");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+
+        let mut ss = channel
+            .call_server_streaming::<Task<Global>, Task<Global>>(
+                STREAM_TASK_PATH,
+                Request::new(task_with_title("hi")),
+                Global,
+            )
+            .await
+            .expect("ss headers")
+            .into_body();
+        let err = timeout(Duration::from_secs(2), ss.next())
+            .await
+            .expect("client streaming hung on 100 MiB header")
+            .expect("item")
+            .expect_err("expected ResourceExhausted");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+
+        drop(ss);
+        drop(channel);
+    };
+    tokio::join!(raw_server, rpc_client);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn conn_mux_abandoned_streams_release_connection_window_and_exit_cleanly() {
+    let (listener, addr) = bind_loopback().await;
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(ReliabilityService::plain())
+        .build();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        h2::serve_h2_connection(&server, tcp)
+            .await
+            .expect("serve_h2_connection should exit cleanly after abandoned streams");
+    };
+
+    let client_task = async move {
+        let tcp = TcpStream::connect(addr).await.expect("connect");
+        let (mut send_req, conn) = h2_client::handshake(tcp).await.expect("handshake");
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+
+        // 10 requests * 32 KiB = 320 KiB >> 65,535-byte default connection window,
+        // each without END_STREAM on an unimplemented path so the server drops
+        // `ByteChunkStream` immediately.
+        let half_open_payload = frame_task(&"a".repeat(32 * 1024));
+        let mut kept_send_streams = Vec::new();
+        for _ in 0..10 {
+            poll_fn(|cx| send_req.poll_ready(cx)).await.expect("ready");
+            let req = HttpRequest::builder()
+                .method(Method::POST)
+                .uri(MISSING_PATH)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .header("te", "trailers")
+                .body(())
+                .expect("request");
+            let (resp_fut, mut send_stream) = send_req.send_request(req, false).expect("open");
+            send_stream
+                .send_data(half_open_payload.clone(), false)
+                .expect("send chunk");
+            kept_send_streams.push(send_stream);
+
+            let resp = timeout(Duration::from_secs(2), resp_fut)
+                .await
+                .expect("unimplemented timeout")
+                .expect("headers");
+            assert!(resp.body().is_end_stream());
+            assert_eq!(
+                resp.headers()
+                    .get("grpc-status")
+                    .and_then(|v| v.to_str().ok()),
+                Some("12")
+            );
+        }
+
+        // Now send a valid 32 KiB unary RPC on the same connection: it only
+        // succeeds if abandoned streams released connection-level window capacity.
+        poll_fn(|cx| send_req.poll_ready(cx)).await.expect("ready");
+        let req = HttpRequest::builder()
+            .method(Method::POST)
+            .uri(ECHO_TASK_PATH)
+            .header(header::CONTENT_TYPE, "application/grpc")
+            .header("te", "trailers")
+            .body(())
+            .expect("request");
+        let valid_body = frame_task(&"b".repeat(32 * 1024));
+        let (resp_fut, mut send_stream) = send_req.send_request(req, false).expect("open");
+        send_stream.send_data(valid_body, true).expect("send valid");
+
+        let resp = timeout(Duration::from_secs(2), resp_fut)
+            .await
+            .expect("valid unary timed out (connection window leaked?)")
+            .expect("headers");
+        let mut recv_body = resp.into_body();
+        let mut received = Vec::new();
+        while let Some(chunk) = recv_body.data().await {
+            let chunk = chunk.expect("chunk");
+            let len = chunk.len();
+            received.extend_from_slice(&chunk);
+            recv_body.flow_control().release_capacity(len).unwrap();
+        }
+        let trailers = recv_body.trailers().await.unwrap().unwrap();
+        assert_eq!(trailers.get("grpc-status").unwrap(), "0");
+        assert!(received.len() > 32 * 1024);
+
+        drop(kept_send_streams);
+        drop(send_req);
+    };
+
+    let ((), ()) = tokio::join!(
+        async {
+            timeout(Duration::from_secs(5), server_task)
+                .await
+                .expect("server_task timed out");
+        },
+        client_task,
+    );
+}

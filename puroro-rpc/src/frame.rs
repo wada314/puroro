@@ -11,6 +11,9 @@ use ::thiserror::Error;
 /// Compressed-flag + big-endian length prefix.
 pub(crate) const HEADER_LEN: usize = 5;
 
+/// Default maximum inbound gRPC message payload size (4 MiB).
+pub const DEFAULT_MAX_DECODING_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum FrameError {
     #[error("truncated gRPC frame header")]

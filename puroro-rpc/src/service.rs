@@ -59,7 +59,7 @@ pub async fn invoke_unary<'a, AReq, Req, Resp, Fut, H>(
     request_alloc: AReq,
     metadata: Metadata,
     chunks: ByteChunkStream,
-    writer: Box<dyn GrpcWrite + 'a>,
+    mut writer: Box<dyn GrpcWrite + 'a>,
     handler: H,
 ) -> Result<(), Status>
 where
@@ -70,7 +70,13 @@ where
     Fut: Future<Output = Result<Response<Resp>, Status>> + 'a,
     H: FnOnce(Request<Req>) -> Fut + 'a,
 {
-    let body = collect_chunks(chunks).await?;
+    let body = match collect_chunks(chunks).await {
+        Ok(body) => body,
+        Err(status) => {
+            let _ = writer.send_status(&status);
+            return Err(status);
+        }
+    };
     let outcome = call_unary(request_alloc, metadata, &body, handler).await;
     drive_buffered_outcome(outcome, writer).await
 }

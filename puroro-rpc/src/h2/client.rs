@@ -3,15 +3,20 @@
 use super::error::H2Error;
 use super::flow::send_data_when_capacity;
 use crate::byte_chunks::ByteChunkSender;
+use crate::frame::{DEFAULT_MAX_DECODING_MESSAGE_SIZE, FrameError, HEADER_LEN};
 use crate::metadata::Metadata;
 use crate::status::{Code, Status};
-use crate::unary::UnaryOutcome;
+use crate::unary::{UnaryOutcome, status_from_header_map, status_trailers};
 use ::bytes::{Bytes, BytesMut};
+use ::core::future::Future;
 use ::core::pin::pin;
+use ::core::task::Poll;
 use ::futures_util::future::{Either, select};
 use ::h2::client::{self as h2_client, SendRequest};
-use ::h2::{RecvStream, SendStream};
-use ::http::{Method, Request, Uri, header};
+use ::h2::{Error as H2CrateError, RecvStream, SendStream};
+use ::http::{
+    HeaderMap, HeaderName, Method, Request, Response as HttpResponse, StatusCode, Uri, header,
+};
 use ::std::future::poll_fn;
 use ::tokio::net::TcpStream;
 
@@ -23,6 +28,7 @@ const GRPC_CONTENT_TYPE: &str = "application/grpc";
 /// choose `A` when encoding the request and when decoding responses.
 pub struct Channel {
     sender: SendRequest<Bytes>,
+    max_decoding_message_size: usize,
 }
 
 impl Channel {
@@ -48,7 +54,21 @@ impl Channel {
                 ::std::eprintln!("puroro-rpc h2 client connection error: {e}");
             }
         });
-        Ok(Self { sender })
+        Ok(Self {
+            sender,
+            max_decoding_message_size: DEFAULT_MAX_DECODING_MESSAGE_SIZE,
+        })
+    }
+
+    /// Sets the maximum inbound gRPC message payload size accepted by this
+    /// channel (defaults to [`DEFAULT_MAX_DECODING_MESSAGE_SIZE`]).
+    pub fn max_decoding_message_size(mut self, limit: usize) -> Self {
+        self.max_decoding_message_size = limit;
+        self
+    }
+
+    pub(super) fn decoding_limit(&self) -> usize {
+        self.max_decoding_message_size
     }
 
     /// Send one RPC with a complete request body: gRPC-framed bytes in,
@@ -62,13 +82,11 @@ impl Channel {
         framed_request: Bytes,
     ) -> Result<UnaryOutcome, H2Error> {
         let (mut send_stream, response_fut) = self.open_stream_early(path, request_headers).await?;
+        let max_decoding_message_size = self.max_decoding_message_size;
         let send_fut = send_data_when_capacity(&mut send_stream, framed_request, true);
         let recv_fut = async move {
             let http_response = response_fut.await?;
-            let mut headers = Metadata::from(http_response.headers().clone());
-            headers.as_mut_header_map().remove(header::CONTENT_TYPE);
-            let mut recv_body = http_response.into_body();
-            read_unary_outcome(&mut recv_body, headers).await
+            read_unary_outcome(http_response, max_decoding_message_size).await
         };
 
         let mut send_fut = pin!(send_fut);
@@ -127,40 +145,202 @@ impl Channel {
     }
 }
 
-fn status_from_trailers(trailers: ::http::HeaderMap) -> Status {
-    let metadata = Metadata::from(trailers);
-    let code = metadata
-        .get("grpc-status")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<i32>().ok())
-        .map(Code::from_i32)
-        .unwrap_or(Code::Unknown);
-    let message = metadata
-        .get("grpc-message")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned();
-    Status::new(code, message)
+fn is_grpc_content_type(headers: &HeaderMap) -> bool {
+    let Some(value) = headers.get(header::CONTENT_TYPE) else {
+        return false;
+    };
+    let Ok(s) = value.to_str() else {
+        return false;
+    };
+    let s = s.trim();
+    let Some(prefix) = s.get(..GRPC_CONTENT_TYPE.len()) else {
+        return false;
+    };
+    if !prefix.eq_ignore_ascii_case(GRPC_CONTENT_TYPE) {
+        return false;
+    }
+    matches!(
+        s.as_bytes().get(GRPC_CONTENT_TYPE.len()),
+        None | Some(b'+' | b';' | b' ' | b'\t')
+    )
+}
+
+fn status_from_http_status(status: StatusCode) -> Status {
+    let code = match status {
+        StatusCode::BAD_REQUEST => Code::Internal,
+        StatusCode::UNAUTHORIZED => Code::Unauthenticated,
+        StatusCode::FORBIDDEN => Code::PermissionDenied,
+        StatusCode::NOT_FOUND => Code::Unimplemented,
+        StatusCode::TOO_MANY_REQUESTS
+        | StatusCode::BAD_GATEWAY
+        | StatusCode::SERVICE_UNAVAILABLE
+        | StatusCode::GATEWAY_TIMEOUT => Code::Unavailable,
+        _ => Code::Unknown,
+    };
+    Status::new(code, format!("HTTP status {status}"))
+}
+
+pub(super) fn classify_streaming_response(
+    http_response: HttpResponse<RecvStream>,
+) -> Result<(Metadata, Option<RecvStream>), Status> {
+    let (mut parts, body) = http_response.into_parts();
+    if let Some(status) = status_from_header_map(&parts.headers) {
+        if status.code() != Code::Ok {
+            return Err(status);
+        }
+        if parts.status != StatusCode::OK {
+            return Err(status_from_http_status(parts.status));
+        }
+        if !is_grpc_content_type(&parts.headers) {
+            return Err(Status::new(
+                Code::Unknown,
+                "invalid or missing gRPC content-type",
+            ));
+        }
+        parts.headers.remove(header::CONTENT_TYPE);
+        parts.headers.remove("grpc-status");
+        parts.headers.remove("grpc-message");
+        return Ok((Metadata::from(parts.headers), None));
+    }
+
+    if parts.status != StatusCode::OK {
+        return Err(status_from_http_status(parts.status));
+    }
+    if !is_grpc_content_type(&parts.headers) {
+        return Err(Status::new(
+            Code::Unknown,
+            "invalid or missing gRPC content-type",
+        ));
+    }
+    parts.headers.remove(header::CONTENT_TYPE);
+    Ok((Metadata::from(parts.headers), Some(body)))
 }
 
 pub(super) async fn read_unary_outcome(
-    body: &mut RecvStream,
-    headers: Metadata,
+    http_response: HttpResponse<RecvStream>,
+    max_decoding_message_size: usize,
 ) -> Result<UnaryOutcome, H2Error> {
+    let (mut parts, mut body) = http_response.into_parts();
+    let http_status = parts.status;
+    let valid_content_type = is_grpc_content_type(&parts.headers);
+
+    if let Some(status) = status_from_header_map(&parts.headers) {
+        if status.code() == Code::Ok && (http_status != StatusCode::OK || !valid_content_type) {
+            let err_status = if http_status != StatusCode::OK {
+                status_from_http_status(http_status)
+            } else {
+                Status::new(Code::Unknown, "invalid or missing gRPC content-type")
+            };
+            return Ok(UnaryOutcome::from_status(err_status));
+        }
+        let mut trailers = Metadata::new();
+        if let Some(code) = parts.headers.remove("grpc-status") {
+            trailers.insert(HeaderName::from_static("grpc-status"), code);
+        }
+        if let Some(msg) = parts.headers.remove("grpc-message") {
+            trailers.insert(HeaderName::from_static("grpc-message"), msg);
+        }
+        return Ok(UnaryOutcome {
+            headers: Metadata::new(),
+            body: Bytes::new(),
+            trailers,
+        });
+    }
+
+    parts.headers.remove(header::CONTENT_TYPE);
+    let headers = Metadata::from(parts.headers);
+
     let mut buf = BytesMut::new();
+    let mut scan_offset: usize = 0;
+    let mut current_frame_total: Option<usize> = None;
+    let max_non_grpc_body = max_decoding_message_size.saturating_add(HEADER_LEN);
+
     while let Some(chunk) = body.data().await {
         let chunk = chunk?;
-        let len = chunk.len();
-        buf.extend_from_slice(&chunk);
+        let chunk_len = chunk.len();
+        if chunk_len > 0 {
+            if !valid_content_type || http_status != StatusCode::OK {
+                if buf.len() < max_non_grpc_body {
+                    let take = chunk_len.min(max_non_grpc_body - buf.len());
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+            } else {
+                // Copy up to a frame header first so oversized prefixes fail
+                // before buffering a large chunk or releasing window capacity.
+                let mut rest = &chunk[..];
+                while !rest.is_empty() {
+                    if let Some(frame_total) = current_frame_total {
+                        let need = frame_total - (buf.len() - scan_offset);
+                        let take = rest.len().min(need);
+                        buf.extend_from_slice(&rest[..take]);
+                        rest = &rest[take..];
+                        if buf.len() - scan_offset >= frame_total {
+                            scan_offset += frame_total;
+                            current_frame_total = None;
+                        }
+                        continue;
+                    }
+
+                    let available = buf.len() - scan_offset;
+                    if available == 0 && rest[0] != 0 {
+                        return Ok(UnaryOutcome::from_status(Status::from(
+                            FrameError::CompressedNotSupported,
+                        )));
+                    }
+                    let take = rest.len().min(HEADER_LEN - available);
+                    buf.extend_from_slice(&rest[..take]);
+                    rest = &rest[take..];
+
+                    if buf[scan_offset] != 0 {
+                        return Ok(UnaryOutcome::from_status(Status::from(
+                            FrameError::CompressedNotSupported,
+                        )));
+                    }
+                    if buf.len() - scan_offset < HEADER_LEN {
+                        break;
+                    }
+                    let payload_len = u32::from_be_bytes(
+                        buf[scan_offset + 1..scan_offset + 5]
+                            .try_into()
+                            .expect("4 bytes"),
+                    ) as usize;
+                    if payload_len > max_decoding_message_size {
+                        return Ok(UnaryOutcome::from_status(Status::new(
+                            Code::ResourceExhausted,
+                            format!(
+                                "gRPC message length {payload_len} exceeds maximum {max_decoding_message_size}"
+                            ),
+                        )));
+                    }
+                    let Some(frame_total) = HEADER_LEN.checked_add(payload_len) else {
+                        return Ok(UnaryOutcome::from_status(Status::new(
+                            Code::ResourceExhausted,
+                            format!(
+                                "gRPC message length {payload_len} exceeds maximum {max_decoding_message_size}"
+                            ),
+                        )));
+                    };
+                    current_frame_total = Some(frame_total);
+                }
+            }
+        }
         body.flow_control()
-            .release_capacity(len)
+            .release_capacity(chunk_len)
             .map_err(H2Error::from)?;
     }
-    let trailers = body
-        .trailers()
-        .await?
-        .map(Metadata::from)
-        .unwrap_or_else(Metadata::new);
+
+    let raw_trailers = body.trailers().await?;
+    let trailers = match raw_trailers {
+        Some(raw) if status_from_header_map(&raw).is_some() => Metadata::from(raw),
+        _ if http_status != StatusCode::OK => {
+            status_trailers(&status_from_http_status(http_status))
+        }
+        _ if !valid_content_type => status_trailers(&Status::new(
+            Code::Unknown,
+            "invalid or missing gRPC content-type",
+        )),
+        _ => status_trailers(&Status::new(Code::Unknown, "missing grpc-status trailer")),
+    };
 
     Ok(UnaryOutcome {
         headers,
@@ -169,43 +349,84 @@ pub(super) async fn read_unary_outcome(
     })
 }
 
-/// Feed `RecvStream` DATA into a [`ByteChunkSender`] until end or error.
+/// Feed `RecvStream` DATA into a [`ByteChunkSender`] until end, error, or
+/// receiver drop.
 ///
-/// After DATA ends, reads trailers. A non-OK `grpc-status` is pushed with
-/// [`ByteChunkSender::send_error`] so the peer observes it after any messages.
-/// OK trailers, or no trailers, call [`ByteChunkSender::close`], which ends
-/// the receiver even if another clone of `tx` is still alive.
+/// Flow-control capacity is released by [`crate::ByteChunkStream`] as chunks
+/// are consumed or dropped. After DATA ends, reads trailers: non-OK
+/// `grpc-status`, missing `grpc-status`, or missing trailers push an error
+/// with [`ByteChunkSender::send_error`] so the peer observes it after any
+/// messages. OK trailers call [`ByteChunkSender::close`], which ends the
+/// receiver even if another clone of `tx` is still alive.
 pub(super) async fn pipe_recv_to_chunks(
     body: &mut RecvStream,
     tx: ByteChunkSender,
 ) -> Result<(), H2Error> {
-    while let Some(chunk) = body.data().await {
-        match chunk {
-            Ok(chunk) => {
-                let len = chunk.len();
-                body.flow_control()
-                    .release_capacity(len)
-                    .map_err(H2Error::from)?;
-                if let Err(status) = tx.send_chunk(chunk) {
-                    tx.send_error(status);
+    enum NextChunk {
+        ReceiverDropped,
+        Data(Option<Result<Bytes, H2CrateError>>),
+    }
+
+    loop {
+        let next = poll_fn(|cx| {
+            if tx.poll_receiver_dropped(cx).is_ready() {
+                return Poll::Ready(NextChunk::ReceiverDropped);
+            }
+            if let Poll::Ready(item) = body.poll_data(cx) {
+                return Poll::Ready(NextChunk::Data(item));
+            }
+            Poll::Pending
+        })
+        .await;
+
+        match next {
+            NextChunk::ReceiverDropped => return Ok(()),
+            NextChunk::Data(Some(Ok(chunk))) => {
+                if tx.send_chunk(chunk).is_err() {
                     return Ok(());
                 }
             }
-            Err(e) => {
+            NextChunk::Data(Some(Err(e))) => {
                 tx.send_error(Status::new(Code::Unavailable, e.to_string()));
                 return Err(e.into());
             }
+            NextChunk::Data(None) => break,
         }
     }
-    match body.trailers().await {
-        Ok(Some(trailers)) => {
-            let status = status_from_trailers(trailers);
-            if status.code() != Code::Ok {
+
+    enum NextTrailers {
+        ReceiverDropped,
+        Done(Result<Option<HeaderMap>, H2CrateError>),
+    }
+
+    let trailers_fut = body.trailers();
+    let mut trailers_fut = pin!(trailers_fut);
+    let trailers = poll_fn(|cx| {
+        if tx.poll_receiver_dropped(cx).is_ready() {
+            return Poll::Ready(NextTrailers::ReceiverDropped);
+        }
+        if let Poll::Ready(res) = trailers_fut.as_mut().poll(cx) {
+            return Poll::Ready(NextTrailers::Done(res));
+        }
+        Poll::Pending
+    })
+    .await;
+
+    match trailers {
+        NextTrailers::ReceiverDropped => return Ok(()),
+        NextTrailers::Done(Ok(Some(trailers))) => match status_from_header_map(&trailers) {
+            Some(status) if status.code() == Code::Ok => {}
+            Some(status) => {
                 tx.send_error(status);
             }
+            None => {
+                tx.send_error(Status::new(Code::Unknown, "missing grpc-status trailer"));
+            }
+        },
+        NextTrailers::Done(Ok(None)) => {
+            tx.send_error(Status::new(Code::Unknown, "missing grpc-status trailer"));
         }
-        Ok(None) => {}
-        Err(e) => {
+        NextTrailers::Done(Err(e)) => {
             tx.send_error(Status::new(Code::Unavailable, e.to_string()));
             return Err(e.into());
         }
