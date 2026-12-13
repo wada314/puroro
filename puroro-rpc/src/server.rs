@@ -9,43 +9,57 @@ use crate::service::RoutedService;
 use crate::status::Status;
 use crate::transport::UnaryIncoming;
 use crate::unary::UnaryOutcome;
-use ::allocator_api2::alloc::Allocator;
+use ::allocator_api2::alloc::{Allocator, Global};
 use ::bytes::Bytes;
 use ::std::cell::RefCell;
 use ::std::rc::Rc;
 
 /// Builds a [`Server`].
 ///
-/// Chain: [`Server::builder`] → [`request_allocator`](Builder::request_allocator)
-/// → [`add_service`](Builder::add_service) → [`build`](Builder::build).
-/// `AReq = ()` and `S = ()` are type-state markers only (neither is an
-/// [`Allocator`] / service) until those steps run.
+/// Starts with [`Global`] as the default request allocator (`AReq`), so callers
+/// using `Global` can go straight from [`Server::builder`] →
+/// [`add_service`](Builder::add_service) → [`build`](Builder::build) (or use
+/// [`Server::new`] directly). Call [`request_allocator`](Builder::request_allocator)
+/// before or after [`add_service`](Builder::add_service) to use a custom
+/// allocator such as `&Bump`.
+///
+/// `S = ()` is a type-state marker until [`add_service`](Builder::add_service)
+/// is called.
 #[derive(Debug, Clone)]
-pub struct Builder<AReq, S = ()> {
+pub struct Builder<AReq = Global, S = ()> {
     request_alloc: AReq,
     service: S,
     max_decoding_message_size: usize,
 }
 
-impl Builder<(), ()> {
+impl Builder<Global, ()> {
     pub(crate) fn new() -> Self {
         Self {
-            request_alloc: (),
+            request_alloc: Global,
             service: (),
             max_decoding_message_size: DEFAULT_MAX_DECODING_MESSAGE_SIZE,
         }
     }
+}
 
+impl<AReq, S> Builder<AReq, S> {
     /// Sets the allocator cloned for each request decode (`AReq`).
-    pub fn request_allocator<AReq>(self, request_alloc: AReq) -> Builder<AReq, ()>
+    pub fn request_allocator<A>(self, request_alloc: A) -> Builder<A, S>
     where
-        AReq: Allocator + Clone,
+        A: Allocator + Clone,
     {
         Builder {
             request_alloc,
-            service: (),
+            service: self.service,
             max_decoding_message_size: self.max_decoding_message_size,
         }
+    }
+
+    /// Sets the maximum inbound gRPC message payload size accepted by the
+    /// server (defaults to [`DEFAULT_MAX_DECODING_MESSAGE_SIZE`]).
+    pub fn max_decoding_message_size(mut self, limit: usize) -> Self {
+        self.max_decoding_message_size = limit;
+        self
     }
 }
 
@@ -60,15 +74,6 @@ where
             service,
             max_decoding_message_size: self.max_decoding_message_size,
         }
-    }
-}
-
-impl<AReq, S> Builder<AReq, S> {
-    /// Sets the maximum inbound gRPC message payload size accepted by the
-    /// server (defaults to [`DEFAULT_MAX_DECODING_MESSAGE_SIZE`]).
-    pub fn max_decoding_message_size(mut self, limit: usize) -> Self {
-        self.max_decoding_message_size = limit;
-        self
     }
 }
 
@@ -99,9 +104,21 @@ pub struct Server<AReq, S> {
     max_decoding_message_size: usize,
 }
 
-impl Server<(), ()> {
-    pub fn builder() -> Builder<(), ()> {
+impl Server<Global, ()> {
+    /// Starts a [`Builder`] using [`Global`] as the default request allocator.
+    pub fn builder() -> Builder<Global, ()> {
         Builder::new()
+    }
+}
+
+impl<S> Server<Global, S>
+where
+    S: RoutedService<Global>,
+{
+    /// Creates a [`Server`] using the [`Global`] request allocator and default
+    /// settings.
+    pub fn new(service: S) -> Self {
+        Server::builder().add_service(service).build()
     }
 }
 
