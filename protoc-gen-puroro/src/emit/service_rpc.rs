@@ -104,6 +104,7 @@ pub(super) fn render_rpc_service_items(
             /// type parameter on the `RoutedService` impl. Prefer [`Self::new`]
             /// when responses use [`::allocator_api2::alloc::Global`]; use
             /// [`Self::with_response_alloc`] for a different `AResp`.
+            #[derive(::core::clone::Clone, ::core::fmt::Debug)]
             pub struct #server_ident <T, AResp = ::allocator_api2::alloc::Global> {
                 inner: T,
                 _response_alloc: ::core::marker::PhantomData<fn() -> AResp>,
@@ -167,6 +168,7 @@ pub(super) fn render_rpc_service_items(
             /// Requires a `puroro-rpc` dependency with feature `h2`. Request and
             /// response allocators are independent (`AReq` / `AResp`); pass the
             /// response allocator into each call (`Global` or `&Bump`).
+            #[derive(::core::clone::Clone, ::core::fmt::Debug)]
             pub struct #client_ident {
                 channel: ::puroro_rpc::h2::Channel,
             }

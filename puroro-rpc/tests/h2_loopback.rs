@@ -467,3 +467,54 @@ async fn incomplete_body_on_peer_close_errors() {
     let serve_result = serve_result.expect("serve timed out (hung on closed connection)");
     let _ = serve_result;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn channel_clone_shares_connection_and_implements_debug() {
+    let (listener, addr) = bind_loopback().await;
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(PointEchoService)
+        .build();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        h2::serve_h2_connection(&server, tcp).await.expect("serve");
+    };
+
+    let client_task = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let debug_str = format!("{channel:?}");
+        assert!(debug_str.contains("Channel"));
+
+        let channel_a = channel.clone();
+        let channel_b = channel;
+
+        let mut req_a = Point::new();
+        *req_a.x_mut() = 1;
+        *req_a.y_mut() = 2;
+        let mut req_b = Point::new();
+        *req_b.x_mut() = 3;
+        *req_b.y_mut() = 4;
+
+        let (res_a, res_b) = tokio::join!(
+            channel_a.unary(ECHO_PATH, Metadata::new(), frame_point(&req_a)),
+            channel_b.unary(ECHO_PATH, Metadata::new(), frame_point(&req_b)),
+        );
+
+        let out_a = res_a.expect("rpc a");
+        assert_eq!(out_a.grpc_status_code(), Code::Ok);
+        let reply_a =
+            Point::<Global>::decode(decode_frame(&out_a.body).expect("frame a")).expect("decode a");
+        assert_eq!((reply_a.x(), reply_a.y()), (11, 12));
+
+        let out_b = res_b.expect("rpc b");
+        assert_eq!(out_b.grpc_status_code(), Code::Ok);
+        let reply_b =
+            Point::<Global>::decode(decode_frame(&out_b.body).expect("frame b")).expect("decode b");
+        assert_eq!((reply_b.x(), reply_b.y()), (13, 14));
+    };
+
+    tokio::join!(server_task, client_task);
+}

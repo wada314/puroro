@@ -40,6 +40,7 @@ mod rpc_stubs {
     use ::std::vec::Vec;
     use ::tokio::net::TcpListener;
 
+    #[derive(Clone, Debug)]
     struct TestGreeter;
 
     impl Greeter<Global> for TestGreeter {
@@ -146,6 +147,20 @@ mod rpc_stubs {
         fn _trait_bound<T: Greeter<Global>>() {}
         fn _nested_trait_bound<T: NestedGreeter<Global>>() {}
         let _ = <HelloRequest<Global> as Message>::FULL_NAME;
+    }
+
+    #[test]
+    fn rpc_stub_clone_and_debug() {
+        let server = GreeterServer::new(TestGreeter);
+        let cloned = server.clone();
+        assert!(format!("{cloned:?}").contains("GreeterServer"));
+
+        // Generated `GreeterServer<T>` satisfies `h2::serve_h2` bounds when `T: Clone + Send + Sync + 'static`.
+        let built = Server::builder()
+            .request_allocator(Global)
+            .add_service(server)
+            .build();
+        let _serve_fut = h2::serve_h2(built, SocketAddr::from(([127, 0, 0, 1], 0)));
     }
 
     #[test]
@@ -258,15 +273,18 @@ mod rpc_stubs {
                 .await
                 .expect("connect");
             let client = GreeterClient::new(channel);
+            assert!(format!("{client:?}").contains("GreeterClient"));
+            let client_clone = client.clone();
 
             let mut req = HelloRequest::new();
             req.name_mut().push_str("world");
-            let reply = client
+            let reply = client_clone
                 .say_hello(Request::new(req), Global)
                 .await
                 .expect("SayHello")
                 .into_body();
             assert_eq!(reply.message(), "Hello world");
+            drop(client_clone);
 
             let mut req = HelloRequest::new();
             req.name_mut().push_str("world");
