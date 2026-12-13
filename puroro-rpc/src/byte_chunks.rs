@@ -7,13 +7,10 @@
 use crate::frame::DEFAULT_MAX_DECODING_MESSAGE_SIZE;
 use crate::status::{Code, Status};
 use ::bytes::Bytes;
-#[cfg(feature = "h2")]
 use ::core::mem;
 use ::core::pin::Pin;
 use ::core::task::{Context, Poll, Waker};
 use ::futures_core::Stream;
-#[cfg(feature = "h2")]
-use ::h2::FlowControl;
 use ::std::collections::VecDeque;
 use ::std::sync::{Arc, Mutex, MutexGuard};
 
@@ -25,10 +22,6 @@ struct Inner {
     receiver_dropped: bool,
     consumer_waker: Option<Waker>,
     close_waker: Option<Waker>,
-    #[cfg(feature = "h2")]
-    flow_control: Option<FlowControl>,
-    #[cfg(feature = "h2")]
-    unreleased_bytes: usize,
 }
 
 /// Sender half owned by the connection driver.
@@ -82,17 +75,9 @@ impl ByteChunkSender {
         let waker = {
             let mut guard = self.lock();
             if guard.closed || guard.receiver_dropped {
-                #[cfg(feature = "h2")]
-                if !chunk.is_empty()
-                    && let Some(fc) = guard.flow_control.as_mut()
-                {
-                    let _ = fc.release_capacity(chunk.len());
-                }
+                drop(guard);
+                drop(chunk);
                 return Err(Status::new(Code::Unavailable, "request stream closed"));
-            }
-            #[cfg(feature = "h2")]
-            {
-                guard.unreleased_bytes = guard.unreleased_bytes.saturating_add(chunk.len());
             }
             guard.queue.push_back(Ok(chunk));
             guard.consumer_waker.take()
@@ -136,8 +121,14 @@ impl ByteChunkSender {
         }
     }
 
-    #[cfg(feature = "h2")]
-    pub(crate) fn poll_receiver_dropped(&self, cx: &mut Context<'_>) -> Poll<()> {
+    /// Poll until the paired [`ByteChunkStream`] has been dropped.
+    ///
+    /// Connection drivers use this to stop reading from a peer stream once the
+    /// consumer has abandoned the request or response body.
+    ///
+    /// Only one task should poll this method at a time across clones of the
+    /// same sender; polling from a different task replaces the stored waker.
+    pub fn poll_receiver_dropped(&self, cx: &mut Context<'_>) -> Poll<()> {
         let mut guard = self.lock();
         if guard.receiver_dropped {
             Poll::Ready(())
@@ -147,19 +138,6 @@ impl ByteChunkSender {
                 slot => *slot = Some(cx.waker().clone()),
             }
             Poll::Pending
-        }
-    }
-
-    #[cfg(feature = "h2")]
-    pub(crate) fn attach_flow_control(&self, mut flow_control: FlowControl) {
-        let mut guard = self.lock();
-        if guard.receiver_dropped {
-            let rem = mem::take(&mut guard.unreleased_bytes);
-            if rem > 0 {
-                let _ = flow_control.release_capacity(rem);
-            }
-        } else {
-            guard.flow_control = Some(flow_control);
         }
     }
 }
@@ -197,15 +175,6 @@ impl Stream for ByteChunkStream {
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let mut guard = self.lock();
         if let Some(item) = guard.queue.pop_front() {
-            #[cfg(feature = "h2")]
-            if let Ok(chunk) = &item
-                && !chunk.is_empty()
-            {
-                guard.unreleased_bytes = guard.unreleased_bytes.saturating_sub(chunk.len());
-                if let Some(fc) = guard.flow_control.as_mut() {
-                    let _ = fc.release_capacity(chunk.len());
-                }
-            }
             return Poll::Ready(Some(item));
         }
         if guard.closed {
@@ -221,22 +190,13 @@ impl Stream for ByteChunkStream {
 
 impl Drop for ByteChunkStream {
     fn drop(&mut self) {
-        let waker = {
+        let (dropped_queue, waker) = {
             let mut guard = self.lock();
             guard.receiver_dropped = true;
-            guard.queue.clear();
             guard.consumer_waker = None;
-            #[cfg(feature = "h2")]
-            {
-                let rem = mem::take(&mut guard.unreleased_bytes);
-                if rem > 0
-                    && let Some(fc) = guard.flow_control.as_mut()
-                {
-                    let _ = fc.release_capacity(rem);
-                }
-            }
-            guard.close_waker.take()
+            (mem::take(&mut guard.queue), guard.close_waker.take())
         };
+        drop(dropped_queue);
         if let Some(waker) = waker {
             waker.wake();
         }
@@ -252,10 +212,6 @@ pub fn byte_chunk_channel() -> (ByteChunkSender, ByteChunkStream) {
         receiver_dropped: false,
         consumer_waker: None,
         close_waker: None,
-        #[cfg(feature = "h2")]
-        flow_control: None,
-        #[cfg(feature = "h2")]
-        unreleased_bytes: 0,
     }));
     let sender = ByteChunkSender {
         shared: Arc::clone(&shared),
@@ -267,26 +223,19 @@ pub fn byte_chunk_channel() -> (ByteChunkSender, ByteChunkStream) {
     (sender, stream)
 }
 
-#[cfg(feature = "h2")]
-pub(crate) fn byte_chunk_channel_with_flow_control(
-    flow_control: FlowControl,
-    max_decoding_message_size: usize,
-) -> (ByteChunkSender, ByteChunkStream) {
-    let (sender, stream) = byte_chunk_channel();
-    sender.attach_flow_control(flow_control);
-    (
-        sender,
-        stream.with_max_decoding_message_size(max_decoding_message_size),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::byte_chunk_channel;
     use crate::status::{Code, Status};
     use ::bytes::Bytes;
+    use ::core::future::poll_fn;
+    use ::core::pin::pin;
+    use ::core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use ::core::task::{Context, Poll};
     use ::futures_util::FutureExt as _;
     use ::futures_util::StreamExt as _;
+    use ::futures_util::task::{ArcWake, waker_ref};
+    use ::std::sync::Arc;
 
     #[test]
     fn dropping_a_clone_leaves_the_stream_open() {
@@ -349,16 +298,8 @@ mod tests {
         assert_eq!(err.code(), Code::Unavailable);
     }
 
-    #[cfg(feature = "h2")]
     #[test]
     fn dropping_receiver_wakes_poll_receiver_dropped() {
-        use ::core::future::poll_fn;
-        use ::core::pin::pin;
-        use ::core::sync::atomic::{AtomicBool, Ordering};
-        use ::core::task::{Context, Poll};
-        use ::futures_util::task::{ArcWake, waker_ref};
-        use ::std::sync::Arc;
-
         struct FlagWaker(AtomicBool);
         impl ArcWake for FlagWaker {
             fn wake_by_ref(arc_self: &Arc<Self>) {
@@ -377,5 +318,99 @@ mod tests {
         drop(rx);
         assert!(flag.0.load(Ordering::SeqCst));
         assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(()));
+    }
+
+    #[test]
+    fn chunk_owner_drop_runs_on_consume_receiver_drop_and_rejected_send() {
+        struct TrackedChunk {
+            data: &'static [u8],
+            released: Arc<AtomicUsize>,
+        }
+        impl AsRef<[u8]> for TrackedChunk {
+            fn as_ref(&self) -> &[u8] {
+                self.data
+            }
+        }
+        impl Drop for TrackedChunk {
+            fn drop(&mut self) {
+                self.released.fetch_add(self.data.len(), Ordering::SeqCst);
+            }
+        }
+
+        let released = Arc::new(AtomicUsize::new(0));
+        let make = |data: &'static [u8]| {
+            Bytes::from_owner(TrackedChunk {
+                data,
+                released: Arc::clone(&released),
+            })
+        };
+
+        let (tx, mut rx) = byte_chunk_channel();
+        tx.send_chunk(make(b"abc")).expect("first");
+        tx.send_chunk(make(b"defgh")).expect("second");
+        assert_eq!(released.load(Ordering::SeqCst), 0);
+
+        let first = rx
+            .next()
+            .now_or_never()
+            .expect("ready")
+            .expect("item")
+            .expect("bytes");
+        assert_eq!(&first[..], b"abc");
+        assert_eq!(released.load(Ordering::SeqCst), 0);
+        drop(first);
+        assert_eq!(released.load(Ordering::SeqCst), 3);
+
+        // Dropping the receiver releases queued chunks immediately.
+        drop(rx);
+        assert_eq!(released.load(Ordering::SeqCst), 8);
+
+        // Sending after receiver drop drops the rejected chunk immediately.
+        assert!(tx.send_chunk(make(b"ij")).is_err());
+        assert_eq!(released.load(Ordering::SeqCst), 10);
+
+        // Sending after close() via a surviving clone drops the rejected chunk immediately.
+        let (tx2, _rx2) = byte_chunk_channel();
+        let kept = tx2.clone();
+        tx2.close();
+        assert!(kept.send_chunk(make(b"klmn")).is_err());
+        assert_eq!(released.load(Ordering::SeqCst), 14);
+    }
+
+    #[test]
+    fn chunk_owner_drop_runs_without_holding_channel_lock() {
+        struct ReentrantChunk {
+            data: &'static [u8],
+            tx: super::ByteChunkSender,
+        }
+        impl AsRef<[u8]> for ReentrantChunk {
+            fn as_ref(&self) -> &[u8] {
+                self.data
+            }
+        }
+        impl Drop for ReentrantChunk {
+            fn drop(&mut self) {
+                // Calling back into the sender would deadlock if the channel
+                // held its internal mutex while dropping queued/rejected chunks.
+                self.tx
+                    .send_error(Status::new(Code::Cancelled, "reentrant"));
+            }
+        }
+
+        let (tx, rx) = byte_chunk_channel();
+        tx.send_chunk(Bytes::from_owner(ReentrantChunk {
+            data: b"queued",
+            tx: tx.clone(),
+        }))
+        .expect("queued");
+        drop(rx);
+
+        assert!(
+            tx.send_chunk(Bytes::from_owner(ReentrantChunk {
+                data: b"rejected",
+                tx: tx.clone(),
+            }))
+            .is_err()
+        );
     }
 }

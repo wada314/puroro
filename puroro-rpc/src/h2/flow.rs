@@ -1,8 +1,43 @@
-//! Wait for HTTP/2 stream-window capacity, then send DATA.
+//! HTTP/2 stream flow-control helpers (outbound capacity waits and inbound
+//! receive-window release guards).
 
 use ::bytes::Bytes;
-use ::h2::SendStream;
+use ::h2::{FlowControl, SendStream};
 use ::std::future::poll_fn;
+
+struct FlowControlledChunk {
+    bytes: Bytes,
+    flow_control: FlowControl,
+}
+
+impl AsRef<[u8]> for FlowControlledChunk {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl Drop for FlowControlledChunk {
+    fn drop(&mut self) {
+        if !self.bytes.is_empty() {
+            let _ = self.flow_control.release_capacity(self.bytes.len());
+        }
+    }
+}
+
+/// Wrap an inbound HTTP/2 DATA chunk so its receive-window capacity is released
+/// back to `flow_control` when the returned [`Bytes`] (and any clones or
+/// slices) are dropped.
+///
+/// Empty chunks consume no flow-control capacity and are returned unchanged.
+pub(super) fn into_flow_controlled_bytes(bytes: Bytes, flow_control: &FlowControl) -> Bytes {
+    if bytes.is_empty() {
+        return bytes;
+    }
+    Bytes::from_owner(FlowControlledChunk {
+        bytes,
+        flow_control: flow_control.clone(),
+    })
+}
 
 /// Write `data` to `send`, waiting until each chunk fits the stream window.
 ///
