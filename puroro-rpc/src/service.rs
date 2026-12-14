@@ -18,10 +18,6 @@ use ::futures_core::Stream;
 use ::puroro::Message;
 use ::std::boxed::Box;
 
-mod sealed {
-    pub trait Sealed {}
-}
-
 /// gRPC service that routes calls by `:path`.
 ///
 /// Generated `rpc::{service}_server::{Service}Server` wrappers implement this.
@@ -127,41 +123,6 @@ where
             chunks,
             writer,
         ))
-    }
-}
-
-/// Converts a concrete [`RoutedService`] into a `Box<Target>` for storage in
-/// [`Server`](crate::Server) without requiring unstable `Unsize`.
-///
-/// Sealed; implemented automatically for `Target = dyn DynService<AReq> + Send + Sync + 'a`
-/// and `Target = dyn DynService<AReq> + 'a`.
-pub trait IntoService<AReq, Target: ?Sized>: sealed::Sealed
-where
-    AReq: Allocator + Clone,
-{
-    /// Boxes `self` as a `Box<Target>`.
-    fn into_service_box(self) -> Box<Target>;
-}
-
-impl<T> sealed::Sealed for T {}
-
-impl<'a, AReq, T> IntoService<AReq, dyn DynService<AReq> + Send + Sync + 'a> for T
-where
-    AReq: Allocator + Clone,
-    T: RoutedService<AReq> + Send + Sync + 'a,
-{
-    fn into_service_box(self) -> Box<dyn DynService<AReq> + Send + Sync + 'a> {
-        Box::new(self)
-    }
-}
-
-impl<'a, AReq, T> IntoService<AReq, dyn DynService<AReq> + 'a> for T
-where
-    AReq: Allocator + Clone,
-    T: RoutedService<AReq> + 'a,
-{
-    fn into_service_box(self) -> Box<dyn DynService<AReq> + 'a> {
-        Box::new(self)
     }
 }
 

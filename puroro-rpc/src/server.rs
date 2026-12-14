@@ -5,7 +5,7 @@ use crate::frame::DEFAULT_MAX_DECODING_MESSAGE_SIZE;
 use crate::grpc_write::{self, GrpcWrite, GrpcWriteFuture};
 use crate::metadata::Metadata;
 use crate::outcome_write::OutcomeWriter;
-use crate::service::{DynService, IntoService, RoutedService, invoke_unimplemented};
+use crate::service::{DynService, RoutedService, invoke_unimplemented};
 use crate::status::Status;
 use crate::transport::UnaryIncoming;
 use crate::unary::UnaryOutcome;
@@ -109,6 +109,27 @@ where
             _service: PhantomData,
         }
     }
+
+    /// Attaches the first `Send + Sync` routed service and returns a [`Router`].
+    pub fn add_service<T>(self, service: T) -> Router<AReq, dyn DynService<AReq> + Send + Sync + 'a>
+    where
+        T: RoutedService<AReq> + Send + Sync + 'a,
+    {
+        self.into_router().add_service(service)
+    }
+
+    /// Attaches an optional first `Send + Sync` routed service.
+    ///
+    /// When `None`, no service entry is added.
+    pub fn add_optional_service<T>(
+        self,
+        service: Option<T>,
+    ) -> Router<AReq, dyn DynService<AReq> + Send + Sync + 'a>
+    where
+        T: RoutedService<AReq> + Send + Sync + 'a,
+    {
+        self.into_router().add_optional_service(service)
+    }
 }
 
 impl<'a, AReq> Builder<AReq, dyn DynService<AReq> + 'a>
@@ -126,6 +147,29 @@ where
             max_decoding_message_size: self.max_decoding_message_size,
             _service: PhantomData,
         }
+    }
+
+    /// Attaches the first local (`!Send` / `!Sync` allowed) routed service and
+    /// returns a [`Router`].
+    pub fn add_service<T>(self, service: T) -> Router<AReq, dyn DynService<AReq> + 'a>
+    where
+        T: RoutedService<AReq> + 'a,
+    {
+        self.into_router().add_service(service)
+    }
+
+    /// Attaches an optional first local (`!Send` / `!Sync` allowed) routed
+    /// service.
+    ///
+    /// When `None`, no service entry is added.
+    pub fn add_optional_service<T>(
+        self,
+        service: Option<T>,
+    ) -> Router<AReq, dyn DynService<AReq> + 'a>
+    where
+        T: RoutedService<AReq> + 'a,
+    {
+        self.into_router().add_optional_service(service)
     }
 }
 
@@ -146,27 +190,6 @@ impl<AReq, S: ?Sized> Builder<AReq, S> {
             services: Vec::new(),
             max_decoding_message_size: self.max_decoding_message_size,
         }
-    }
-
-    /// Attaches the first routed service implementation and returns a
-    /// [`Router`] that can register additional services without changing type.
-    pub fn add_service<T>(self, service: T) -> Router<AReq, S>
-    where
-        AReq: Allocator + Clone,
-        T: IntoService<AReq, S>,
-    {
-        self.into_router().add_service(service)
-    }
-
-    /// Attaches an optional first routed service implementation.
-    ///
-    /// When `None`, no service entry is added.
-    pub fn add_optional_service<T>(self, service: Option<T>) -> Router<AReq, S>
-    where
-        AReq: Allocator + Clone,
-        T: IntoService<AReq, S>,
-    {
-        self.into_router().add_optional_service(service)
     }
 }
 
@@ -201,27 +224,60 @@ impl<AReq, S: ?Sized> Router<AReq, S> {
         self.max_decoding_message_size = limit;
         self
     }
+}
 
-    /// Registers an additional routed service in registration order.
+impl<'a, AReq> Router<AReq, dyn DynService<AReq> + Send + Sync + 'a>
+where
+    AReq: Allocator + Clone + 'a,
+{
+    /// Registers an additional `Send + Sync` routed service in registration
+    /// order.
     ///
     /// If two services match the same `:path`, the earlier registration wins.
     pub fn add_service<T>(mut self, service: T) -> Self
     where
-        AReq: Allocator + Clone,
-        T: IntoService<AReq, S>,
+        T: RoutedService<AReq> + Send + Sync + 'a,
     {
-        self.services.push(service.into_service_box());
+        self.services.push(Box::new(service));
         self
     }
 
-    /// Registers an optional routed service if `Some`.
+    /// Registers an optional `Send + Sync` routed service if `Some`.
     pub fn add_optional_service<T>(mut self, service: Option<T>) -> Self
     where
-        AReq: Allocator + Clone,
-        T: IntoService<AReq, S>,
+        T: RoutedService<AReq> + Send + Sync + 'a,
     {
         if let Some(service) = service {
-            self.services.push(service.into_service_box());
+            self.services.push(Box::new(service));
+        }
+        self
+    }
+}
+
+impl<'a, AReq> Router<AReq, dyn DynService<AReq> + 'a>
+where
+    AReq: Allocator + Clone + 'a,
+{
+    /// Registers an additional local (`!Send` / `!Sync` allowed) routed service
+    /// in registration order.
+    ///
+    /// If two services match the same `:path`, the earlier registration wins.
+    pub fn add_service<T>(mut self, service: T) -> Self
+    where
+        T: RoutedService<AReq> + 'a,
+    {
+        self.services.push(Box::new(service));
+        self
+    }
+
+    /// Registers an optional local (`!Send` / `!Sync` allowed) routed service
+    /// if `Some`.
+    pub fn add_optional_service<T>(mut self, service: Option<T>) -> Self
+    where
+        T: RoutedService<AReq> + 'a,
+    {
+        if let Some(service) = service {
+            self.services.push(Box::new(service));
         }
         self
     }

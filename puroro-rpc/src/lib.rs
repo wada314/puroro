@@ -30,8 +30,8 @@ pub use crate::request::{Request, RequestBody};
 pub use crate::response::Response;
 pub use crate::server::{Builder, Router, Server};
 pub use crate::service::{
-    DynService, IntoService, RoutedService, invoke_bidi, invoke_client_streaming,
-    invoke_server_streaming, invoke_unary, invoke_unimplemented,
+    DynService, RoutedService, invoke_bidi, invoke_client_streaming, invoke_server_streaming,
+    invoke_unary, invoke_unimplemented,
 };
 pub use crate::status::{Code, Status};
 pub use crate::streaming::MessageStream;
