@@ -1,4 +1,4 @@
-//! Synchronous unary invoke over a complete gRPC request body.
+//! Async unary invoke over a complete gRPC request body.
 
 use crate::frame::{self, decode_frame, encode_frame};
 use crate::metadata::Metadata;
