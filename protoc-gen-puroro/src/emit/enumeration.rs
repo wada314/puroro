@@ -1,7 +1,7 @@
 //! Emit a protobuf enum as a newtype-over-`i32`, or a native Rust `enum`.
 
 use super::docs;
-use super::ident::{escape_ident, is_simple_ident};
+use super::ident::{ident_for, is_simple_ident, try_escape_ident};
 use crate::case::to_upper_snake;
 use crate::descriptor::features::EnumType;
 use crate::error::{Error, Result};
@@ -29,12 +29,7 @@ pub(super) fn render_enum(e: &Enum<'_>) -> Result<Vec<Item>> {
 }
 
 fn validate_enum(e: &Enum<'_>) -> Result<()> {
-    if !is_simple_ident(e.name()) {
-        return Err(Error::Codegen(format!(
-            "cannot use enum name `{}` as a Rust identifier",
-            e.name()
-        )));
-    }
+    ident_for("enum name", e.name(), e.name())?;
 
     let first = e
         .values()
@@ -67,7 +62,7 @@ fn render_newtype_enum(e: &Enum<'_>) -> Result<Vec<Item>> {
         .next()
         .expect("validate_enum requires at least one value");
 
-    let name = escape_ident(e.name());
+    let name = ident_for("enum name", e.name(), e.name())?;
     let enum_doc = docs::doc_attr(e.comments());
     let default_const = variant_const_ident(e.name(), first.name())?;
     let default_self = quote! { Self::#default_const };
@@ -179,7 +174,7 @@ fn render_rust_enum(e: &Enum<'_>) -> Result<Vec<Item>> {
         .next()
         .expect("validate_enum requires at least one value");
 
-    let name = escape_ident(e.name());
+    let name = ident_for("enum name", e.name(), e.name())?;
     let enum_doc = docs::doc_attr(e.comments());
     let unknown_ident = format_ident!("_Unknown");
     let mut variant_idents = Vec::new();
@@ -374,16 +369,14 @@ fn known_value_pattern(numbers: &[i32]) -> TokenStream {
 pub(super) fn variant_const_ident(enum_name: &str, value_name: &str) -> Result<Ident> {
     let prefix = format!("{}_", to_upper_snake(enum_name));
     let rest = value_name.strip_prefix(&prefix).unwrap_or(value_name);
-    let candidate = if is_simple_ident(rest) {
-        rest
-    } else if is_simple_ident(value_name) {
-        value_name
-    } else {
-        return Err(Error::Codegen(format!(
-            "cannot derive a Rust constant name from enum value `{value_name}` on `{enum_name}`"
-        )));
-    };
-    Ok(format_ident!("{}", candidate))
+    if let Ok(ident) = try_escape_ident(rest) {
+        return Ok(ident);
+    }
+    try_escape_ident(value_name).map_err(|reason| {
+        Error::Codegen(format!(
+            "cannot derive a Rust constant name from enum value `{value_name}` on `{enum_name}`: {reason}"
+        ))
+    })
 }
 
 #[cfg(test)]

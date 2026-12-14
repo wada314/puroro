@@ -7,7 +7,7 @@
 //! Callers wrap the returned modules under `pub mod tonic { … }` and glob
 //! re-export their contents into the package module.
 
-use super::ident::is_simple_ident;
+use super::ident::{ident_for, is_simple_ident};
 use super::type_path::fqn_to_message_root_path;
 use crate::case::to_snake_case;
 use crate::error::{Error, Result};
@@ -43,12 +43,10 @@ struct TonicMethodSpec {
 
 impl TonicServiceSpec {
     fn from_resolved(service: &Service<'_>, package: &str) -> Result<Self> {
-        if !is_simple_ident(service.name()) {
-            return Err(Error::Codegen(format!(
-                "cannot use service name `{}` as a Rust identifier",
-                service.name()
-            )));
-        }
+        ident_for("service name", service.name(), service.name())?;
+        let snake = to_snake_case(service.name());
+        ident_for("service name", service.name(), &format!("{snake}_server"))?;
+        ident_for("service name", service.name(), &format!("{snake}_client"))?;
         let methods = service
             .methods()
             .map(|m| TonicMethodSpec::from_resolved(m))
@@ -67,10 +65,12 @@ impl TonicMethodSpec {
     fn from_resolved(method: &Method<'_>) -> Result<Self> {
         if !is_simple_ident(method.name()) {
             return Err(Error::Codegen(format!(
-                "cannot use method name `{}` as a Rust identifier",
+                "cannot use method name `{}` as a Rust identifier: not a valid ASCII Rust identifier",
                 method.name()
             )));
         }
+        let snake = to_snake_case(method.name());
+        ident_for("method name", method.name(), &snake)?;
         let request = {
             let path = fqn_to_message_root_path(method.input())?;
             quote! { #path }
@@ -80,7 +80,7 @@ impl TonicMethodSpec {
             quote! { #path }
         };
         Ok(Self {
-            name: to_snake_case(method.name()),
+            name: snake,
             identifier: method.name().to_owned(),
             client_streaming: method.client_streaming(),
             server_streaming: method.server_streaming(),

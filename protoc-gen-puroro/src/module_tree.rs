@@ -15,9 +15,9 @@ pub(crate) use layout::nested_root_alias;
 
 use crate::case::to_snake_case;
 use crate::descriptor::ProtoFqn;
-use crate::rust_ident::escape_ident;
+use crate::error::{Error, Result};
+use crate::rust_ident::try_escape_ident;
 use ::proc_macro2::Ident;
-use ::quote::format_ident;
 use ::syn::{Attribute, Item};
 
 /// One codegen invocation's logical module tree.
@@ -83,10 +83,10 @@ impl ModuleForest {
     /// Walk / create package segment modules under the root.
     ///
     /// `package` is a dot-separated protobuf package; empty string returns the root.
-    pub fn ensure_package(&mut self, package: &str) -> &mut ModuleNode {
+    pub fn ensure_package(&mut self, package: &str) -> Result<&mut ModuleNode> {
         let mut node = &mut self.root;
         if package.is_empty() {
-            return node;
+            return Ok(node);
         }
 
         let mut so_far = String::new();
@@ -98,13 +98,17 @@ impl ModuleForest {
                 so_far.push('.');
             }
             so_far.push_str(segment);
-            let ident = format_ident!("{}", segment);
+            let ident = try_escape_ident(segment).map_err(|reason| {
+                Error::Codegen(format!(
+                    "cannot use package segment `{segment}` in `{package}` as a Rust identifier: {reason}"
+                ))
+            })?;
             node = node.get_or_insert_child(ident);
             node.add_origin(ModuleOrigin::PackageSegment {
                 package: so_far.clone(),
             });
         }
-        node
+        Ok(node)
     }
 }
 
@@ -199,23 +203,37 @@ impl ModuleNode {
 /// Convert a protobuf message/enum type name to a Rust module ident (snake_case).
 ///
 /// This is a minimal converter for ASCII protobuf identifiers (`Task` → `task`,
-/// `FooBar` → `foo_bar`). It is not a full unicode ident mapper.
-pub fn type_name_to_module_ident(type_name: &str) -> Ident {
+/// `FooBar` → `foo_bar`). It is not a full unicode ident mapper. Returns
+/// [`Error::Codegen`] when the snake_case result cannot be emitted as a Rust
+/// identifier (e.g. `_`, `_2foo`, `Self`, `Super`, `Crate`).
+pub fn type_name_to_module_ident(type_name: &str) -> Result<Ident> {
     // Snake_case can land on a Rust keyword (`Struct` → `struct`, `Match` →
     // `match`, …); escape those as raw idents so companion module paths compile.
-    escape_ident(&to_snake_case(type_name))
+    let snake = to_snake_case(type_name);
+    try_escape_ident(&snake).map_err(|reason| {
+        if snake == type_name {
+            Error::Codegen(format!(
+                "cannot use message name `{type_name}` as a Rust module identifier: {reason}"
+            ))
+        } else {
+            Error::Codegen(format!(
+                "cannot use message name `{type_name}` as a Rust module identifier (derived `{snake}`: {reason})"
+            ))
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::descriptor::ProtoFqn;
+    use ::quote::format_ident;
     use ::syn::parse_quote;
 
     #[test]
     fn ensure_package_builds_segments() {
         let mut forest = ModuleForest::new();
-        forest.ensure_package("example.v1");
+        forest.ensure_package("example.v1").unwrap();
 
         let example = forest.root().get_child("example").expect("example");
         assert!(example.origins().contains(&ModuleOrigin::PackageSegment {
@@ -228,10 +246,25 @@ mod tests {
     }
 
     #[test]
+    fn ensure_package_escapes_keywords_and_rejects_unusable_segments() {
+        let mut forest = ModuleForest::new();
+        forest.ensure_package("match.type").unwrap();
+        let m = forest.root().get_child("r#match").expect("r#match");
+        assert!(m.get_child("r#type").is_some());
+
+        for bad in ["self", "super", "crate", "Self", "_", "bad-pkg", "a.self"] {
+            assert!(
+                forest.ensure_package(bad).is_err(),
+                "expected error for `{bad}`"
+            );
+        }
+    }
+
+    #[test]
     fn merge_package_and_message_same_path() {
         let mut forest = ModuleForest::new();
         // package example.task
-        forest.ensure_package("example.task");
+        forest.ensure_package("example.task").unwrap();
         // message Task in package example → also wants example::task
         let example = forest
             .root_mut()
@@ -263,7 +296,7 @@ mod tests {
     #[test]
     fn empty_package_is_root() {
         let mut forest = ModuleForest::new();
-        let parent = forest.ensure_package("");
+        let parent = forest.ensure_package("").unwrap();
         let file: ::syn::File = parse_quote! {
             #![allow(dead_code)]
         };
@@ -280,11 +313,32 @@ mod tests {
 
     #[test]
     fn type_name_to_module_uses_snake_case() {
-        assert_eq!(type_name_to_module_ident("Task").to_string(), "task");
-        assert_eq!(type_name_to_module_ident("FooBar").to_string(), "foo_bar");
+        assert_eq!(
+            type_name_to_module_ident("Task").unwrap().to_string(),
+            "task"
+        );
+        assert_eq!(
+            type_name_to_module_ident("FooBar").unwrap().to_string(),
+            "foo_bar"
+        );
         // `Struct` → `struct` (keyword) → raw ident for the companion module.
-        assert_eq!(type_name_to_module_ident("Struct").to_string(), "r#struct");
-        assert_eq!(type_name_to_module_ident("Match").to_string(), "r#match");
-        assert_eq!(type_name_to_module_ident("Type").to_string(), "r#type");
+        assert_eq!(
+            type_name_to_module_ident("Struct").unwrap().to_string(),
+            "r#struct"
+        );
+        assert_eq!(
+            type_name_to_module_ident("Match").unwrap().to_string(),
+            "r#match"
+        );
+        assert_eq!(
+            type_name_to_module_ident("Type").unwrap().to_string(),
+            "r#type"
+        );
+        for bad in ["_", "_2foo", "Self", "Super", "Crate"] {
+            assert!(
+                type_name_to_module_ident(bad).is_err(),
+                "expected error for `{bad}`"
+            );
+        }
     }
 }

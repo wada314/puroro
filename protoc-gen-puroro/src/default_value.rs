@@ -7,6 +7,7 @@ use crate::case::to_pascal_case;
 use crate::error::{Error, Result};
 use crate::field_kind::WireTypeKind;
 use crate::resolved::Enum;
+use crate::rust_ident::try_escape_ident;
 
 /// Message-local default marker when the proto default is not the type zero.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,10 +50,13 @@ pub fn interpret_custom_default(
     if is_type_zero(&lit, wire) {
         return Ok(None);
     }
-    Ok(Some(CustomDefault {
-        marker_name: format!("{}Default", to_pascal_case(field_name)),
-        lit,
-    }))
+    let marker_name = format!("{}Default", to_pascal_case(field_name));
+    try_escape_ident(&marker_name).map_err(|reason| {
+        Error::Codegen(format!(
+            "cannot use field name `{field_name}` for custom default marker (derived `{marker_name}`: {reason})"
+        ))
+    })?;
+    Ok(Some(CustomDefault { marker_name, lit }))
 }
 
 fn parse_default_lit(field_name: &str, raw: &str, wire: &WireTypeKind<'_>) -> Result<DefaultLit> {

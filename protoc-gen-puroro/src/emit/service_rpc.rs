@@ -4,7 +4,7 @@
 //! wraps them in `rpc` and glob re-exports into the package module. Gated on
 //! `cfg(feature = "rpc")` at the parent module (not here).
 
-use super::ident::{is_simple_ident, try_escape_ident};
+use super::ident::{ident_for, is_simple_ident};
 use super::type_path::fqn_to_message_root_path;
 use crate::case::to_snake_case;
 use crate::error::{Error, Result};
@@ -22,35 +22,21 @@ enum MethodKind {
     Bidi,
 }
 
-fn escape_rpc_ident(kind: &str, proto_name: &str, candidate: &str) -> Result<Ident> {
-    try_escape_ident(candidate).map_err(|reason| {
-        if candidate == proto_name {
-            Error::Codegen(format!(
-                "cannot use {kind} `{proto_name}` as a Rust identifier: {reason}"
-            ))
-        } else {
-            Error::Codegen(format!(
-                "cannot use {kind} `{proto_name}` as a Rust identifier (derived `{candidate}`: {reason})"
-            ))
-        }
-    })
-}
-
 /// Render `{snake}_server` + `{snake}_client` modules for `service`.
 pub(super) fn render_rpc_service_items(
     service: &Service<'_>,
     package: &str,
 ) -> Result<(Vec<Item>, Vec<Ident>)> {
-    let service_ident = escape_rpc_ident("service name", service.name(), service.name())?;
+    let service_ident = ident_for("service name", service.name(), service.name())?;
     let snake = to_snake_case(service.name());
-    let server_mod = escape_rpc_ident("service name", service.name(), &format!("{snake}_server"))?;
-    let client_mod = escape_rpc_ident("service name", service.name(), &format!("{snake}_client"))?;
-    let server_ident = escape_rpc_ident(
+    let server_mod = ident_for("service name", service.name(), &format!("{snake}_server"))?;
+    let client_mod = ident_for("service name", service.name(), &format!("{snake}_client"))?;
+    let server_ident = ident_for(
         "service name",
         service.name(),
         &format!("{}Server", service.name()),
     )?;
-    let client_ident = escape_rpc_ident(
+    let client_ident = ident_for(
         "service name",
         service.name(),
         &format!("{}Client", service.name()),
@@ -272,7 +258,7 @@ fn push_method(
             method.name()
         )));
     }
-    let fn_name = escape_rpc_ident("method name", method.name(), &to_snake_case(method.name()))?;
+    let fn_name = ident_for("method name", method.name(), &to_snake_case(method.name()))?;
     let req_path = fqn_to_message_root_path(method.input())?;
     let resp_path = fqn_to_message_root_path(method.output())?;
     let grpc_path = grpc_path(package, service_name, method.name());

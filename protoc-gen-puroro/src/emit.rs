@@ -6,7 +6,7 @@
 //! target selection, forest install, layout) lives in [`mod@crate::generate`].
 
 use crate::descriptor::{ProtoFqn, UnknownFieldsPolicy};
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::field_kind::{MessageStoragePlan, plan_fields};
 use crate::module_tree::{
     ModuleForest, ModuleNode, ModuleOrigin, nested_root_alias, type_name_to_module_ident,
@@ -121,14 +121,8 @@ fn prepare_message(
     storage: &MessageStoragePlan,
     emit_lazy: bool,
 ) -> Result<PreparedMessage> {
-    if !ident::is_simple_ident(message.name()) {
-        return Err(Error::Codegen(format!(
-            "cannot use message name `{}` as a Rust identifier",
-            message.name()
-        )));
-    }
-    let module_name = type_name_to_module_ident(message.name());
-    let type_name = ident::escape_ident(message.name());
+    let type_name = ident::ident_for("message name", message.name(), message.name())?;
+    let module_name = type_name_to_module_ident(message.name())?;
     let field_plan = plan_fields(message, storage)?;
     let full_name = message.fqn().without_leading_dot();
     let rendered = message::render_items(
@@ -247,8 +241,8 @@ fn glob_reexports(parent: &str, nested_mods: &[Ident], feature: &str) -> Vec<Ite
 }
 
 impl ModuleForest {
-    pub(crate) fn install_file(&mut self, prepared: PreparedFile) {
-        let package = self.ensure_package(&prepared.package);
+    pub(crate) fn install_file(&mut self, prepared: PreparedFile) -> Result<()> {
+        let package = self.ensure_package(&prepared.package)?;
         for e in prepared.enums {
             package.install_enum(e);
         }
@@ -256,6 +250,7 @@ impl ModuleForest {
             package.install_message(message);
         }
         package.append_items(prepared.service_items);
+        Ok(())
     }
 }
 

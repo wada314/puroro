@@ -6,7 +6,7 @@
 
 use super::defaults;
 use super::docs;
-use super::ident::{escape_ident, is_simple_ident, to_pascal_case};
+use super::ident::{ident_for, to_pascal_case};
 use super::layout::{LayoutAssoc, LayoutAssocKind, LenAccess, MessageApply, MessageFraming};
 use super::oneof::{OneofEmit, OneofVariantEmit};
 use super::type_path::{fqn_to_enum_root_path, fqn_to_message_lazy_path, fqn_to_message_root_path};
@@ -357,12 +357,7 @@ pub(super) fn emit_member(member: &MessageMember<'_>, companion: &Ident) -> Resu
 }
 
 fn emit_oneof(o: &PlannedOneof<'_>) -> Result<OneofEmit> {
-    if !is_simple_ident(o.name()) {
-        return Err(Error::Codegen(format!(
-            "cannot use oneof name `{}` as a Rust identifier",
-            o.name()
-        )));
-    }
+    let name = ident_for("oneof name", o.name(), o.name())?;
     if o.variants().is_empty() {
         return Err(Error::Codegen(format!(
             "oneof `{}` has no variants",
@@ -376,25 +371,23 @@ fn emit_oneof(o: &PlannedOneof<'_>) -> Result<OneofEmit> {
         .map(|(i, field)| emit_oneof_variant(field, i))
         .collect::<Result<Vec<_>>>()?;
     let pascal = to_pascal_case(o.name());
+    let shape_name = ident_for("oneof name", o.name(), &pascal)?;
+    let case_name = ident_for("oneof name", o.name(), &format!("{pascal}Case"))?;
+    let storage_name = ident_for("oneof name", o.name(), &format!("{pascal}Storage"))?;
     Ok(OneofEmit {
-        name: escape_ident(o.name()),
+        mod_name: name.clone(),
+        name,
         name_str: o.name().to_owned(),
         doc: docs::doc_attr(o.comments()),
-        mod_name: escape_ident(o.name()),
-        shape_name: format_ident!("{pascal}"),
-        case_name: format_ident!("{pascal}Case"),
-        storage_name: format_ident!("{pascal}Storage"),
+        shape_name,
+        case_name,
+        storage_name,
         variants,
     })
 }
 
 fn emit_field(field: &PlannedField<'_>, companion: &Ident) -> Result<FieldEmit> {
-    if !is_simple_ident(field.name()) {
-        return Err(Error::Codegen(format!(
-            "cannot use field name `{}` as a Rust identifier",
-            field.name()
-        )));
-    }
+    ident_for("field name", field.name(), field.name())?;
     Ok(match field.kind() {
         FieldKind::Map { .. } => FieldEmit::Map(Box::new(emit_map(field, companion)?)),
         FieldKind::Repeated { .. } => {
@@ -405,12 +398,7 @@ fn emit_field(field: &PlannedField<'_>, companion: &Ident) -> Result<FieldEmit> 
 }
 
 fn emit_oneof_variant(field: &PlannedField<'_>, index: usize) -> Result<OneofVariantEmit> {
-    if !is_simple_ident(field.name()) {
-        return Err(Error::Codegen(format!(
-            "cannot use oneof variant name `{}` as a Rust identifier",
-            field.name()
-        )));
-    }
+    let name = ident_for("oneof variant name", field.name(), field.name())?;
     let FieldKind::Singular {
         wire,
         presence: PlannedPresence::Oneof,
@@ -432,15 +420,21 @@ fn emit_oneof_variant(field: &PlannedField<'_>, index: usize) -> Result<OneofVar
         SingularSite::Oneof,
     )?;
     let variant_pascal = to_pascal_case(field.name());
+    let variant_name = ident_for("oneof variant name", field.name(), &variant_pascal)?;
+    let field_alias = ident_for(
+        "oneof variant name",
+        field.name(),
+        &format!("{variant_pascal}Field"),
+    )?;
     // A len slot or a follow-parent child mentions `Layout`. A concrete pin does not.
     let generic_layout = plan.layout.is_some();
     Ok(OneofVariantEmit {
-        name: escape_ident(field.name()),
+        name,
         name_str: field.name().to_owned(),
         doc: docs::doc_attr(field.field().comments()),
-        variant_name: format_ident!("{variant_pascal}"),
+        variant_name,
         type_param: format_ident!("T{index}"),
-        field_alias: format_ident!("{variant_pascal}Field"),
+        field_alias,
         field_const: format_ident!("{}", field.field_const()),
         number: field.number() as u32,
         marker: plan.marker,
@@ -502,7 +496,7 @@ fn emit_repeated(field: &PlannedField<'_>, companion: &Ident) -> Result<Repeated
             slice_elem_ty = lazy.clone();
         }
     } else if len_access(wire).is_some() {
-        let assoc = assoc_ident(name, "Repeated");
+        let assoc = assoc_ident(name, "Repeated")?;
         let field_ident = format_ident!("{}", field_const);
         layout = Some(LayoutAssoc {
             assoc,
@@ -515,7 +509,7 @@ fn emit_repeated(field: &PlannedField<'_>, companion: &Ident) -> Result<Repeated
     }
 
     Ok(RepeatedEmit {
-        name: escape_ident(name),
+        name: ident_for("field name", name, name)?,
         name_str: name.to_owned(),
         doc: docs::doc_attr(field.field().comments()),
         field_const: format_ident!("{}", field_const),
@@ -572,7 +566,7 @@ fn emit_map(field: &PlannedField<'_>, companion: &Ident) -> Result<MapEmit> {
             map_value_bound = value_marker.clone();
         }
     }
-    let map_assoc = assoc_ident(name, "Map");
+    let map_assoc = assoc_ident(name, "Map")?;
     let field_ident = format_ident!("{}", field_const);
     layouts.push(LayoutAssoc {
         assoc: map_assoc,
@@ -583,7 +577,7 @@ fn emit_map(field: &PlannedField<'_>, companion: &Ident) -> Result<MapEmit> {
         },
     });
     Ok(MapEmit {
-        name: escape_ident(name),
+        name: ident_for("field name", name, name)?,
         name_str: name.to_owned(),
         doc: docs::doc_attr(field.field().comments()),
         field_const: format_ident!("{}", field_const),
@@ -649,7 +643,7 @@ fn emit_scalar(field: &PlannedField<'_>, companion: &Ident) -> Result<ScalarEmit
     )?;
 
     Ok(ScalarEmit {
-        name: escape_ident(name),
+        name: ident_for("field name", name, name)?,
         name_str: name.to_owned(),
         doc: docs::doc_attr(field.field().comments()),
         field_const: format_ident!("{}", field_const),
@@ -739,7 +733,7 @@ fn plan_singular(
                 .clone()
                 .unwrap_or_else(|| parse_quote! { ::puroro_rt::Inline }),
         };
-        let assoc = wire_or_sso_assoc(name, &marker, &kind_ident, eager_layout, len_access(wire));
+        let assoc = wire_or_sso_assoc(name, &marker, &kind_ident, eager_layout, len_access(wire))?;
         if let SingularSite::Field { companion } = site {
             let assoc_name = assoc.assoc.clone();
             layout_ty = Some(parse_quote! { <L as #companion::Layout<A>>::#assoc_name });
@@ -819,7 +813,7 @@ fn wire_or_sso_assoc(
     kind_ident: &Ident,
     eager: Type,
     access: Option<LenAccess>,
-) -> LayoutAssoc {
+) -> Result<LayoutAssoc> {
     let lazy = match access {
         Some(LenAccess::Str) => {
             parse_quote! { <P as ::puroro_rt::decode::LazyProfile>::StringLen<A, { super::#kind_ident }> }
@@ -828,18 +822,22 @@ fn wire_or_sso_assoc(
             parse_quote! { <P as ::puroro_rt::decode::LazyProfile>::BytesLen<A, { super::#kind_ident }> }
         }
     };
-    LayoutAssoc {
-        assoc: assoc_ident(field_name, "Len"),
+    Ok(LayoutAssoc {
+        assoc: assoc_ident(field_name, "Len")?,
         kind: LayoutAssocKind::SingularLen {
             marker: marker.clone(),
             eager,
             lazy,
         },
-    }
+    })
 }
 
-fn assoc_ident(name: &str, suffix: &str) -> Ident {
-    format_ident!("{}{suffix}", to_pascal_case(name))
+fn assoc_ident(name: &str, suffix: &str) -> Result<Ident> {
+    ident_for(
+        "field name",
+        name,
+        &format!("{}{suffix}", to_pascal_case(name)),
+    )
 }
 
 /// How a follow-parent lazy child stores its island buffer.
@@ -889,7 +887,7 @@ fn resolve_child_pin(
     let (eager, lazy) = child_type_pair(child, follow_lazy)?;
     Ok(match pin {
         ResolvedChildParse::Follow => {
-            let assoc = assoc_ident(field_name, "Msg");
+            let assoc = assoc_ident(field_name, "Msg")?;
             ChildPin::Follow(Box::new(LayoutAssoc {
                 assoc,
                 kind: LayoutAssocKind::Child { eager, lazy },
@@ -898,7 +896,7 @@ fn resolve_child_pin(
         ResolvedChildParse::Lazy => {
             let eager_path = fqn_to_message_root_path(child)?;
             let lazy_path = fqn_to_message_lazy_path(child)?;
-            let assoc = assoc_ident(field_name, "Msg");
+            let assoc = assoc_ident(field_name, "Msg")?;
             ChildPin::Lazy {
                 set_from: Box::new(parse_quote! { #eager_path<A> }),
                 view: Box::new(parse_quote! { #lazy_path<A> }),
