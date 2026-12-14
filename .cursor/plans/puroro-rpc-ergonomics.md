@@ -48,6 +48,8 @@ implement them as independent, parallel PRs.
   `ServerBuilder::local()`, `ServerRouter` (`add_service` / `add_optional_service` /
   `into_router`), single `Arc` sharing in `h2::serve`, and generated
   `SERVICE_NAME` / `handles_path` on `{Service}Server`.
+- **E8 (#213):** Updated stale pre-async module docstring in
+  `puroro-rpc/src/unary.rs`.
 
 ---
 
@@ -150,15 +152,6 @@ implement them as independent, parallel PRs.
 - **Tests:** Codegen test with keyword RPC method names (e.g. `Match`, `Type`,
   `Async`) verifying both compilation and gRPC path dispatch.
 
-### E8. Stale doc comment cleanup
-
-- **Problem:** A module docstring still reflects the pre-async state
-  (`puroro-rpc/src/service.rs` was cleaned up in #211).
-- **Primary files:**
-  - `puroro-rpc/src/unary.rs` (line 1: `//! Synchronous unary invoke ...` ->
-    async unary invoke)
-- **Tests:** `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps -p puroro-rpc --features h2`.
-
 ---
 
 ## Parallelization and file-conflict matrix
@@ -168,5 +161,5 @@ implemented and merged in parallel with zero merge conflicts:
 
 | Group | Items | Touched files |
 |---|---|---|
-| Fully disjoint (run in parallel freely) | **E2**, **E4**, **E6**, **E8** | `status.rs` / `metadata.rs` / `h2.rs`+`h2/server.rs`+`h2/conn_mux.rs` / `unary.rs` |
+| Fully disjoint (run in parallel freely) | **E2**, **E4**, **E6** | `status.rs` / `metadata.rs` / `h2.rs`+`h2/server.rs`+`h2/conn_mux.rs` |
 | Shared codegen (`service_rpc.rs`) | **E1**, **E7** | Both touch `protoc-gen-puroro/src/emit/service_rpc.rs`. Implement sequentially or rebase after the first lands. |
