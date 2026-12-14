@@ -5,7 +5,7 @@ use ::bumpalo::Bump;
 use ::futures::stream;
 use ::puroro::Message;
 use ::puroro_rpc::{
-    ByteChunkStream, Code, GrpcWrite, Metadata, Response, RoutedService, Server, Status,
+    ByteChunkStream, Code, Metadata, Response, ResponseWriter, Server, Service, Status,
     decode_frame, decode_frames, encode_frame, invoke_server_streaming, invoke_unimplemented,
 };
 use ::puroro_sample_generated::Point;
@@ -16,7 +16,7 @@ const STREAM_PATH: &str = "/sample.PointEcho/Stream";
 
 struct PointStreamService;
 
-impl<AReq> RoutedService<AReq> for PointStreamService
+impl<AReq> Service<AReq> for PointStreamService
 where
     AReq: Allocator + Clone,
 {
@@ -30,7 +30,7 @@ where
         request_alloc: AReq,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'c>,
+        writer: Box<dyn ResponseWriter + 'c>,
     ) -> Result<(), Status>
     where
         AReq: 'c,
@@ -61,7 +61,7 @@ where
 
 struct PointStreamBumpToGlobal;
 
-impl<'a> RoutedService<&'a Bump> for PointStreamBumpToGlobal {
+impl<'a> Service<&'a Bump> for PointStreamBumpToGlobal {
     fn handles_path(&self, path: &str) -> bool {
         path == STREAM_PATH
     }
@@ -72,7 +72,7 @@ impl<'a> RoutedService<&'a Bump> for PointStreamBumpToGlobal {
         request_alloc: &'a Bump,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'c>,
+        writer: Box<dyn ResponseWriter + 'c>,
     ) -> Result<(), Status>
     where
         &'a Bump: 'c,

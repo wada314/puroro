@@ -7,7 +7,7 @@ use ::futures::stream;
 use ::puroro::Message;
 use ::puroro_rpc::h2::{self, Channel};
 use ::puroro_rpc::{
-    ByteChunkStream, Code, GrpcWrite, Metadata, Response, RoutedService, Server, Status,
+    ByteChunkStream, Code, Metadata, Response, ResponseWriter, Server, Service, Status,
     decode_frame, decode_frames, encode_frame, invoke_server_streaming, invoke_unary,
     invoke_unimplemented,
 };
@@ -24,7 +24,7 @@ const STREAM_PATH: &str = "/sample.PointEcho/Stream";
 
 struct PointEchoService;
 
-impl<AReq> RoutedService<AReq> for PointEchoService
+impl<AReq> Service<AReq> for PointEchoService
 where
     AReq: Allocator + Clone,
 {
@@ -38,7 +38,7 @@ where
         request_alloc: AReq,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'c>,
+        writer: Box<dyn ResponseWriter + 'c>,
     ) -> Result<(), Status>
     where
         AReq: 'c,
@@ -88,7 +88,7 @@ where
 
 struct PointEchoBumpToGlobal;
 
-impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
+impl<'a> Service<&'a Bump> for PointEchoBumpToGlobal {
     fn handles_path(&self, path: &str) -> bool {
         matches!(path, ECHO_PATH | STREAM_PATH)
     }
@@ -99,7 +99,7 @@ impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
         request_alloc: &'a Bump,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'c>,
+        writer: Box<dyn ResponseWriter + 'c>,
     ) -> Result<(), Status>
     where
         &'a Bump: 'c,
@@ -174,7 +174,7 @@ async fn loopback_global_unary() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp)
+        h2::serve_connection(&server, tcp)
             .await
             .expect("serve conn");
     };
@@ -187,7 +187,7 @@ async fn loopback_global_unary() {
         *req.x_mut() = 1;
         *req.y_mut() = 2;
         let outcome = client
-            .unary(ECHO_PATH, Metadata::new(), frame_point(&req))
+            .unary_raw(ECHO_PATH, Metadata::new(), frame_point(&req))
             .await
             .expect("unary");
         assert_eq!(outcome.grpc_status_code(), Code::Ok);
@@ -213,7 +213,7 @@ async fn loopback_bump_server_global_client() {
             .request_allocator(&bump)
             .add_service(PointEchoBumpToGlobal)
             .build();
-        h2::serve_h2_connection(&server, tcp)
+        h2::serve_connection(&server, tcp)
             .await
             .expect("serve conn");
         drop(server);
@@ -228,7 +228,7 @@ async fn loopback_bump_server_global_client() {
         *req.x_mut() = 5;
         *req.y_mut() = 6;
         let outcome = client
-            .unary(ECHO_PATH, Metadata::new(), frame_point(&req))
+            .unary_raw(ECHO_PATH, Metadata::new(), frame_point(&req))
             .await
             .expect("unary");
         assert_eq!(outcome.grpc_status_code(), Code::Ok);
@@ -252,7 +252,7 @@ async fn loopback_global_concurrent_streams() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp)
+        h2::serve_connection(&server, tcp)
             .await
             .expect("serve conn");
     };
@@ -270,8 +270,8 @@ async fn loopback_global_concurrent_streams() {
         *req_b.y_mut() = 4;
 
         let (outcome_a, outcome_b) = tokio::join!(
-            client.unary(ECHO_PATH, Metadata::new(), frame_point(&req_a)),
-            client.unary(ECHO_PATH, Metadata::new(), frame_point(&req_b)),
+            client.unary_raw(ECHO_PATH, Metadata::new(), frame_point(&req_a)),
+            client.unary_raw(ECHO_PATH, Metadata::new(), frame_point(&req_b)),
         );
         let outcome_a = outcome_a.expect("unary a");
         let outcome_b = outcome_b.expect("unary b");
@@ -301,7 +301,7 @@ async fn loopback_bump_concurrent_streams() {
             .request_allocator(&bump)
             .add_service(PointEchoBumpToGlobal)
             .build();
-        h2::serve_h2_connection(&server, tcp)
+        h2::serve_connection(&server, tcp)
             .await
             .expect("serve conn");
         drop(server);
@@ -321,8 +321,8 @@ async fn loopback_bump_concurrent_streams() {
         *req_b.y_mut() = 8;
 
         let (outcome_a, outcome_b) = tokio::join!(
-            client.unary(ECHO_PATH, Metadata::new(), frame_point(&req_a)),
-            client.unary(ECHO_PATH, Metadata::new(), frame_point(&req_b)),
+            client.unary_raw(ECHO_PATH, Metadata::new(), frame_point(&req_a)),
+            client.unary_raw(ECHO_PATH, Metadata::new(), frame_point(&req_b)),
         );
         let outcome_a = outcome_a.expect("unary a");
         let outcome_b = outcome_b.expect("unary b");
@@ -351,7 +351,7 @@ async fn loopback_global_server_streaming() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp)
+        h2::serve_connection(&server, tcp)
             .await
             .expect("serve conn");
     };
@@ -364,7 +364,7 @@ async fn loopback_global_server_streaming() {
         *req.x_mut() = 10;
         *req.y_mut() = 20;
         let outcome = client
-            .unary(STREAM_PATH, Metadata::new(), frame_point(&req))
+            .unary_raw(STREAM_PATH, Metadata::new(), frame_point(&req))
             .await
             .expect("stream");
         assert_eq!(outcome.grpc_status_code(), Code::Ok);
@@ -394,7 +394,7 @@ async fn loopback_bump_server_streaming() {
             .request_allocator(&bump)
             .add_service(PointEchoBumpToGlobal)
             .build();
-        h2::serve_h2_connection(&server, tcp)
+        h2::serve_connection(&server, tcp)
             .await
             .expect("serve conn");
         drop(server);
@@ -409,7 +409,7 @@ async fn loopback_bump_server_streaming() {
         *req.x_mut() = 5;
         *req.y_mut() = 6;
         let outcome = client
-            .unary(STREAM_PATH, Metadata::new(), frame_point(&req))
+            .unary_raw(STREAM_PATH, Metadata::new(), frame_point(&req))
             .await
             .expect("stream");
         assert_eq!(outcome.grpc_status_code(), Code::Ok);
@@ -429,7 +429,7 @@ async fn loopback_bump_server_streaming() {
 }
 
 /// Peer closes the TCP connection while a request body is still incomplete.
-/// `serve_h2_connection` must surface an error instead of hanging on Pending.
+/// `serve_connection` must surface an error instead of hanging on Pending.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn incomplete_body_on_peer_close_errors() {
     use ::h2::client as h2_client;
@@ -444,7 +444,7 @@ async fn incomplete_body_on_peer_close_errors() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp).await
+        h2::serve_connection(&server, tcp).await
     };
 
     let client_task = async move {
@@ -489,7 +489,7 @@ async fn channel_clone_shares_connection_and_implements_debug() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp).await.expect("serve");
+        h2::serve_connection(&server, tcp).await.expect("serve");
     };
 
     let client_task = async move {
@@ -510,8 +510,8 @@ async fn channel_clone_shares_connection_and_implements_debug() {
         *req_b.y_mut() = 4;
 
         let (res_a, res_b) = tokio::join!(
-            channel_a.unary(ECHO_PATH, Metadata::new(), frame_point(&req_a)),
-            channel_b.unary(ECHO_PATH, Metadata::new(), frame_point(&req_b)),
+            channel_a.unary_raw(ECHO_PATH, Metadata::new(), frame_point(&req_a)),
+            channel_b.unary_raw(ECHO_PATH, Metadata::new(), frame_point(&req_b)),
         );
 
         let out_a = res_a.expect("rpc a");
@@ -543,7 +543,7 @@ async fn loopback_server_streaming_client_bump_response() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp).await.expect("serve");
+        h2::serve_connection(&server, tcp).await.expect("serve");
     };
 
     let client_task = async move {

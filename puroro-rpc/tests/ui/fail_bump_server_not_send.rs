@@ -2,13 +2,13 @@
 
 use ::bumpalo::Bump;
 use ::puroro_rpc::{
-    ByteChunkStream, GrpcWrite, Metadata, RoutedService, Server, Status,
+    ByteChunkStream, ResponseWriter, Metadata, Service, Server, Status,
 };
 use ::std::boxed::Box;
 
 struct Echo;
 
-impl<'a> RoutedService<&'a Bump> for Echo {
+impl<'a> Service<&'a Bump> for Echo {
     fn handles_path(&self, _path: &str) -> bool {
         true
     }
@@ -19,7 +19,7 @@ impl<'a> RoutedService<&'a Bump> for Echo {
         _request_alloc: &'a Bump,
         _metadata: Metadata,
         _chunks: ByteChunkStream,
-        mut writer: Box<dyn GrpcWrite + 'c>,
+        mut writer: Box<dyn ResponseWriter + 'c>,
     ) -> Result<(), Status>
     where
         &'a Bump: 'c,

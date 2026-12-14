@@ -2,14 +2,14 @@
 
 use super::Channel;
 use super::client::{classify_streaming_response, pipe_recv_to_chunks, read_unary_outcome};
-use super::error::H2Error;
+use super::error::Error;
 use super::flow::send_data_when_capacity;
 use crate::byte_chunks::byte_chunk_channel;
 use crate::frame::{decode_frame, decode_frames, encode_frame};
 use crate::request::Request;
 use crate::response::Response;
 use crate::status::{Code, Status};
-use crate::streaming::{MessageStream, Streaming};
+use crate::streaming::{BufferedStream, Streaming};
 use ::bytes::Bytes;
 use ::core::pin::pin;
 use ::futures_core::Stream;
@@ -116,13 +116,13 @@ impl Channel {
         Ok(Response::from_parts(headers, streaming))
     }
 
-    /// Buffered server-streaming helper for tests that want [`MessageStream`].
+    /// Buffered server-streaming helper for tests that want [`BufferedStream`].
     pub async fn call_server_streaming_buffered<Req, Resp>(
         &self,
         path: &str,
         request: Request<Req>,
         response_alloc: Resp::Alloc,
-    ) -> Result<Response<MessageStream<Resp>>, Status>
+    ) -> Result<Response<BufferedStream<Resp>>, Status>
     where
         Req: Message,
         Req::Alloc: Clone,
@@ -146,7 +146,7 @@ impl Channel {
         }
         Ok(Response::from_parts(
             outcome.headers,
-            MessageStream::from_vec(messages),
+            BufferedStream::from_vec(messages),
         ))
     }
 
@@ -334,7 +334,7 @@ impl Channel {
         &self,
         path: &str,
         request: Request<Req>,
-    ) -> Result<crate::UnaryOutcome, H2Error>
+    ) -> Result<crate::CallOutcome, Error>
     where
         Req: Message,
         Req::Alloc: Clone,
@@ -344,15 +344,15 @@ impl Channel {
         Message::encode(&message, &mut payload);
         let mut framed = Vec::new();
         encode_frame(&payload, &mut framed);
-        self.unary(path, metadata, Bytes::from(framed)).await
+        self.unary_raw(path, metadata, Bytes::from(framed)).await
     }
 }
 
-fn transport_status(err: H2Error) -> Status {
+fn transport_status(err: Error) -> Status {
     Status::new(Code::Unavailable, err.to_string())
 }
 
-fn ensure_ok(outcome: &crate::UnaryOutcome) -> Result<(), Status> {
+fn ensure_ok(outcome: &crate::CallOutcome) -> Result<(), Status> {
     let status = outcome.grpc_status();
     if status.code() == Code::Ok {
         Ok(())

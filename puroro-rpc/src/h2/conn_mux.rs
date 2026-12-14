@@ -4,11 +4,11 @@
 //! streams: request DATA is pushed into [`crate::ByteChunkStream`] channels
 //! while handler futures are polled on the same task.
 
-use super::error::H2Error;
+use super::error::Error;
 use super::flow::into_flow_controlled_bytes;
 use super::writer::H2GrpcWriter;
 use crate::byte_chunks::{ByteChunkSender, byte_chunk_channel};
-use crate::grpc_write::GrpcWrite;
+use crate::grpc_write::ResponseWriter;
 use crate::metadata::Metadata;
 use crate::server::Server;
 use crate::service::DynService;
@@ -37,7 +37,7 @@ struct OpenBody {
 pub(super) async fn serve_connection<AReq, S>(
     server: &Server<AReq, S>,
     tcp: TcpStream,
-) -> Result<(), H2Error>
+) -> Result<(), Error>
 where
     AReq: Allocator + Clone,
     S: DynService<AReq> + ?Sized,
@@ -49,7 +49,7 @@ where
 async fn run<'a, AReq, S, T>(
     server: &'a Server<AReq, S>,
     mut conn: Connection<T, Bytes>,
-) -> Result<(), H2Error>
+) -> Result<(), Error>
 where
     AReq: Allocator + Clone + 'a,
     S: DynService<AReq> + ?Sized + 'a,
@@ -99,7 +99,7 @@ where
                             .send_error(Status::new(Code::Unavailable, "HTTP/2 connection closed"));
                         stream.tx.close();
                     }
-                    return Err(H2Error::message(
+                    return Err(Error::message(
                         "HTTP/2 connection closed with incomplete request streams",
                     ));
                 }
@@ -126,7 +126,7 @@ fn start_open_call<'a, AReq, S>(
     let chunks = chunks.with_max_decoding_message_size(server.max_decoding_message_size());
     open_bodies.push(OpenBody { body, tx });
 
-    let writer: Box<dyn GrpcWrite + 'a> = Box::new(H2GrpcWriter::new(respond));
+    let writer: Box<dyn ResponseWriter + 'a> = Box::new(H2GrpcWriter::new(respond));
     handlers.push(Box::pin(async move {
         let path_ref = path.as_str();
         let _ = server.dispatch(path_ref, metadata, chunks, writer).await;
@@ -148,7 +148,7 @@ async fn next_event<'a, T>(
     open_bodies: &mut [OpenBody],
     handlers: &mut FuturesUnordered<Pin<Box<dyn Future<Output = ()> + 'a>>>,
     accepting: bool,
-) -> Result<ConnEvent, H2Error>
+) -> Result<ConnEvent, Error>
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {

@@ -9,7 +9,7 @@ use ::bytes::Bytes;
 use ::puroro::Message;
 use ::puroro_rpc::h2::{self, Channel};
 use ::puroro_rpc::{
-    ByteChunkStream, Code, GrpcWrite, Metadata, Request, Response, RoutedService, Server, Status,
+    ByteChunkStream, Code, Metadata, Request, Response, ResponseWriter, Server, Service, Status,
     decode_frame, encode_frame, invoke_unary, invoke_unimplemented,
 };
 use ::puroro_sample_generated::Point;
@@ -39,7 +39,7 @@ struct SlowUnary {
     release: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
-impl RoutedService<Global> for SlowUnary {
+impl Service<Global> for SlowUnary {
     fn handles_path(&self, path: &str) -> bool {
         matches!(path, SLOW_PATH | PING_PATH)
     }
@@ -50,7 +50,7 @@ impl RoutedService<Global> for SlowUnary {
         request_alloc: Global,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'a>,
+        writer: Box<dyn ResponseWriter + 'a>,
     ) -> Result<(), Status>
     where
         Global: 'a,
@@ -125,7 +125,7 @@ async fn unary_await_yields_to_sibling_unary() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp)
+        h2::serve_connection(&server, tcp)
             .await
             .expect("serve conn");
     };
@@ -156,7 +156,7 @@ async fn unary_await_yields_to_sibling_unary() {
         *ping_req.x_mut() = 4;
         let ping = timeout(
             Duration::from_secs(2),
-            client.unary(PING_PATH, Metadata::new(), frame_point(&ping_req)),
+            client.unary_raw(PING_PATH, Metadata::new(), frame_point(&ping_req)),
         )
         .await
         .expect("sibling unary while block_until_released is pending")

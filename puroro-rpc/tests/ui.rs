@@ -2,7 +2,7 @@
 //!
 //! - Pass: core [`Server`] accepts `AReq = &Bump` without a `Send` bound.
 //! - Fail: `Server<&Bump, _>` is not `Send`.
-//! - Fail: convenience [`puroro_rpc::h2::serve_h2`] rejects bump (`Send` required).
+//! - Fail: convenience [`puroro_rpc::h2::serve`] rejects bump (`Send` required).
 
 #[test]
 fn ui() {

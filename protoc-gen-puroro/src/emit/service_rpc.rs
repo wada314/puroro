@@ -136,11 +136,11 @@ pub(super) fn render_rpc_service_items(
                 #(#trait_methods)*
             }
 
-            /// Router that implements [`::puroro_rpc::RoutedService`] for `#service_ident`.
+            /// Router that implements [`::puroro_rpc::Service`] for `#service_ident`.
             ///
             /// `AResp` is carried on the wrapper so `T: #service_ident <AReq, AResp>`
             /// keeps `AReq` and `AResp` independent without an unconstrained
-            /// type parameter on the `RoutedService` impl. Prefer [`Self::new`]
+            /// type parameter on the `Service` impl. Prefer [`Self::new`]
             /// when responses use [`::allocator_api2::alloc::Global`]; use
             /// [`Self::with_response_alloc`] for a different `AResp`.
             #[derive(::core::clone::Clone, ::core::fmt::Debug)]
@@ -175,7 +175,7 @@ pub(super) fn render_rpc_service_items(
                 }
             }
 
-            impl<AReq, AResp, T> ::puroro_rpc::RoutedService<AReq> for #server_ident <T, AResp>
+            impl<AReq, AResp, T> ::puroro_rpc::Service<AReq> for #server_ident <T, AResp>
             where
                 AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
                 AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
@@ -191,7 +191,7 @@ pub(super) fn render_rpc_service_items(
                     #req_alloc_param: AReq,
                     #metadata_param: ::puroro_rpc::Metadata,
                     #chunks_param: ::puroro_rpc::ByteChunkStream,
-                    writer: ::std::boxed::Box<dyn ::puroro_rpc::GrpcWrite + 'a>,
+                    writer: ::std::boxed::Box<dyn ::puroro_rpc::ResponseWriter + 'a>,
                 ) -> ::core::result::Result<(), ::puroro_rpc::Status>
                 where
                     AReq: 'a,

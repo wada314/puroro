@@ -22,7 +22,7 @@ use ::http::{HeaderMap, HeaderValue, Request as HttpRequest, Response as HttpRes
 use ::puroro::{Message, StringMut as _};
 use ::puroro_rpc::h2::{self, Channel};
 use ::puroro_rpc::{
-    ByteChunkStream, Code, GrpcWrite, Metadata, Request, Response, RoutedService, Server, Status,
+    ByteChunkStream, Code, Metadata, Request, Response, ResponseWriter, Server, Service, Status,
     invoke_bidi, invoke_unimplemented,
 };
 use ::puroro_sample_generated::{Point, Task};
@@ -176,7 +176,7 @@ struct FloodService {
     drained: Mutex<Option<oneshot::Sender<()>>>,
 }
 
-impl RoutedService<Global> for FloodService {
+impl Service<Global> for FloodService {
     fn handles_path(&self, path: &str) -> bool {
         path == BIDI_PATH
     }
@@ -187,7 +187,7 @@ impl RoutedService<Global> for FloodService {
         request_alloc: Global,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'a>,
+        writer: Box<dyn ResponseWriter + 'a>,
     ) -> Result<(), Status>
     where
         Global: 'a,
@@ -360,7 +360,7 @@ async fn bidi_response_survives_full_send_window() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp).await.expect("serve");
+        h2::serve_connection(&server, tcp).await.expect("serve");
     };
 
     let client_task = async move {

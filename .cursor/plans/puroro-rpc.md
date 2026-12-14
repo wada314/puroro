@@ -1,9 +1,9 @@
 # puroro-rpc — allocator-aware gRPC companion
 
 Status: **design locked**; **phases 2–5 + bidi + client-streaming on master** — sole
-[`RoutedService`](../../puroro-rpc/src/service.rs) entry is open-stream
+[`Service`](../../puroro-rpc/src/service.rs) entry is open-stream
 [`call`](../../puroro-rpc/src/service.rs) (incremental request bytes +
-[`GrpcWrite`](../../puroro-rpc/src/grpc_write.rs)); routers use
+[`ResponseWriter`](../../puroro-rpc/src/grpc_write.rs)); routers use
 [`invoke_unary`](../../puroro-rpc/src/service.rs) /
 [`invoke_server_streaming`](../../puroro-rpc/src/service.rs) /
 [`invoke_bidi`](../../puroro-rpc/src/service.rs) /
@@ -11,9 +11,9 @@ Status: **design locked**; **phases 2–5 + bidi + client-streaming on master** 
 [`invoke_unimplemented`](../../puroro-rpc/src/service.rs). Buffered
 [`Server::handle`](../../puroro-rpc/src/server.rs) /
 [`Server::serve`](../../puroro-rpc/src/server.rs) /
-[`UnaryIncoming`](../../puroro-rpc/src/transport.rs) feed a complete body into
+[`BufferedIncoming`](../../puroro-rpc/src/transport.rs) feed a complete body into
 the same `call`. Convenience feature `h2`
-([`serve_h2_connection`](../../puroro-rpc/src/h2/server.rs) /
+([`serve_connection`](../../puroro-rpc/src/h2/server.rs) /
 [`Channel::connect`](../../puroro-rpc/src/h2/client.rs)) calls `call` so unary,
 server-streaming, client-streaming, and **bidi** interleave without freezing the
 accept loop;
@@ -37,7 +37,7 @@ Provide a gRPC client/server stack for puroro messages where:
   runtime allow it.
 - bumpalo works via `A = &Bump` (typically `!Send` / `!Sync`) on a
   worker-pinned / current-thread model.
-- The first-class server I/O surface for unary is [`UnaryIncoming`]
+- The first-class server I/O surface for unary is [`BufferedIncoming`]
   (path, headers, complete request body, respond with headers/body/trailers).
   IP/`Uri` + a concrete h2 library are a convenience wrapper behind a Cargo
   feature. A thinner accept/open-stream trait set (for streaming) remains a
@@ -57,14 +57,14 @@ Provide a gRPC client/server stack for puroro messages where:
 ```text
 ┌──────────────────────────────────────────────────────────────┐
 │ Convenience (feature `h2`)                                   │
-│   h2::serve_h2(SocketAddr) / h2::serve_h2_connection(Tcp)    │
+│   h2::serve(SocketAddr) / h2::serve_connection(Tcp)    │
 │   h2::Channel::connect(TryInto<Uri>)                         │
 │   Concrete stack: Tokio + h2 crate                           │
 └────────────────────────────┬─────────────────────────────────┘
                              │ builds impls of ↓
 ┌────────────────────────────▼─────────────────────────────────┐
 │ First-class transport (unary, no concrete h2 crate)          │
-│   UnaryIncoming: path, headers, complete body, respond       │
+│   BufferedIncoming: path, headers, complete body, respond       │
 │   (trailers + end-stream on respond)                         │
 └────────────────────────────┬─────────────────────────────────┘
                              │
@@ -174,9 +174,9 @@ let server = Server::builder()
     .request_allocator(Global)
     .add_service(MyGreeter)
     .build();
-h2::serve_h2(server, "0.0.0.0:50051".parse()?).await?;
+h2::serve(server, "0.0.0.0:50051".parse()?).await?;
 // !Send AReq: accept TcpStream yourself, then
-// h2::serve_h2_connection(&server, tcp).await?;
+// h2::serve_connection(&server, tcp).await?;
 ```
 
 ### Server dispatch (first-class transport)
@@ -186,7 +186,7 @@ let server = Server::builder()
     .request_allocator(Global)
     .add_service(MyGreeter)
     .build();
-// `incoming` implements UnaryIncoming (path / headers / body / respond).
+// `incoming` implements BufferedIncoming (path / headers / body / respond).
 server.serve(incoming)?;
 ```
 
@@ -198,7 +198,7 @@ let channel = h2::Channel::connect("http://127.0.0.1:50051").await?;
 let mut req = HelloRequest::new_in(Global);
 req.name_mut().push_str("world");
 let outcome = channel
-    .unary("/helloworld.Greeter/SayHello", Metadata::new(), frame)
+    .unary_raw("/helloworld.Greeter/SayHello", Metadata::new(), frame)
     .await?;
 ```
 
@@ -208,7 +208,7 @@ shipped h2 dial helper for now.
 
 ## First-class transport surface (unary shipped)
 
-Unary server I/O is [`UnaryIncoming`](../../puroro-rpc/src/transport.rs):
+Unary server I/O is [`BufferedIncoming`](../../puroro-rpc/src/transport.rs):
 
 - **Incoming (server):** `:path`, request headers, complete request body
   bytes; [`respond`](../../puroro-rpc/src/transport.rs) writes response
@@ -221,7 +221,7 @@ Unary server I/O is [`UnaryIncoming`](../../puroro-rpc/src/transport.rs):
 
 Out of this trait (and of the core crate): connection accept loops,
 flow-control tuning, TLS, listener bind. Those live in the convenience `h2`
-feature (`h2::serve_h2` / `h2::serve_h2_connection` / `h2::Channel`).
+feature (`h2::serve` / `h2::serve_connection` / `h2::Channel`).
 
 Streaming and a first-class **client** open-stream trait remain later phases;
 do not treat the old “accept / open-stream” sketch as the current public API.
@@ -273,7 +273,7 @@ paths.
 
 1. **Framing round-trip** — encode/decode gRPC length-prefixed messages with
    puroro payloads under `Global`.
-2. **Unary dispatch in-memory** — mock [`UnaryIncoming`] **including
+2. **Unary dispatch in-memory** — mock [`BufferedIncoming`] **including
    trailers**; call a generated (or hand-written mirror) `Greeter<Global, Global>`
    handler; assert response bytes + `grpc-status` trailers.
 3. **Unary bump request / Global response** — `AReq = &Bump`, handler builds
@@ -340,10 +340,10 @@ paths.
    + hand-written Greeter; tests 1–6, 8.
 3. **Codegen `rpc` feature** — emit `rpc::{greeter_server, greeter_client}` +
    package globs; fixture.
-4. **Convenience `h2`** — TCP adapter only: `h2::serve_h2` /
-   `h2::serve_h2_connection` / `h2::Channel::connect`; tests 10–11.
+4. **Convenience `h2`** — TCP adapter only: `h2::serve` /
+   `h2::serve_connection` / `h2::Channel::connect`; tests 10–11.
    Core dispatch is [`Server::serve`](../../puroro-rpc/src/server.rs) over
-   [`UnaryIncoming`](../../puroro-rpc/src/transport.rs) (no `TcpStream` in
+   [`BufferedIncoming`](../../puroro-rpc/src/transport.rs) (no `TcpStream` in
    core). Concurrent HTTP/2 stream body assembly for the `!Send` path lives in
    `h2/conn_mux.rs` (HTTP/`Bytes` only); `AReq` enters at gRPC dispatch.
 5. **Server-streaming** — async
@@ -360,7 +360,7 @@ paths.
 
 - **`Server::handle` / `Server::serve` use `futures_executor::block_on`.**
   Ready / iterator-backed streams work on that buffered mock path; live HTTP/2
-  polls [`RoutedService::call`](../../puroro-rpc/src/service.rs) directly.
+  polls [`Service::call`](../../puroro-rpc/src/service.rs) directly.
 - **RPITIT response `Stream` has no lifetime / GAT.** Borrowing `&Bump` or
   request data into the returned stream is awkward today (owned streams work).
   Precise capturing / a GAT may be needed later.
@@ -378,16 +378,16 @@ paths.
   tonic stubs”.
 - **Ergonomics backlog (parallelizable PRs).** Small API and codegen usability
   items (client `connect`, `Status` constructors, `Metadata` helpers,
-  `serve_h2_io` / shutdown, keyword escaping, stale docstrings) are tracked in
+  `serve_io` / shutdown, keyword escaping, stale docstrings) are tracked in
   [`puroro-rpc-ergonomics.md`](puroro-rpc-ergonomics.md) with a file-conflict
   matrix for parallel execution. Items 1.1–1.4 (`Clone`/`Debug`, relaxed
   streaming response `Send` bounds, `Streaming::alloc`/`RequestBody`,
   `Streaming::message`) landed in #204–#207, **E3** (`Request`/`Response`
   `into_parts`, `map`, `From<T>`, unified `body` / `body_mut` / `into_body`
   accessors) landed in #209, **E5a** (`Server::new` and default `Global`
-  allocator on `Builder`) landed in #210, and **E5b** (multi-service
-  `Server<AReq, S: ?Sized>` over `Vec<Box<S>>`, `DynService`, `Router`,
-  `Builder::local`, generated `SERVICE_NAME` / `handles_path`) landed in #211.
+  allocator on `ServerBuilder`) landed in #210, and **E5b** (multi-service
+  `Server<AReq, S: ?Sized>` over `Vec<Box<S>>`, `DynService`, `ServerRouter`,
+  `ServerBuilder::local`, generated `SERVICE_NAME` / `handles_path`) landed in #211.
 - **crates.io cut for `puroro-rpc`.** Generated manifests use a git dependency
   today (`publish = false`); switch to a version dep when published.
 
@@ -395,9 +395,9 @@ paths.
 
 1. tonic stubs unchanged (`Global` only); companion is separate.
 2. `AReq` and `AResp` are independent `Allocator + Clone` parameters.
-3. First-class unary server target = [`UnaryIncoming`]
+3. First-class unary server target = [`BufferedIncoming`]
    (**path + headers + complete body + respond with trailers/end-stream**);
-   `h2::serve_h2` / `Uri` APIs wrap a concrete library behind a feature.
+   `h2::serve` / `Uri` APIs wrap a concrete library behind a feature.
    Broader accept/open-stream traits stay deferred until streaming.
 4. `Send` / `Sync` are properties of chosen `A` + runtime mode, not mandatory
    bounds on the core companion API.

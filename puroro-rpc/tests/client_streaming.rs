@@ -8,7 +8,7 @@ use ::bumpalo::Bump;
 use ::futures::StreamExt as _;
 use ::puroro::Message;
 use ::puroro_rpc::{
-    ByteChunkStream, Code, GrpcWrite, Metadata, Request, Response, RoutedService, Server, Status,
+    ByteChunkStream, Code, Metadata, Request, Response, ResponseWriter, Server, Service, Status,
     Streaming, decode_frame, encode_frame, invoke_client_streaming, invoke_unimplemented,
 };
 use ::puroro_sample_generated::Point;
@@ -19,7 +19,7 @@ const SUM_PATH: &str = "/sample.PointEcho/Sum";
 
 struct PointSumService;
 
-impl<AReq> RoutedService<AReq> for PointSumService
+impl<AReq> Service<AReq> for PointSumService
 where
     AReq: Allocator + Clone,
 {
@@ -33,7 +33,7 @@ where
         request_alloc: AReq,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'c>,
+        writer: Box<dyn ResponseWriter + 'c>,
     ) -> Result<(), Status>
     where
         AReq: 'c,
@@ -191,7 +191,7 @@ fn client_streaming_request_and_stream_alloc_bump() {
 
     struct PointSumSameAllocService;
 
-    impl<AReq> RoutedService<AReq> for PointSumSameAllocService
+    impl<AReq> Service<AReq> for PointSumSameAllocService
     where
         AReq: Allocator + Clone,
     {
@@ -205,7 +205,7 @@ fn client_streaming_request_and_stream_alloc_bump() {
             request_alloc: AReq,
             metadata: Metadata,
             chunks: ByteChunkStream,
-            writer: Box<dyn GrpcWrite + 'c>,
+            writer: Box<dyn ResponseWriter + 'c>,
         ) -> Result<(), Status>
         where
             AReq: 'c,

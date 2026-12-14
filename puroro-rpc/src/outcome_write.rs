@@ -1,13 +1,13 @@
-//! [`GrpcWrite`] that builds a [`UnaryOutcome`] for buffered mock tests.
+//! [`ResponseWriter`] that builds a [`CallOutcome`] for buffered mock tests.
 
 use crate::frame::encode_frame;
-use crate::grpc_write::{self, GrpcWrite, GrpcWriteFuture};
+use crate::grpc_write::{self, ResponseWriteFuture, ResponseWriter};
 use crate::metadata::Metadata;
 use crate::status::{Code, Status};
-use crate::unary::{UnaryOutcome, status_trailers};
+use crate::unary::{CallOutcome, status_trailers};
 use ::std::vec::Vec;
 
-/// Accumulates headers / framed body / trailers into a [`UnaryOutcome`].
+/// Accumulates headers / framed body / trailers into a [`CallOutcome`].
 #[derive(Debug, Default)]
 pub(crate) struct OutcomeWriter {
     headers: Metadata,
@@ -22,16 +22,16 @@ impl OutcomeWriter {
         Self::default()
     }
 
-    pub(crate) fn into_outcome(self) -> UnaryOutcome {
-        UnaryOutcome {
+    pub(crate) fn into_outcome(self) -> CallOutcome {
+        CallOutcome {
             headers: self.headers,
             body: ::bytes::Bytes::from(self.body),
             trailers: self.trailers,
         }
     }
 
-    pub(crate) fn clone_outcome(&self) -> UnaryOutcome {
-        UnaryOutcome {
+    pub(crate) fn clone_outcome(&self) -> CallOutcome {
+        CallOutcome {
             headers: self.headers.clone(),
             body: ::bytes::Bytes::copy_from_slice(&self.body),
             trailers: self.trailers.clone(),
@@ -55,7 +55,7 @@ impl OutcomeWriter {
     }
 }
 
-impl GrpcWrite for OutcomeWriter {
+impl ResponseWriter for OutcomeWriter {
     fn send_headers(&mut self, metadata: &Metadata) -> Result<(), Status> {
         if self.headers_sent {
             return Err(Status::new(Code::Internal, "response headers already sent"));
@@ -65,11 +65,14 @@ impl GrpcWrite for OutcomeWriter {
         Ok(())
     }
 
-    fn send_message_payload<'a>(&'a mut self, protobuf_payload: &'a [u8]) -> GrpcWriteFuture<'a> {
+    fn send_message_payload<'a>(
+        &'a mut self,
+        protobuf_payload: &'a [u8],
+    ) -> ResponseWriteFuture<'a> {
         grpc_write::ready(self.push_message(protobuf_payload))
     }
 
-    fn send_framed_bytes<'a>(&'a mut self, framed: &'a [u8]) -> GrpcWriteFuture<'a> {
+    fn send_framed_bytes<'a>(&'a mut self, framed: &'a [u8]) -> ResponseWriteFuture<'a> {
         grpc_write::ready(self.push_framed(framed))
     }
 

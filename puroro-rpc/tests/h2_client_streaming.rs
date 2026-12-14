@@ -5,7 +5,7 @@ use ::futures::StreamExt as _;
 use ::futures::stream;
 use ::puroro_rpc::h2::{self, Channel};
 use ::puroro_rpc::{
-    ByteChunkStream, Code, GrpcWrite, Metadata, Request, Response, RoutedService, Server, Status,
+    ByteChunkStream, Code, Metadata, Request, Response, ResponseWriter, Server, Service, Status,
     Streaming, invoke_client_streaming, invoke_unimplemented,
 };
 use ::puroro_sample_generated::Point;
@@ -17,7 +17,7 @@ const SUM_PATH: &str = "/sample.PointEcho/Sum";
 
 struct PointSumService;
 
-impl RoutedService<Global> for PointSumService {
+impl Service<Global> for PointSumService {
     fn handles_path(&self, path: &str) -> bool {
         path == SUM_PATH
     }
@@ -28,7 +28,7 @@ impl RoutedService<Global> for PointSumService {
         request_alloc: Global,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'a>,
+        writer: Box<dyn ResponseWriter + 'a>,
     ) -> Result<(), Status>
     where
         Global: 'a,
@@ -92,7 +92,7 @@ async fn loopback_client_streaming_sums_requests() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp)
+        h2::serve_connection(&server, tcp)
             .await
             .expect("serve conn");
     };
@@ -128,7 +128,7 @@ async fn loopback_client_streaming_handler_status() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp)
+        h2::serve_connection(&server, tcp)
             .await
             .expect("serve conn");
     };

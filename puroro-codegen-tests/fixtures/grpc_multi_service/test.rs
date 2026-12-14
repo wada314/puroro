@@ -12,7 +12,7 @@ mod rpc_multi_service {
     use ::puroro::{Message, StringMut};
     use ::puroro_rpc::h2::{self, Channel};
     use ::puroro_rpc::{
-        Code, Metadata, Request, Response, RoutedService, Server, Status, decode_frame,
+        Code, Metadata, Request, Response, Service, Server, Status, decode_frame,
         encode_frame,
     };
     use ::std::net::SocketAddr;
@@ -138,25 +138,25 @@ mod rpc_multi_service {
         assert_eq!(EmptyServer::<TestEmpty>::SERVICE_NAME, "multiservice.Empty");
 
         let alpha = AlphaServer::new(TestAlpha::default());
-        assert!(<AlphaServer<TestAlpha> as RoutedService<Global>>::handles_path(
+        assert!(<AlphaServer<TestAlpha> as Service<Global>>::handles_path(
             &alpha,
             "/multiservice.Alpha/Echo"
         ));
-        assert!(<AlphaServer<TestAlpha> as RoutedService<Global>>::handles_path(
+        assert!(<AlphaServer<TestAlpha> as Service<Global>>::handles_path(
             &alpha,
             "/multiservice.Alpha/Upper"
         ));
-        assert!(!<AlphaServer<TestAlpha> as RoutedService<Global>>::handles_path(
+        assert!(!<AlphaServer<TestAlpha> as Service<Global>>::handles_path(
             &alpha,
             "/multiservice.Beta/Reverse"
         ));
-        assert!(!<AlphaServer<TestAlpha> as RoutedService<Global>>::handles_path(
+        assert!(!<AlphaServer<TestAlpha> as Service<Global>>::handles_path(
             &alpha,
             "/multiservice.Alpha/Missing"
         ));
 
         let empty = EmptyServer::new(TestEmpty);
-        assert!(!<EmptyServer<TestEmpty> as RoutedService<Global>>::handles_path(
+        assert!(!<EmptyServer<TestEmpty> as Service<Global>>::handles_path(
             &empty,
             "/multiservice.Empty/Anything"
         ));
@@ -284,13 +284,13 @@ mod rpc_multi_service {
             .expect("bind");
         let addr = listener.local_addr().expect("local_addr");
 
-        // `TestAlpha` and `TestBeta` do not even need `Clone` for `serve_h2`
-        // because `serve_h2` wraps `Server` in `Arc` once.
+        // `TestAlpha` and `TestBeta` do not even need `Clone` for `serve`
+        // because `serve` wraps `Server` in `Arc` once.
         let serve_h2_server = Server::builder()
             .add_service(AlphaServer::new(TestAlpha::default()))
             .add_service(BetaServer::new(TestBeta))
             .build();
-        let _serve_h2_check = h2::serve_h2(serve_h2_server, SocketAddr::from(([127, 0, 0, 1], 0)));
+        let _serve_h2_check = h2::serve(serve_h2_server, SocketAddr::from(([127, 0, 0, 1], 0)));
 
         let server = Server::builder()
             .add_service(AlphaServer::new(TestAlpha::default()))
@@ -299,9 +299,9 @@ mod rpc_multi_service {
 
         let server_task = async move {
             let (tcp, _) = listener.accept().await.expect("accept");
-            h2::serve_h2_connection(&server, tcp)
+            h2::serve_connection(&server, tcp)
                 .await
-                .expect("serve_h2_connection");
+                .expect("serve_connection");
         };
 
         let client_task = async move {

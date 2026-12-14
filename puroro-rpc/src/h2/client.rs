@@ -1,12 +1,12 @@
 //! Feature `h2` client adapter: dial TCP + HTTP/2, exchange framed RPC bytes.
 
-use super::error::H2Error;
+use super::error::Error;
 use super::flow::{into_flow_controlled_bytes, send_data_when_capacity};
 use crate::byte_chunks::ByteChunkSender;
 use crate::frame::{DEFAULT_MAX_DECODING_MESSAGE_SIZE, FrameError, HEADER_LEN};
 use crate::metadata::Metadata;
 use crate::status::{Code, Status};
-use crate::unary::{UnaryOutcome, status_from_header_map, status_trailers};
+use crate::unary::{CallOutcome, status_from_header_map, status_trailers};
 use ::bytes::{Bytes, BytesMut};
 use ::core::future::Future;
 use ::core::pin::pin;
@@ -36,17 +36,17 @@ impl Channel {
     /// Dial `uri` (`http://host:port/...`; TLS is not supported yet).
     ///
     /// Accepts [`Uri`] or anything [`TryInto`] it (e.g. `&str`, `String`).
-    pub async fn connect(uri: impl TryInto<Uri, Error: Into<H2Error>>) -> Result<Self, H2Error> {
+    pub async fn connect(uri: impl TryInto<Uri, Error: Into<Error>>) -> Result<Self, Error> {
         let uri = uri.try_into().map_err(Into::into)?;
         let scheme = uri.scheme_str().unwrap_or("http");
         if scheme != "http" {
-            return Err(H2Error::message(format!(
+            return Err(Error::message(format!(
                 "unsupported uri scheme `{scheme}` (only `http` for now)"
             )));
         }
         let host = uri
             .host()
-            .ok_or_else(|| H2Error::message("uri missing host"))?;
+            .ok_or_else(|| Error::message("uri missing host"))?;
         let port = uri.port_u16().unwrap_or(80);
         let tcp = TcpStream::connect((host, port)).await?;
         let (sender, conn) = h2_client::handshake(tcp).await?;
@@ -72,16 +72,16 @@ impl Channel {
         self.max_decoding_message_size
     }
 
-    /// Send one RPC with a complete request body: gRPC-framed bytes in,
-    /// [`UnaryOutcome`] out (incl. trailers).
+    /// Send one raw RPC with a complete request body: gRPC-framed bytes in,
+    /// [`CallOutcome`] out (incl. trailers).
     ///
     /// Also usable when the response body holds multiple consecutive frames.
-    pub async fn unary(
+    pub async fn unary_raw(
         &self,
         path: &str,
         request_headers: Metadata,
         framed_request: Bytes,
-    ) -> Result<UnaryOutcome, H2Error> {
+    ) -> Result<CallOutcome, Error> {
         let (mut send_stream, response_fut) = self.open_stream_early(path, request_headers).await?;
         let max_decoding_message_size = self.max_decoding_message_size;
         let send_fut = send_data_when_capacity(&mut send_stream, framed_request, true);
@@ -117,7 +117,7 @@ impl Channel {
         &self,
         path: &str,
         request_headers: Metadata,
-    ) -> Result<(SendStream<Bytes>, h2_client::ResponseFuture), H2Error> {
+    ) -> Result<(SendStream<Bytes>, h2_client::ResponseFuture), Error> {
         self.send_request(path, request_headers).await
     }
 
@@ -125,7 +125,7 @@ impl Channel {
         &self,
         path: &str,
         request_headers: Metadata,
-    ) -> Result<(SendStream<Bytes>, h2_client::ResponseFuture), H2Error> {
+    ) -> Result<(SendStream<Bytes>, h2_client::ResponseFuture), Error> {
         let mut sender = self.sender.clone();
         poll_fn(|cx| sender.poll_ready(cx)).await?;
 
@@ -138,7 +138,7 @@ impl Channel {
             for (name, value) in request_headers.as_header_map().iter() {
                 builder = builder.header(name, value);
             }
-            builder.body(()).map_err(H2Error::from)?
+            builder.body(()).map_err(Error::from)?
         };
 
         let (response_fut, send_stream) = sender.send_request(http_request, false)?;
@@ -220,7 +220,7 @@ pub(super) fn classify_streaming_response(
 pub(super) async fn read_unary_outcome(
     http_response: HttpResponse<RecvStream>,
     max_decoding_message_size: usize,
-) -> Result<UnaryOutcome, H2Error> {
+) -> Result<CallOutcome, Error> {
     let (mut parts, mut body) = http_response.into_parts();
     let http_status = parts.status;
     let valid_content_type = is_grpc_content_type(&parts.headers);
@@ -232,7 +232,7 @@ pub(super) async fn read_unary_outcome(
             } else {
                 Status::new(Code::Unknown, "invalid or missing gRPC content-type")
             };
-            return Ok(UnaryOutcome::from_status(err_status));
+            return Ok(CallOutcome::from_status(err_status));
         }
         let mut trailers = Metadata::new();
         if let Some(code) = parts.headers.remove("grpc-status") {
@@ -241,7 +241,7 @@ pub(super) async fn read_unary_outcome(
         if let Some(msg) = parts.headers.remove("grpc-message") {
             trailers.insert(HeaderName::from_static("grpc-message"), msg);
         }
-        return Ok(UnaryOutcome {
+        return Ok(CallOutcome {
             headers: Metadata::new(),
             body: Bytes::new(),
             trailers,
@@ -284,7 +284,7 @@ pub(super) async fn read_unary_outcome(
 
                     let available = buf.len() - scan_offset;
                     if available == 0 && rest[0] != 0 {
-                        return Ok(UnaryOutcome::from_status(Status::from(
+                        return Ok(CallOutcome::from_status(Status::from(
                             FrameError::CompressedNotSupported,
                         )));
                     }
@@ -293,7 +293,7 @@ pub(super) async fn read_unary_outcome(
                     rest = &rest[take..];
 
                     if buf[scan_offset] != 0 {
-                        return Ok(UnaryOutcome::from_status(Status::from(
+                        return Ok(CallOutcome::from_status(Status::from(
                             FrameError::CompressedNotSupported,
                         )));
                     }
@@ -306,7 +306,7 @@ pub(super) async fn read_unary_outcome(
                             .expect("4 bytes"),
                     ) as usize;
                     if payload_len > max_decoding_message_size {
-                        return Ok(UnaryOutcome::from_status(Status::new(
+                        return Ok(CallOutcome::from_status(Status::new(
                             Code::ResourceExhausted,
                             format!(
                                 "gRPC message length {payload_len} exceeds maximum {max_decoding_message_size}"
@@ -314,7 +314,7 @@ pub(super) async fn read_unary_outcome(
                         )));
                     }
                     let Some(frame_total) = HEADER_LEN.checked_add(payload_len) else {
-                        return Ok(UnaryOutcome::from_status(Status::new(
+                        return Ok(CallOutcome::from_status(Status::new(
                             Code::ResourceExhausted,
                             format!(
                                 "gRPC message length {payload_len} exceeds maximum {max_decoding_message_size}"
@@ -327,7 +327,7 @@ pub(super) async fn read_unary_outcome(
         }
         body.flow_control()
             .release_capacity(chunk_len)
-            .map_err(H2Error::from)?;
+            .map_err(Error::from)?;
     }
 
     let raw_trailers = body.trailers().await?;
@@ -343,7 +343,7 @@ pub(super) async fn read_unary_outcome(
         _ => status_trailers(&Status::new(Code::Unknown, "missing grpc-status trailer")),
     };
 
-    Ok(UnaryOutcome {
+    Ok(CallOutcome {
         headers,
         body: buf.freeze(),
         trailers,
@@ -363,7 +363,7 @@ pub(super) async fn read_unary_outcome(
 pub(super) async fn pipe_recv_to_chunks(
     body: &mut RecvStream,
     tx: ByteChunkSender,
-) -> Result<(), H2Error> {
+) -> Result<(), Error> {
     enum NextChunk {
         ReceiverDropped,
         Data(Option<Result<Bytes, H2CrateError>>),

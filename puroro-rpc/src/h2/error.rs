@@ -3,11 +3,11 @@
 use ::http::uri::InvalidUri;
 use ::std::io;
 use ::std::string::String;
-use ::thiserror::Error;
+use ::thiserror::Error as ThisError;
 
-/// Failure while dialing, accepting, or exchanging one gRPC unary over HTTP/2.
-#[derive(Debug, Error)]
-pub enum H2Error {
+/// Failure while dialing, accepting, or exchanging one gRPC call over HTTP/2.
+#[derive(Debug, ThisError)]
+pub enum Error {
     #[error("io: {0}")]
     Io(#[from] io::Error),
     #[error("http/2: {0}")]
@@ -20,7 +20,7 @@ pub enum H2Error {
     Message(String),
 }
 
-impl H2Error {
+impl Error {
     pub(super) fn message(msg: impl Into<String>) -> Self {
         Self::Message(msg.into())
     }
