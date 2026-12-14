@@ -13,24 +13,45 @@ use crate::streaming::{
 use crate::unary::call_unary;
 use ::allocator_api2::alloc::Allocator;
 use ::core::future::Future;
+use ::core::pin::Pin;
 use ::futures_core::Stream;
 use ::puroro::Message;
 use ::std::boxed::Box;
 
 /// gRPC service that routes calls by `:path`.
 ///
-/// Generated `{service}_rpc::{Service}Server` wrappers implement this. Prefer
-/// that over implementing the trait by hand.
+/// Generated `rpc::{service}_server::{Service}Server` wrappers implement this.
+/// Prefer that over implementing the trait by hand.
 ///
 /// The sole dispatch entry is [`call`](Self::call): an open-stream future that
 /// reads request bytes incrementally and writes through [`GrpcWrite`]. Live
 /// HTTP/2 uses it directly. In-memory tests go through
 /// [`Server::handle`](crate::Server::handle) / [`Server::serve`](crate::Server::serve),
 /// which feed a complete body into the same method.
+///
+/// [`Server`](crate::Server) queries [`handles_path`](Self::handles_path)
+/// across registered services in registration order before calling
+/// [`call`](Self::call), so request streams and response writers are only moved
+/// into the matching service.
 pub trait RoutedService<AReq>
 where
     AReq: Allocator + Clone,
 {
+    /// Returns `true` if this service handles the gRPC `:path`.
+    ///
+    /// # Contract
+    ///
+    /// - Must be a lightweight, side-effect-free check matching the paths
+    ///   handled by [`call`](Self::call).
+    /// - Once a service returns `true`, [`Server`](crate::Server) commits
+    ///   dispatch to that service and will not fall through to later services
+    ///   even if [`call`](Self::call) returns `Unimplemented`.
+    /// - If this returns `false`, [`Server`](crate::Server) will skip this
+    ///   service for `path`.
+    /// - Calling [`call`](Self::call) directly with an unknown `path` should
+    ///   still reply with [`invoke_unimplemented`].
+    fn handles_path(&self, path: &str) -> bool;
+
     /// Dispatch one open RPC: incremental request bytes + response writer.
     ///
     /// `async_fn_in_trait` is allowed on purpose: we must not bake `Send` into
@@ -46,6 +67,63 @@ where
     ) -> Result<(), Status>
     where
         AReq: 'a;
+}
+
+/// Object-safe dynamic dispatch bridge for [`RoutedService`].
+///
+/// Implemented automatically for every `T: RoutedService<AReq>`. Used as the
+/// unsized service parameter on [`Server<AReq, S>`](crate::Server):
+/// `dyn DynService<AReq> + Send + Sync` by default, or `dyn DynService<AReq> + 'a`
+/// for `!Send` / bump-allocated servers via [`Builder::local`](crate::Builder::local).
+pub trait DynService<AReq>
+where
+    AReq: Allocator + Clone,
+{
+    /// Returns `true` if this service handles the gRPC `:path`.
+    fn handles_path(&self, path: &str) -> bool;
+
+    /// Dispatch one open RPC as a boxed, non-`Send` future.
+    fn call<'a>(
+        &'a self,
+        path: &'a str,
+        request_alloc: AReq,
+        metadata: Metadata,
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>>
+    where
+        AReq: 'a;
+}
+
+impl<AReq, T> DynService<AReq> for T
+where
+    AReq: Allocator + Clone,
+    T: RoutedService<AReq>,
+{
+    fn handles_path(&self, path: &str) -> bool {
+        RoutedService::handles_path(self, path)
+    }
+
+    fn call<'a>(
+        &'a self,
+        path: &'a str,
+        request_alloc: AReq,
+        metadata: Metadata,
+        chunks: ByteChunkStream,
+        writer: Box<dyn GrpcWrite + 'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>>
+    where
+        AReq: 'a,
+    {
+        Box::pin(RoutedService::call(
+            self,
+            path,
+            request_alloc,
+            metadata,
+            chunks,
+            writer,
+        ))
+    }
 }
 
 /// Open-stream unary entry for generated / hand-written routers.

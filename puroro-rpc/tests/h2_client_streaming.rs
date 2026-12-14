@@ -18,6 +18,10 @@ const SUM_PATH: &str = "/sample.PointEcho/Sum";
 struct PointSumService;
 
 impl RoutedService<Global> for PointSumService {
+    fn handles_path(&self, path: &str) -> bool {
+        path == SUM_PATH
+    }
+
     async fn call<'a>(
         &'a self,
         path: &'a str,

@@ -99,6 +99,20 @@ impl ReliabilityService {
 }
 
 impl RoutedService<Global> for ReliabilityService {
+    fn handles_path(&self, path: &str) -> bool {
+        matches!(
+            path,
+            ECHO_TASK_PATH
+                | FAIL_TASK_PATH
+                | STREAM_TASK_PATH
+                | FAIL_STREAM_PATH
+                | CLIENT_STREAM_TASK_PATH
+                | BIDI_TASK_PATH
+                | ECHO_CS_TASK_PATH
+                | ECHO_BIDI_TASK_PATH
+        )
+    }
+
     async fn call<'a>(
         &'a self,
         path: &'a str,

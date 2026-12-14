@@ -40,6 +40,10 @@ struct SlowUnary {
 }
 
 impl RoutedService<Global> for SlowUnary {
+    fn handles_path(&self, path: &str) -> bool {
+        matches!(path, SLOW_PATH | PING_PATH)
+    }
+
     async fn call<'a>(
         &'a self,
         path: &'a str,

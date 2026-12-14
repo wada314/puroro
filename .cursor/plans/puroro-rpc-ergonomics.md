@@ -42,6 +42,12 @@ implement them as independent, parallel PRs.
 - **E5a (#210):** Added `Server::new(service)`, defaulted `Builder`'s request
   allocator to `Global`, and allowed `Builder::request_allocator` before or
   after `add_service`.
+- **E5b (#211):** Replaced single-service `Server` with multi-service
+  `Server<AReq, S: ?Sized = dyn DynService<AReq> + Send + Sync>` over
+  `Vec<Box<S>>`, added required `RoutedService::handles_path`, `DynService`,
+  `Builder::local()`, `Router` (`add_service` / `add_optional_service` /
+  `into_router`), single `Arc` sharing in `h2::serve_h2`, and generated
+  `SERVICE_NAME` / `handles_path` on `{Service}Server`.
 
 ---
 
@@ -107,25 +113,6 @@ implement them as independent, parallel PRs.
   `append_str`, `get_str` (valid & non-UTF-8), `remove`, `len`, `is_empty`,
   `contains_key`, and invalid header rejection.
 
-### E5. `Server::builder()` convenience and multi-service registration
-
-- **E5a — `Global` shortcut / flexible builder:** **Done (#210).**
-
-- **E5b — Multi-service routing (`add_service` chaining):**
-  - **Primary files:** `puroro-rpc/src/server.rs`, `puroro-rpc/src/service.rs`,
-    `protoc-gen-puroro/src/emit/service_rpc.rs`
-  - **Problem:** `Builder::add_service` is only implemented on `Builder<AReq, ()>`,
-    so a single `Server` can only host one service.
-  - **Changes:** Add path-matching support on `RoutedService` (e.g., a defaulted
-    or required `handles_path(&self, path: &str) -> bool`, or a generated
-    `SERVICE_NAME` / path match) and a zero-erasure combinator (e.g.
-    `Chain<S1, S2>` implementing `RoutedService<AReq>` + `Clone` when both are
-    `Clone`) so `Builder<AReq, S>::add_service<S2>(...) -> Builder<AReq, Chain<S, S2>>`
-    works without `dyn` erasure or `Send` bounds.
-  - **Tests:** Multi-service dispatch tests in `puroro-rpc` (Global and `&Bump`)
-    and `puroro-codegen-tests` (two services in one server, unknown path still
-    returns `Unimplemented`).
-
 ### E6. `h2` server lifecycle and generic I/O
 
 - **Problem:** `h2::serve_h2(server, addr)` binds internally and loops forever,
@@ -165,12 +152,11 @@ implement them as independent, parallel PRs.
 
 ### E8. Stale doc comment cleanup
 
-- **Problem:** Two module docstrings still reflect pre-async / pre-rename states.
+- **Problem:** A module docstring still reflects the pre-async state
+  (`puroro-rpc/src/service.rs` was cleaned up in #211).
 - **Primary files:**
   - `puroro-rpc/src/unary.rs` (line 1: `//! Synchronous unary invoke ...` ->
     async unary invoke)
-  - `puroro-rpc/src/service.rs` (line 22: `{service}_rpc::{Service}Server` ->
-    `rpc::{service}_server::{Service}Server`)
 - **Tests:** `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps -p puroro-rpc --features h2`.
 
 ---
@@ -182,5 +168,5 @@ implemented and merged in parallel with zero merge conflicts:
 
 | Group | Items | Touched files |
 |---|---|---|
-| Fully disjoint (run in parallel freely) | **E2**, **E4**, **E6**, **E8** | `status.rs` / `metadata.rs` / `h2.rs`+`h2/server.rs`+`h2/conn_mux.rs` / `unary.rs`+`service.rs` |
-| Shared codegen (`service_rpc.rs`) | **E1**, **E7**, **E5b** | All touch `protoc-gen-puroro/src/emit/service_rpc.rs` (and **E5b** also touches `server.rs` + `service.rs`). Implement sequentially or rebase after the first lands. |
+| Fully disjoint (run in parallel freely) | **E2**, **E4**, **E6**, **E8** | `status.rs` / `metadata.rs` / `h2.rs`+`h2/server.rs`+`h2/conn_mux.rs` / `unary.rs` |
+| Shared codegen (`service_rpc.rs`) | **E1**, **E7** | Both touch `protoc-gen-puroro/src/emit/service_rpc.rs`. Implement sequentially or rebase after the first lands. |

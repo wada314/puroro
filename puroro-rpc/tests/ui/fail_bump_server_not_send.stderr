@@ -1,7 +1,7 @@
 error[E0277]: `Cell<NonNull<bumpalo::ChunkFooter>>` cannot be shared between threads safely
-  --> tests/ui/fail_bump_server_not_send.rs:36:17
+  --> tests/ui/fail_bump_server_not_send.rs:40:17
    |
-36 |     assert_send(&server);
+40 |     assert_send(&server);
    |     ----------- ^^^^^^^ `Cell<NonNull<bumpalo::ChunkFooter>>` cannot be shared between threads safely
    |     |
    |     required by a bound introduced by this call
@@ -14,13 +14,13 @@ note: required because it appears within the type `Bump`
    | pub struct Bump<const MIN_ALIGN: usize = 1> {
    |            ^^^^
    = note: required for `&Bump` to implement `Send`
-note: required because it appears within the type `Server<&Bump, Echo>`
+note: required because it appears within the type `Server<&Bump, dyn DynService<&Bump> + Send + Sync>`
   --> src/server.rs
    |
-   | pub struct Server<AReq, S> {
+   | pub struct Server<AReq = Global, S: ?Sized = dyn DynService<Global> + Send + Sync> {
    |            ^^^^^^
 note: required by a bound in `assert_send`
-  --> tests/ui/fail_bump_server_not_send.rs:28:19
+  --> tests/ui/fail_bump_server_not_send.rs:32:19
    |
-28 | fn assert_send<T: Send>(_: &T) {}
+32 | fn assert_send<T: Send>(_: &T) {}
    |                   ^^^^ required by this bound in `assert_send`

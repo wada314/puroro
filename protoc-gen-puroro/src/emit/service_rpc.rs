@@ -42,8 +42,14 @@ pub(super) fn render_rpc_service_items(
     let client_ident = format_ident!("{}Client", service.name());
     let root = nested_root_alias();
 
+    let full_service_name = if package.is_empty() {
+        service.name().to_owned()
+    } else {
+        format!("{package}.{}", service.name())
+    };
     let mut trait_methods = Vec::new();
     let mut call_arms = Vec::new();
+    let mut grpc_paths = Vec::new();
     let mut client_methods = Vec::new();
 
     for method in service.methods() {
@@ -56,7 +62,7 @@ pub(super) fn render_rpc_service_items(
         } else {
             MethodKind::Unary
         };
-        push_method(
+        let path = push_method(
             package,
             service.name(),
             method,
@@ -65,7 +71,40 @@ pub(super) fn render_rpc_service_items(
             &mut call_arms,
             &mut client_methods,
         )?;
+        grpc_paths.push(path);
     }
+
+    let (
+        handles_path_param,
+        handles_path_body,
+        req_alloc_param,
+        metadata_param,
+        chunks_param,
+        call_body,
+    ) = if grpc_paths.is_empty() {
+        (
+            quote! { _path },
+            quote! { false },
+            quote! { _request_alloc },
+            quote! { _metadata },
+            quote! { _chunks },
+            quote! { ::puroro_rpc::invoke_unimplemented(path, writer).await },
+        )
+    } else {
+        (
+            quote! { path },
+            quote! { ::core::matches!(path, #(#grpc_paths)|*) },
+            quote! { request_alloc },
+            quote! { metadata },
+            quote! { chunks },
+            quote! {
+                match path {
+                    #(#call_arms)*
+                    _ => ::puroro_rpc::invoke_unimplemented(path, writer).await,
+                }
+            },
+        )
+    };
 
     let server_module: Item = parse_quote! {
         pub mod #server_mod {
@@ -117,6 +156,9 @@ pub(super) fn render_rpc_service_items(
             }
 
             impl<T, AResp> #server_ident <T, AResp> {
+                /// Fully-qualified protobuf service name.
+                pub const SERVICE_NAME: &'static str = #full_service_name;
+
                 pub fn with_response_alloc(inner: T) -> Self {
                     Self {
                         inner,
@@ -139,21 +181,22 @@ pub(super) fn render_rpc_service_items(
                 AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
                 T: #service_ident <AReq, AResp>,
             {
+                fn handles_path(&self, #handles_path_param: &str) -> bool {
+                    #handles_path_body
+                }
+
                 async fn call<'a>(
                     &'a self,
                     path: &'a str,
-                    request_alloc: AReq,
-                    metadata: ::puroro_rpc::Metadata,
-                    chunks: ::puroro_rpc::ByteChunkStream,
+                    #req_alloc_param: AReq,
+                    #metadata_param: ::puroro_rpc::Metadata,
+                    #chunks_param: ::puroro_rpc::ByteChunkStream,
                     writer: ::std::boxed::Box<dyn ::puroro_rpc::GrpcWrite + 'a>,
                 ) -> ::core::result::Result<(), ::puroro_rpc::Status>
                 where
                     AReq: 'a,
                 {
-                    match path {
-                        #(#call_arms)*
-                        _ => ::puroro_rpc::invoke_unimplemented(path, writer).await,
-                    }
+                    #call_body
                 }
             }
         }
@@ -205,7 +248,7 @@ fn push_method(
     trait_methods: &mut Vec<TokenStream>,
     call_arms: &mut Vec<TokenStream>,
     client_methods: &mut Vec<TokenStream>,
-) -> Result<()> {
+) -> Result<String> {
     if !is_simple_ident(method.name()) {
         return Err(Error::Codegen(format!(
             "cannot use method name `{}` as a Rust identifier",
@@ -407,7 +450,7 @@ fn push_method(
             });
         }
     }
-    Ok(())
+    Ok(grpc_path)
 }
 
 fn grpc_path(package: &str, service: &str, method: &str) -> String {
