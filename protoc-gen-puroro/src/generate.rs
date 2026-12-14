@@ -1705,6 +1705,156 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rpc_keyword_service_and_method_names_escape_and_preserve_paths() {
+        let req = ProtoFqn::parse(".keywordrpc.EchoRequest");
+        let resp = ProtoFqn::parse(".keywordrpc.EchoReply");
+        let mut request = desc::request(vec![ProtoFile {
+            messages: vec![
+                MessageDesc {
+                    fields: vec![desc::field("value", 1, FieldType::String)],
+                    ..desc::message("EchoRequest")
+                },
+                MessageDesc {
+                    fields: vec![desc::field("value", 1, FieldType::String)],
+                    ..desc::message("EchoReply")
+                },
+            ],
+            services: vec![
+                desc::service(
+                    "KeywordService",
+                    vec![
+                        desc::method("Match", req.clone(), resp.clone()),
+                        MethodDesc {
+                            server_streaming: true,
+                            ..desc::method("Type", req.clone(), resp.clone())
+                        },
+                        MethodDesc {
+                            client_streaming: true,
+                            ..desc::method("Async", req.clone(), resp.clone())
+                        },
+                        MethodDesc {
+                            client_streaming: true,
+                            server_streaming: true,
+                            ..desc::method("For", req.clone(), resp.clone())
+                        },
+                    ],
+                ),
+                desc::service("match", vec![desc::method("Mod", req, resp)]),
+            ],
+            ..desc::proto_file("keyword.proto", "keywordrpc")
+        }]);
+        request.meta.parameter = Some("tonic=false,rpc=true".into());
+
+        let response = generate(&request).expect("generate keyword rpc");
+        let lib = response
+            .files
+            .iter()
+            .find(|f| f.name == "lib.rs")
+            .expect("lib.rs");
+
+        // Escaped Rust identifiers.
+        assert!(
+            lib.content
+                .contains("pub trait r#match<AReq, AResp = AReq>"),
+            "keyword service trait should be raw-escaped: {}",
+            lib.content
+        );
+        assert!(
+            lib.content.contains("pub mod match_server"),
+            "keyword service server module should be emitted: {}",
+            lib.content
+        );
+        assert!(
+            lib.content.contains("pub mod match_client"),
+            "keyword service client module should be emitted: {}",
+            lib.content
+        );
+        for method in ["r#match", "r#type", "r#async", "r#for", "r#mod"] {
+            assert!(
+                lib.content.contains(&format!("async fn {method}")),
+                "expected escaped method `async fn {method}`: {}",
+                lib.content
+            );
+            assert!(
+                lib.content
+                    .contains(&format!("self.inner.{method}(request)")),
+                "expected escaped dispatch `self.inner.{method}(request)`: {}",
+                lib.content
+            );
+        }
+
+        // Unescaped wire service names and gRPC paths.
+        assert!(
+            lib.content
+                .contains("pub const SERVICE_NAME: &'static str = \"keywordrpc.match\""),
+            "SERVICE_NAME should stay unescaped: {}",
+            lib.content
+        );
+        for path in [
+            "\"/keywordrpc.KeywordService/Match\"",
+            "\"/keywordrpc.KeywordService/Type\"",
+            "\"/keywordrpc.KeywordService/Async\"",
+            "\"/keywordrpc.KeywordService/For\"",
+            "\"/keywordrpc.match/Mod\"",
+        ] {
+            assert!(
+                lib.content.contains(path),
+                "expected unescaped wire path {path}: {}",
+                lib.content
+            );
+        }
+    }
+
+    #[test]
+    fn rpc_non_raw_keyword_and_invalid_derived_names_return_codegen_error() {
+        let make_req = |service_name: &str, method_name: &str| {
+            let mut request = desc::request(vec![ProtoFile {
+                messages: vec![
+                    MessageDesc {
+                        fields: vec![desc::field("value", 1, FieldType::String)],
+                        ..desc::message("Req")
+                    },
+                    MessageDesc {
+                        fields: vec![desc::field("value", 1, FieldType::String)],
+                        ..desc::message("Resp")
+                    },
+                ],
+                services: vec![desc::service(
+                    service_name,
+                    vec![desc::method(
+                        method_name,
+                        ProtoFqn::parse(".pkg.Req"),
+                        ProtoFqn::parse(".pkg.Resp"),
+                    )],
+                )],
+                ..desc::proto_file("bad.proto", "pkg")
+            }]);
+            request.meta.parameter = Some("tonic=false,rpc=true".into());
+            request
+        };
+
+        for bad_service in ["self", "Self", "super", "crate", "_", "_2foo", "bad-name"] {
+            let err = generate(&make_req(bad_service, "Call"))
+                .expect_err(&format!("service `{bad_service}` should fail"));
+            let msg = err.to_string();
+            assert!(
+                msg.contains("service name") && msg.contains(bad_service),
+                "unexpected error for service `{bad_service}`: {msg}"
+            );
+        }
+
+        for bad_method in ["Self", "self", "Super", "Crate", "_", "_2foo", "bad-method"] {
+            let err = generate(&make_req("Svc", bad_method))
+                .expect_err(&format!("method `{bad_method}` should fail"));
+            let msg = err.to_string();
+            assert!(
+                msg.contains("method name") && msg.contains(bad_method),
+                "unexpected error for method `{bad_method}`: {msg}"
+            );
+        }
+    }
+
     const DESCRIPTOR_PROTO: &str = "google/protobuf/descriptor.proto";
     const PLUGIN_PROTO: &str = "google/protobuf/compiler/plugin.proto";
 

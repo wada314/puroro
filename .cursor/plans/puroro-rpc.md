@@ -378,7 +378,7 @@ paths.
   tonic stubs”.
 - **Ergonomics backlog (parallelizable PRs).** Small API and codegen usability
   items (client `connect`, `Status` constructors, `Metadata` helpers,
-  `serve_io` / shutdown, keyword escaping) are tracked in
+  `serve_io` / shutdown) are tracked in
   [`puroro-rpc-ergonomics.md`](puroro-rpc-ergonomics.md) with a file-conflict
   matrix for parallel execution. Items 1.1–1.4 (`Clone`/`Debug`, relaxed
   streaming response `Send` bounds, `Streaming::alloc`/`RequestBody`,
@@ -388,8 +388,9 @@ paths.
   allocator on `ServerBuilder`) landed in #210, **E5b** (multi-service
   `Server<AReq, S: ?Sized>` over `Vec<Box<S>>`, `DynService`, `ServerRouter`,
   `ServerBuilder::local`, generated `SERVICE_NAME` / `handles_path`) landed in
-  #211, and **E8** (stale module docstring in `puroro-rpc/src/unary.rs`) landed
-  in #213.
+  #211, **E8** (stale module docstring in `puroro-rpc/src/unary.rs`) landed in
+  #213, and **E7** (Rust keyword escaping and fallible identifier validation in
+  generated RPC services/methods) landed in #214.
 - **crates.io cut for `puroro-rpc`.** Generated manifests use a git dependency
   today (`publish = false`); switch to a version dep when published.
 

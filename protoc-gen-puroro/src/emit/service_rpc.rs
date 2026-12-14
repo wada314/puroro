@@ -4,14 +4,14 @@
 //! wraps them in `rpc` and glob re-exports into the package module. Gated on
 //! `cfg(feature = "rpc")` at the parent module (not here).
 
-use super::ident::is_simple_ident;
+use super::ident::{is_simple_ident, try_escape_ident};
 use super::type_path::fqn_to_message_root_path;
 use crate::case::to_snake_case;
 use crate::error::{Error, Result};
 use crate::module_tree::layout::nested_root_alias;
 use crate::resolved::{Method, Service};
 use ::proc_macro2::{Ident, TokenStream};
-use ::quote::{format_ident, quote};
+use ::quote::quote;
 use ::std::vec::Vec;
 use ::syn::{Item, parse_quote};
 
@@ -22,24 +22,39 @@ enum MethodKind {
     Bidi,
 }
 
+fn escape_rpc_ident(kind: &str, proto_name: &str, candidate: &str) -> Result<Ident> {
+    try_escape_ident(candidate).map_err(|reason| {
+        if candidate == proto_name {
+            Error::Codegen(format!(
+                "cannot use {kind} `{proto_name}` as a Rust identifier: {reason}"
+            ))
+        } else {
+            Error::Codegen(format!(
+                "cannot use {kind} `{proto_name}` as a Rust identifier (derived `{candidate}`: {reason})"
+            ))
+        }
+    })
+}
+
 /// Render `{snake}_server` + `{snake}_client` modules for `service`.
 pub(super) fn render_rpc_service_items(
     service: &Service<'_>,
     package: &str,
 ) -> Result<(Vec<Item>, Vec<Ident>)> {
-    if !is_simple_ident(service.name()) {
-        return Err(Error::Codegen(format!(
-            "cannot use service name `{}` as a Rust identifier",
-            service.name()
-        )));
-    }
-
-    let service_ident = format_ident!("{}", service.name());
+    let service_ident = escape_rpc_ident("service name", service.name(), service.name())?;
     let snake = to_snake_case(service.name());
-    let server_mod = format_ident!("{snake}_server");
-    let client_mod = format_ident!("{snake}_client");
-    let server_ident = format_ident!("{}Server", service.name());
-    let client_ident = format_ident!("{}Client", service.name());
+    let server_mod = escape_rpc_ident("service name", service.name(), &format!("{snake}_server"))?;
+    let client_mod = escape_rpc_ident("service name", service.name(), &format!("{snake}_client"))?;
+    let server_ident = escape_rpc_ident(
+        "service name",
+        service.name(),
+        &format!("{}Server", service.name()),
+    )?;
+    let client_ident = escape_rpc_ident(
+        "service name",
+        service.name(),
+        &format!("{}Client", service.name()),
+    )?;
     let root = nested_root_alias();
 
     let full_service_name = if package.is_empty() {
@@ -127,7 +142,7 @@ pub(super) fn render_rpc_service_items(
             /// `async_fn_in_trait` is allowed on purpose: we must not bake
             /// `Send` into the returned `Future` (unlike the lint's default
             /// suggestion).
-            #[allow(async_fn_in_trait)]
+            #[allow(async_fn_in_trait, non_camel_case_types)]
             pub trait #service_ident <AReq, AResp = AReq>
             where
                 AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
@@ -143,6 +158,7 @@ pub(super) fn render_rpc_service_items(
             /// type parameter on the `Service` impl. Prefer [`Self::new`]
             /// when responses use [`::allocator_api2::alloc::Global`]; use
             /// [`Self::with_response_alloc`] for a different `AResp`.
+            #[allow(non_camel_case_types)]
             #[derive(::core::clone::Clone, ::core::fmt::Debug)]
             pub struct #server_ident <T, AResp = ::allocator_api2::alloc::Global> {
                 inner: T,
@@ -211,6 +227,7 @@ pub(super) fn render_rpc_service_items(
             /// Requires a `puroro-rpc` dependency with feature `h2`. Request and
             /// response allocators are independent (`AReq` / `AResp`); pass the
             /// response allocator into each call (`Global` or `&Bump`).
+            #[allow(non_camel_case_types)]
             #[derive(::core::clone::Clone, ::core::fmt::Debug)]
             pub struct #client_ident {
                 channel: ::puroro_rpc::h2::Channel,
@@ -251,11 +268,11 @@ fn push_method(
 ) -> Result<String> {
     if !is_simple_ident(method.name()) {
         return Err(Error::Codegen(format!(
-            "cannot use method name `{}` as a Rust identifier",
+            "cannot use method name `{}` as a Rust identifier: not a valid ASCII Rust identifier",
             method.name()
         )));
     }
-    let fn_name = format_ident!("{}", to_snake_case(method.name()));
+    let fn_name = escape_rpc_ident("method name", method.name(), &to_snake_case(method.name()))?;
     let req_path = fqn_to_message_root_path(method.input())?;
     let resp_path = fqn_to_message_root_path(method.output())?;
     let grpc_path = grpc_path(package, service_name, method.name());
