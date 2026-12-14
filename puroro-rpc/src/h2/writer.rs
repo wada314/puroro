@@ -1,8 +1,8 @@
-//! [`GrpcWrite`] adapter over `h2` [`SendResponse`] / [`SendStream`].
+//! [`ResponseWriter`] adapter over `h2` [`SendResponse`] / [`SendStream`].
 
 use super::flow::send_data_when_capacity;
 use crate::frame::encode_frame;
-use crate::grpc_write::{GrpcWrite, GrpcWriteFuture};
+use crate::grpc_write::{ResponseWriteFuture, ResponseWriter};
 use crate::metadata::Metadata;
 use crate::status::{Code, Status};
 use crate::unary::status_trailers;
@@ -69,7 +69,7 @@ impl H2GrpcWriter {
     }
 }
 
-impl GrpcWrite for H2GrpcWriter {
+impl ResponseWriter for H2GrpcWriter {
     fn send_headers(&mut self, metadata: &Metadata) -> Result<(), Status> {
         if self.finished {
             return Err(Status::new(Code::Internal, "response already finished"));
@@ -81,14 +81,17 @@ impl GrpcWrite for H2GrpcWriter {
         Ok(())
     }
 
-    fn send_message_payload<'a>(&'a mut self, protobuf_payload: &'a [u8]) -> GrpcWriteFuture<'a> {
+    fn send_message_payload<'a>(
+        &'a mut self,
+        protobuf_payload: &'a [u8],
+    ) -> ResponseWriteFuture<'a> {
         let mut framed = Vec::new();
         encode_frame(protobuf_payload, &mut framed);
         let framed = Bytes::from(framed);
         Box::pin(async move { self.write_framed(framed).await })
     }
 
-    fn send_framed_bytes<'a>(&'a mut self, framed: &'a [u8]) -> GrpcWriteFuture<'a> {
+    fn send_framed_bytes<'a>(&'a mut self, framed: &'a [u8]) -> ResponseWriteFuture<'a> {
         let framed = Bytes::copy_from_slice(framed);
         Box::pin(async move { self.write_framed(framed).await })
     }

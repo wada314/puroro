@@ -4,20 +4,20 @@
 //! [`Response`]`<Stream>`. Client-streaming handlers are **async** and return
 //! one [`Response`] message after reading a request [`Streaming`]. Open-stream
 //! transport feeds request bytes through [`ByteChunkStream`] into [`Streaming`];
-//! response messages are flushed one gRPC frame at a time via [`GrpcWrite`].
+//! response messages are flushed one gRPC frame at a time via [`ResponseWriter`].
 //!
 //! Buffered in-memory tests still reach these helpers through
 //! [`crate::Server::handle`], which feeds a complete body into
-//! [`crate::RoutedService::call`].
+//! [`crate::Service::call`].
 
 use crate::byte_chunks::ByteChunkStream;
 use crate::frame::{FrameError, HEADER_LEN};
-use crate::grpc_write::GrpcWrite;
+use crate::grpc_write::ResponseWriter;
 use crate::metadata::Metadata;
 use crate::request::Request;
 use crate::response::Response;
 use crate::status::{Code, Status};
-use crate::unary::UnaryOutcome;
+use crate::unary::CallOutcome;
 use ::allocator_api2::alloc::Allocator;
 use ::bytes::{Bytes, BytesMut};
 use ::core::future::{Future, poll_fn};
@@ -33,11 +33,11 @@ use ::std::vec::{self, Vec};
 ///
 /// Kept for mock / buffered tests. Live `h2` clients prefer [`Streaming`].
 #[derive(Debug)]
-pub struct MessageStream<M> {
+pub struct BufferedStream<M> {
     inner: vec::IntoIter<M>,
 }
 
-impl<M> MessageStream<M> {
+impl<M> BufferedStream<M> {
     pub fn from_vec(messages: Vec<M>) -> Self {
         Self {
             inner: messages.into_iter(),
@@ -45,11 +45,11 @@ impl<M> MessageStream<M> {
     }
 }
 
-impl<M> Stream for MessageStream<M> {
+impl<M> Stream for BufferedStream<M> {
     type Item = Result<M, Status>;
 
     fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        // SAFETY: `MessageStream` does not pin-project `inner`; we only move
+        // SAFETY: `BufferedStream` does not pin-project `inner`; we only move
         // values out of the `IntoIter`.
         let this = unsafe { self.get_unchecked_mut() };
         Poll::Ready(this.inner.next().map(Ok))
@@ -217,7 +217,7 @@ where
     S: Stream<Item = Result<Resp, Status>>,
     Fut: Future<Output = Result<Response<S>, Status>>,
     H: FnOnce(Request<Req>) -> Fut,
-    W: GrpcWrite,
+    W: ResponseWriter,
 {
     let mut streaming = pin!(Streaming::<Req>::new(chunks, request_alloc));
     let request_msg = match streaming.next().await {
@@ -290,7 +290,7 @@ where
     Resp::Alloc: Clone,
     Fut: Future<Output = Result<Response<Resp>, Status>>,
     H: FnOnce(Request<Streaming<Req>>) -> Fut,
-    W: GrpcWrite,
+    W: ResponseWriter,
 {
     let request_stream = Streaming::<Req>::new(chunks, request_alloc);
     let request = Request::from_parts(metadata, request_stream);
@@ -328,7 +328,7 @@ where
     S: Stream<Item = Result<Resp, Status>>,
     Fut: Future<Output = Result<Response<S>, Status>>,
     H: FnOnce(Request<Streaming<Req>>) -> Fut,
-    W: GrpcWrite,
+    W: ResponseWriter,
 {
     let request_stream = Streaming::<Req>::new(chunks, request_alloc);
     let request = Request::from_parts(metadata, request_stream);
@@ -419,13 +419,13 @@ pub(crate) async fn collect_chunks(mut chunks: ByteChunkStream) -> Result<Bytes,
     Ok(buf.freeze())
 }
 
-/// Drive a buffered unary (or drained server-streaming) via [`GrpcWrite`].
+/// Drive a buffered unary (or drained server-streaming) via [`ResponseWriter`].
 pub(crate) async fn drive_buffered_outcome<W>(
-    outcome: UnaryOutcome,
+    outcome: CallOutcome,
     mut writer: W,
 ) -> Result<(), Status>
 where
-    W: GrpcWrite,
+    W: ResponseWriter,
 {
     if !outcome.body.is_empty() || !outcome.headers.as_header_map().is_empty() {
         writer.send_headers(&outcome.headers)?;

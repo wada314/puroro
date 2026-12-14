@@ -1,7 +1,7 @@
 //! Multi-method service routing for [`crate::Server`].
 
 use crate::byte_chunks::ByteChunkStream;
-use crate::grpc_write::GrpcWrite;
+use crate::grpc_write::ResponseWriter;
 use crate::metadata::Metadata;
 use crate::request::Request;
 use crate::response::Response;
@@ -24,7 +24,7 @@ use ::std::boxed::Box;
 /// Prefer that over implementing the trait by hand.
 ///
 /// The sole dispatch entry is [`call`](Self::call): an open-stream future that
-/// reads request bytes incrementally and writes through [`GrpcWrite`]. Live
+/// reads request bytes incrementally and writes through [`ResponseWriter`]. Live
 /// HTTP/2 uses it directly. In-memory tests go through
 /// [`Server::handle`](crate::Server::handle) / [`Server::serve`](crate::Server::serve),
 /// which feed a complete body into the same method.
@@ -33,7 +33,7 @@ use ::std::boxed::Box;
 /// across registered services in registration order before calling
 /// [`call`](Self::call), so request streams and response writers are only moved
 /// into the matching service.
-pub trait RoutedService<AReq>
+pub trait Service<AReq>
 where
     AReq: Allocator + Clone,
 {
@@ -63,18 +63,18 @@ where
         request_alloc: AReq,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'a>,
+        writer: Box<dyn ResponseWriter + 'a>,
     ) -> Result<(), Status>
     where
         AReq: 'a;
 }
 
-/// Object-safe dynamic dispatch bridge for [`RoutedService`].
+/// Object-safe dynamic dispatch bridge for [`Service`].
 ///
-/// Implemented automatically for every `T: RoutedService<AReq>`. Used as the
+/// Implemented automatically for every `T: Service<AReq>`. Used as the
 /// unsized service parameter on [`Server<AReq, S>`](crate::Server):
 /// `dyn DynService<AReq> + Send + Sync` by default, or `dyn DynService<AReq> + 'a`
-/// for `!Send` / bump-allocated servers via [`Builder::local`](crate::Builder::local).
+/// for `!Send` / bump-allocated servers via [`ServerBuilder::local`](crate::ServerBuilder::local).
 pub trait DynService<AReq>
 where
     AReq: Allocator + Clone,
@@ -89,7 +89,7 @@ where
         request_alloc: AReq,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'a>,
+        writer: Box<dyn ResponseWriter + 'a>,
     ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>>
     where
         AReq: 'a;
@@ -98,10 +98,10 @@ where
 impl<AReq, T> DynService<AReq> for T
 where
     AReq: Allocator + Clone,
-    T: RoutedService<AReq>,
+    T: Service<AReq>,
 {
     fn handles_path(&self, path: &str) -> bool {
-        RoutedService::handles_path(self, path)
+        Service::handles_path(self, path)
     }
 
     fn call<'a>(
@@ -110,12 +110,12 @@ where
         request_alloc: AReq,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'a>,
+        writer: Box<dyn ResponseWriter + 'a>,
     ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>>
     where
         AReq: 'a,
     {
-        Box::pin(RoutedService::call(
+        Box::pin(Service::call(
             self,
             path,
             request_alloc,
@@ -137,7 +137,7 @@ pub async fn invoke_unary<'a, AReq, Req, Resp, Fut, H>(
     request_alloc: AReq,
     metadata: Metadata,
     chunks: ByteChunkStream,
-    mut writer: Box<dyn GrpcWrite + 'a>,
+    mut writer: Box<dyn ResponseWriter + 'a>,
     handler: H,
 ) -> Result<(), Status>
 where
@@ -164,7 +164,7 @@ pub async fn invoke_server_streaming<'a, AReq, Req, Resp, S, Fut, H>(
     request_alloc: AReq,
     metadata: Metadata,
     chunks: ByteChunkStream,
-    writer: Box<dyn GrpcWrite + 'a>,
+    writer: Box<dyn ResponseWriter + 'a>,
     handler: H,
 ) -> Result<(), Status>
 where
@@ -187,7 +187,7 @@ pub async fn invoke_client_streaming<'a, AReq, Req, Resp, Fut, H>(
     request_alloc: AReq,
     metadata: Metadata,
     chunks: ByteChunkStream,
-    writer: Box<dyn GrpcWrite + 'a>,
+    writer: Box<dyn ResponseWriter + 'a>,
     handler: H,
 ) -> Result<(), Status>
 where
@@ -206,7 +206,7 @@ pub async fn invoke_bidi<'a, AReq, Req, Resp, S, Fut, H>(
     request_alloc: AReq,
     metadata: Metadata,
     chunks: ByteChunkStream,
-    writer: Box<dyn GrpcWrite + 'a>,
+    writer: Box<dyn ResponseWriter + 'a>,
     handler: H,
 ) -> Result<(), Status>
 where
@@ -224,7 +224,7 @@ where
 /// Write an `Unimplemented` status for an unknown `:path`.
 pub async fn invoke_unimplemented(
     path: &str,
-    mut writer: Box<dyn GrpcWrite + '_>,
+    mut writer: Box<dyn ResponseWriter + '_>,
 ) -> Result<(), Status> {
     let status = Status::new(Code::Unimplemented, format!("unknown method {path}"));
     writer.send_status(&status)?;

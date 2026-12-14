@@ -1479,8 +1479,8 @@ mod tests {
             "rpc modules should be cfg-gated"
         );
         assert!(
-            lib.content.contains("::puroro_rpc::RoutedService"),
-            "server should implement RoutedService"
+            lib.content.contains("::puroro_rpc::Service"),
+            "server should implement Service"
         );
         assert!(
             lib.content
@@ -1490,7 +1490,7 @@ mod tests {
         assert!(
             lib.content
                 .contains("fn handles_path(&self, path: &str) -> bool"),
-            "server should implement RoutedService::handles_path"
+            "server should implement Service::handles_path"
         );
         assert!(
             lib.content.contains(

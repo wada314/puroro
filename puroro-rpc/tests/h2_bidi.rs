@@ -18,7 +18,7 @@ use ::futures::channel::mpsc;
 use ::futures::stream::StreamExt as _;
 use ::puroro_rpc::h2::{self, Channel};
 use ::puroro_rpc::{
-    ByteChunkStream, Code, GrpcWrite, Metadata, Request, Response, RoutedService, Server, Status,
+    ByteChunkStream, Code, Metadata, Request, Response, ResponseWriter, Server, Service, Status,
     Streaming, invoke_bidi, invoke_unary, invoke_unimplemented,
 };
 use ::puroro_sample_generated::Point;
@@ -94,7 +94,7 @@ impl BidiService {
     }
 }
 
-impl RoutedService<Global> for BidiService {
+impl Service<Global> for BidiService {
     fn handles_path(&self, path: &str) -> bool {
         matches!(path, ECHO_PATH | CANCEL_PATH | BIDI_PATH)
     }
@@ -105,7 +105,7 @@ impl RoutedService<Global> for BidiService {
         request_alloc: Global,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'a>,
+        writer: Box<dyn ResponseWriter + 'a>,
     ) -> Result<(), Status>
     where
         Global: 'a,
@@ -264,7 +264,7 @@ async fn run_scenario(scenario: Scenario<'_>) {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp)
+        h2::serve_connection(&server, tcp)
             .await
             .expect("serve conn");
     };
@@ -493,7 +493,7 @@ async fn loopback_bidi_does_not_freeze_unary_cancel() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp)
+        h2::serve_connection(&server, tcp)
             .await
             .expect("serve conn");
     };
@@ -556,7 +556,7 @@ async fn loopback_unary_cancelled_status() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp)
+        h2::serve_connection(&server, tcp)
             .await
             .expect("serve conn");
     };
@@ -593,7 +593,7 @@ async fn loopback_bidi_client_bump_response() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp)
+        h2::serve_connection(&server, tcp)
             .await
             .expect("serve conn");
     };

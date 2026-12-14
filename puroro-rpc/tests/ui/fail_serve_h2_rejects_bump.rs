@@ -1,11 +1,11 @@
-//! [`puroro_rpc::h2::serve_h2`] work-steals connections and requires
+//! [`puroro_rpc::h2::serve`] work-steals connections and requires
 //! `AReq: Send + Sync + 'static`. Bump servers must use
-//! [`puroro_rpc::h2::serve_h2_connection`] on a pinned task instead.
+//! [`puroro_rpc::h2::serve_connection`] on a pinned task instead.
 
 use ::bumpalo::Bump;
-use ::puroro_rpc::h2::serve_h2;
+use ::puroro_rpc::h2::serve;
 use ::puroro_rpc::{
-    ByteChunkStream, GrpcWrite, Metadata, RoutedService, Server, Status,
+    ByteChunkStream, ResponseWriter, Metadata, Service, Server, Status,
 };
 use ::std::boxed::Box;
 use ::std::net::SocketAddr;
@@ -13,7 +13,7 @@ use ::std::net::SocketAddr;
 #[derive(Clone)]
 struct Echo;
 
-impl<'a> RoutedService<&'a Bump> for Echo {
+impl<'a> Service<&'a Bump> for Echo {
     fn handles_path(&self, _path: &str) -> bool {
         true
     }
@@ -24,7 +24,7 @@ impl<'a> RoutedService<&'a Bump> for Echo {
         _request_alloc: &'a Bump,
         _metadata: Metadata,
         _chunks: ByteChunkStream,
-        mut writer: Box<dyn GrpcWrite + 'c>,
+        mut writer: Box<dyn ResponseWriter + 'c>,
     ) -> Result<(), Status>
     where
         &'a Bump: 'c,
@@ -42,5 +42,5 @@ fn main() {
         .build();
     let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
     // Bounds are checked when constructing the future (not only when polled).
-    let _fut = serve_h2(server, addr);
+    let _fut = serve(server, addr);
 }

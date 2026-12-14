@@ -155,12 +155,12 @@ mod rpc_stubs {
         let cloned = server.clone();
         assert!(format!("{cloned:?}").contains("GreeterServer"));
 
-        // Generated `GreeterServer<T>` satisfies `h2::serve_h2` bounds when `T: Clone + Send + Sync + 'static`.
+        // Generated `GreeterServer<T>` satisfies `h2::serve` bounds when `T: Clone + Send + Sync + 'static`.
         let built = Server::builder()
             .request_allocator(Global)
             .add_service(server)
             .build();
-        let _serve_fut = h2::serve_h2(built, SocketAddr::from(([127, 0, 0, 1], 0)));
+        let _serve_fut = h2::serve(built, SocketAddr::from(([127, 0, 0, 1], 0)));
     }
 
     #[test]
@@ -263,7 +263,7 @@ mod rpc_stubs {
 
         let server_task = async move {
             let (tcp, _) = listener.accept().await.expect("accept");
-            h2::serve_h2_connection(&server, tcp)
+            h2::serve_connection(&server, tcp)
                 .await
                 .expect("serve");
         };
@@ -378,7 +378,7 @@ mod rpc_stubs {
 
         let server_task = async move {
             let (tcp, _) = listener.accept().await.expect("accept");
-            h2::serve_h2_connection(&server, tcp)
+            h2::serve_connection(&server, tcp)
                 .await
                 .expect("serve");
         };

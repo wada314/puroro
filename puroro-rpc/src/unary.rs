@@ -20,7 +20,7 @@ use ::std::vec::Vec;
 /// the handler [`crate::Stream`] ([`crate::decode_frames`]); unary still has
 /// exactly one.
 #[derive(Debug, Clone)]
-pub struct UnaryOutcome {
+pub struct CallOutcome {
     /// Initial response headers (gRPC call metadata before the data frame).
     pub headers: Metadata,
     pub body: Bytes,
@@ -28,7 +28,7 @@ pub struct UnaryOutcome {
     pub trailers: Metadata,
 }
 
-impl UnaryOutcome {
+impl CallOutcome {
     pub fn grpc_status_code(&self) -> Code {
         self.grpc_status().code()
     }
@@ -141,7 +141,7 @@ pub(crate) async fn call_unary<AReq, Req, Resp, Fut, H>(
     metadata: Metadata,
     framed_request: &[u8],
     handler: H,
-) -> UnaryOutcome
+) -> CallOutcome
 where
     AReq: Allocator + Clone,
     Req: Message<Alloc = AReq>,
@@ -153,13 +153,13 @@ where
     let payload = match decode_frame(framed_request) {
         Ok(p) => p,
         Err(e) => {
-            return UnaryOutcome::from_status(Status::from(e));
+            return CallOutcome::from_status(Status::from(e));
         }
     };
 
     let mut msg = Req::new_in(request_alloc);
     if let Err(e) = msg.merge_from(&mut &payload[..]) {
-        return UnaryOutcome::from_status(Status::new(Code::Internal, e.to_string()));
+        return CallOutcome::from_status(Status::new(Code::Internal, e.to_string()));
     }
 
     let request = Request::from_parts(metadata, msg);
@@ -171,13 +171,13 @@ where
             Message::encode(&body, &mut payload);
             let mut body = Vec::with_capacity(frame::HEADER_LEN + payload.len());
             encode_frame(&payload, &mut body);
-            UnaryOutcome {
+            CallOutcome {
                 headers,
                 body: Bytes::from(body),
                 trailers: status_trailers(&Status::ok()),
             }
         }
-        Err(status) => UnaryOutcome::from_status(status),
+        Err(status) => CallOutcome::from_status(status),
     }
 }
 

@@ -61,7 +61,7 @@ jobs:
         run: cargo test --locked -p puroro-codegen-tests --features tonic
       - name: Codegen fixture tests (rpc companion stubs)
         # Compiles cfg(feature = "rpc") modules (e.g. greeter_rpc) and their
-        # RoutedService round-trips. Independent of the tonic easy path.
+        # Service round-trips. Independent of the tonic easy path.
         run: cargo test --locked -p puroro-codegen-tests --features rpc
       - name: puroro-types (descriptors + WKTs)
         run: cargo test --locked -p puroro-types

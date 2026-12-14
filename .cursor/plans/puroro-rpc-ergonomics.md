@@ -39,14 +39,14 @@ implement them as independent, parallel PRs.
   `Response<T>`, unified body accessors on `body` / `body_mut` / `into_body`
   (removing `get_ref` / `get_mut` / `into_inner` aliases), and replaced
   `Metadata` clones in `puroro-rpc/src/h2/call.rs` with `into_parts()`.
-- **E5a (#210):** Added `Server::new(service)`, defaulted `Builder`'s request
-  allocator to `Global`, and allowed `Builder::request_allocator` before or
+- **E5a (#210):** Added `Server::new(service)`, defaulted `ServerBuilder`'s request
+  allocator to `Global`, and allowed `ServerBuilder::request_allocator` before or
   after `add_service`.
 - **E5b (#211):** Replaced single-service `Server` with multi-service
   `Server<AReq, S: ?Sized = dyn DynService<AReq> + Send + Sync>` over
-  `Vec<Box<S>>`, added required `RoutedService::handles_path`, `DynService`,
-  `Builder::local()`, `Router` (`add_service` / `add_optional_service` /
-  `into_router`), single `Arc` sharing in `h2::serve_h2`, and generated
+  `Vec<Box<S>>`, added required `Service::handles_path`, `DynService`,
+  `ServerBuilder::local()`, `ServerRouter` (`add_service` / `add_optional_service` /
+  `into_router`), single `Arc` sharing in `h2::serve`, and generated
   `SERVICE_NAME` / `handles_path` on `{Service}Server`.
 
 ---
@@ -62,7 +62,7 @@ implement them as independent, parallel PRs.
   - `protoc-gen-puroro/src/emit/service_rpc.rs`
   - `puroro-codegen-tests/fixtures/grpc_helloworld/test.rs`
 - **Changes:**
-  - Emit `pub async fn connect(uri: impl ::core::convert::TryInto<::http::Uri, Error: ::core::convert::Into<::puroro_rpc::h2::H2Error>>) -> Result<Self, ::puroro_rpc::h2::H2Error>`
+  - Emit `pub async fn connect(uri: impl ::core::convert::TryInto<::http::Uri, Error: ::core::convert::Into<::puroro_rpc::h2::Error>>) -> Result<Self, ::puroro_rpc::h2::Error>`
     (or expose a helper on `Channel` / `puroro_rpc::h2` so generated crates do
     not need a direct `http` dependency — **verify** whether generated crates
     depend on `http`; prefer delegating through a trait/bound re-exported by
@@ -115,7 +115,7 @@ implement them as independent, parallel PRs.
 
 ### E6. `h2` server lifecycle and generic I/O
 
-- **Problem:** `h2::serve_h2(server, addr)` binds internally and loops forever,
+- **Problem:** `h2::serve(server, addr)` binds internally and loops forever,
   so callers cannot bind `:0` to inspect `local_addr()`, trigger graceful
   shutdown, or serve over non-TCP `AsyncRead + AsyncWrite` transports (TLS,
   Unix domain sockets, `tokio::io::duplex`) even though `conn_mux::run` is
@@ -125,12 +125,12 @@ implement them as independent, parallel PRs.
   - `puroro-rpc/src/h2/server.rs`
   - `puroro-rpc/src/h2/conn_mux.rs`
 - **Changes:**
-  - Expose `pub async fn serve_h2_io<AReq, S, T>(server: &Server<AReq, S>, io: T) -> Result<(), H2Error>`
-    where `T: AsyncRead + AsyncWrite + Unpin` (delegate `serve_h2_connection` to
+  - Expose `pub async fn serve_io<AReq, S, T>(server: &Server<AReq, S>, io: T) -> Result<(), Error>`
+    where `T: AsyncRead + AsyncWrite + Unpin` (delegate `serve_connection` to
     it).
-  - Expose `serve_h2_listener` (accepting a pre-bound `TcpListener`) and/or
-    `serve_h2_with_shutdown` (taking a `Future<Output = ()>` shutdown signal).
-  - Keep `!Send` support intact on `serve_h2_io` / `serve_h2_connection`.
+  - Expose `serve_listener` (accepting a pre-bound `TcpListener`) and/or
+    `serve_with_shutdown` (taking a `Future<Output = ()>` shutdown signal).
+  - Keep `!Send` support intact on `serve_io` / `serve_connection`.
 - **Tests:** Loopback tests in `puroro-rpc/tests/` covering `tokio::io::duplex`
   (Global and `&Bump`) and clean exit on shutdown signal.
 

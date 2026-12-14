@@ -14,8 +14,8 @@ use ::http::{Method, Request as HttpRequest, Response as HttpResponse, StatusCod
 use ::puroro::{Message, StringMut as _};
 use ::puroro_rpc::h2::{self, Channel};
 use ::puroro_rpc::{
-    ByteChunkStream, Code, DEFAULT_MAX_DECODING_MESSAGE_SIZE, GrpcWrite, Metadata, Request,
-    Response, RoutedService, Server, Status, encode_frame, invoke_bidi, invoke_client_streaming,
+    ByteChunkStream, Code, DEFAULT_MAX_DECODING_MESSAGE_SIZE, Metadata, Request, Response,
+    ResponseWriter, Server, Service, Status, encode_frame, invoke_bidi, invoke_client_streaming,
     invoke_server_streaming, invoke_unary, invoke_unimplemented,
 };
 use ::puroro_sample_generated::{Point, Task};
@@ -98,7 +98,7 @@ impl ReliabilityService {
     }
 }
 
-impl RoutedService<Global> for ReliabilityService {
+impl Service<Global> for ReliabilityService {
     fn handles_path(&self, path: &str) -> bool {
         matches!(
             path,
@@ -119,7 +119,7 @@ impl RoutedService<Global> for ReliabilityService {
         request_alloc: Global,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'a>,
+        writer: Box<dyn ResponseWriter + 'a>,
     ) -> Result<(), Status>
     where
         Global: 'a,
@@ -431,7 +431,7 @@ async fn server_emits_single_frame_trailers_only_for_empty_errors() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp).await.expect("serve");
+        h2::serve_connection(&server, tcp).await.expect("serve");
     };
 
     let client_task = async move {
@@ -691,7 +691,7 @@ async fn grpc_message_percent_encoding_round_trip_in_trailers() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp).await.expect("serve");
+        h2::serve_connection(&server, tcp).await.expect("serve");
     };
 
     let client_task = async move {
@@ -753,7 +753,7 @@ async fn inbound_backpressure_stalls_peer_until_handler_consumes() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp).await.expect("serve");
+        h2::serve_connection(&server, tcp).await.expect("serve");
     };
 
     let client_task = async move {
@@ -815,7 +815,7 @@ async fn multi_window_single_message_succeeds() {
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp).await.expect("serve");
+        h2::serve_connection(&server, tcp).await.expect("serve");
     };
 
     let client_task = async move {
@@ -892,7 +892,7 @@ async fn max_decoding_message_size_enforced_on_server_and_client() {
     let (listener, addr) = bind_loopback().await;
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&small_server, tcp)
+        h2::serve_connection(&small_server, tcp)
             .await
             .expect("serve");
     };
@@ -958,7 +958,7 @@ async fn max_decoding_message_size_enforced_on_server_and_client() {
         // Client closes after rejecting oversized responses before reading trailers.
         let _ = timeout(
             Duration::from_secs(5),
-            h2::serve_h2_connection(&big_server, tcp),
+            h2::serve_connection(&big_server, tcp),
         )
         .await
         .expect("big_server timed out");
@@ -1036,7 +1036,7 @@ async fn malicious_huge_frame_header_fails_immediately_without_buffering() {
         .build();
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        let _ = h2::serve_h2_connection(&server, tcp).await;
+        let _ = h2::serve_connection(&server, tcp).await;
     };
     let malicious_req = malicious.clone();
     let client_task = async move {
@@ -1149,9 +1149,9 @@ async fn conn_mux_abandoned_streams_release_connection_window_and_exit_cleanly()
 
     let server_task = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        h2::serve_h2_connection(&server, tcp)
+        h2::serve_connection(&server, tcp)
             .await
-            .expect("serve_h2_connection should exit cleanly after abandoned streams");
+            .expect("serve_connection should exit cleanly after abandoned streams");
     };
 
     let client_task = async move {

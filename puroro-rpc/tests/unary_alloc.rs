@@ -1,4 +1,4 @@
-//! Phase-2/3 allocator matrix via [`Server`] + hand-written [`RoutedService`].
+//! Phase-2/3 allocator matrix via [`Server`] + hand-written [`Service`].
 
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bumpalo::Bump;
@@ -9,8 +9,9 @@ use ::core::mem;
 use ::core::ptr;
 use ::puroro::Message;
 use ::puroro_rpc::{
-    ByteChunkStream, Code, GrpcWrite, Metadata, Request, Response, RoutedService, Server, Status,
-    UnaryIncoming, UnaryOutcome, decode_frame, encode_frame, invoke_unary, invoke_unimplemented,
+    BufferedIncoming, ByteChunkStream, CallOutcome, Code, Metadata, Request, Response,
+    ResponseWriter, Server, Service, Status, decode_frame, encode_frame, invoke_unary,
+    invoke_unimplemented,
 };
 use ::puroro_sample_generated::Point;
 use ::std::boxed::Box;
@@ -24,7 +25,7 @@ const PING_PATH: &str = "/sample.PointEcho/Ping";
 /// Hand-written multi-method stand-in for generated `*_rpc` routers.
 struct PointEchoService;
 
-impl<AReq> RoutedService<AReq> for PointEchoService
+impl<AReq> Service<AReq> for PointEchoService
 where
     AReq: Allocator + Clone,
 {
@@ -38,7 +39,7 @@ where
         request_alloc: AReq,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'c>,
+        writer: Box<dyn ResponseWriter + 'c>,
     ) -> Result<(), Status>
     where
         AReq: 'c,
@@ -85,7 +86,7 @@ where
 
 struct PointEchoBumpToGlobal;
 
-impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
+impl<'a> Service<&'a Bump> for PointEchoBumpToGlobal {
     fn handles_path(&self, path: &str) -> bool {
         path == ECHO_PATH
     }
@@ -96,7 +97,7 @@ impl<'a> RoutedService<&'a Bump> for PointEchoBumpToGlobal {
         request_alloc: &'a Bump,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'c>,
+        writer: Box<dyn ResponseWriter + 'c>,
     ) -> Result<(), Status>
     where
         &'a Bump: 'c,
@@ -126,7 +127,7 @@ struct PointEchoGlobalToBump<'b> {
     bump: &'b Bump,
 }
 
-impl<'b> RoutedService<Global> for PointEchoGlobalToBump<'b> {
+impl<'b> Service<Global> for PointEchoGlobalToBump<'b> {
     fn handles_path(&self, path: &str) -> bool {
         path == ECHO_PATH
     }
@@ -137,7 +138,7 @@ impl<'b> RoutedService<Global> for PointEchoGlobalToBump<'b> {
         request_alloc: Global,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'c>,
+        writer: Box<dyn ResponseWriter + 'c>,
     ) -> Result<(), Status>
     where
         Global: 'c,
@@ -163,7 +164,7 @@ impl<'b> RoutedService<Global> for PointEchoGlobalToBump<'b> {
 
 struct RejectingEcho;
 
-impl RoutedService<Global> for RejectingEcho {
+impl Service<Global> for RejectingEcho {
     fn handles_path(&self, path: &str) -> bool {
         path == ECHO_PATH
     }
@@ -174,7 +175,7 @@ impl RoutedService<Global> for RejectingEcho {
         request_alloc: Global,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'c>,
+        writer: Box<dyn ResponseWriter + 'c>,
     ) -> Result<(), Status>
     where
         Global: 'c,
@@ -329,7 +330,7 @@ fn request_alloc_matches_framework_global() {
         seen: Rc<Cell<Option<usize>>>,
     }
 
-    impl RoutedService<Global> for CaptureSize {
+    impl Service<Global> for CaptureSize {
         fn handles_path(&self, path: &str) -> bool {
             path == ECHO_PATH
         }
@@ -340,7 +341,7 @@ fn request_alloc_matches_framework_global() {
             request_alloc: Global,
             metadata: Metadata,
             chunks: ByteChunkStream,
-            writer: Box<dyn GrpcWrite + 'c>,
+            writer: Box<dyn ResponseWriter + 'c>,
         ) -> Result<(), Status>
         where
             Global: 'c,
@@ -384,7 +385,7 @@ fn request_alloc_matches_bump_ref() {
         same: Rc<Cell<bool>>,
     }
 
-    impl<'a> RoutedService<&'a Bump> for CapturePtr<'a> {
+    impl<'a> Service<&'a Bump> for CapturePtr<'a> {
         fn handles_path(&self, path: &str) -> bool {
             path == ECHO_PATH
         }
@@ -395,7 +396,7 @@ fn request_alloc_matches_bump_ref() {
             request_alloc: &'a Bump,
             metadata: Metadata,
             chunks: ByteChunkStream,
-            writer: Box<dyn GrpcWrite + 'c>,
+            writer: Box<dyn ResponseWriter + 'c>,
         ) -> Result<(), Status>
         where
             &'a Bump: 'c,
@@ -469,7 +470,7 @@ fn bump_unary_on_calling_thread_without_send_bound() {
         value: i32,
     }
 
-    impl<'a> RoutedService<&'a Bump> for NotSendEcho {
+    impl<'a> Service<&'a Bump> for NotSendEcho {
         fn handles_path(&self, path: &str) -> bool {
             path == ECHO_PATH
         }
@@ -480,7 +481,7 @@ fn bump_unary_on_calling_thread_without_send_bound() {
             request_alloc: &'a Bump,
             metadata: Metadata,
             chunks: ByteChunkStream,
-            writer: Box<dyn GrpcWrite + 'c>,
+            writer: Box<dyn ResponseWriter + 'c>,
         ) -> Result<(), Status>
         where
             &'a Bump: 'c,
@@ -536,15 +537,15 @@ fn client_request_new_helper_global() {
 
 #[test]
 fn serve_mock_incoming_writes_trailers() {
-    /// Test-only in-memory [`UnaryIncoming`] (no TCP); captures the response.
+    /// Test-only in-memory [`BufferedIncoming`] (no TCP); captures the response.
     struct MockIncoming<'a> {
         path: String,
         metadata: Metadata,
         body: Bytes,
-        captured: &'a mut Option<UnaryOutcome>,
+        captured: &'a mut Option<CallOutcome>,
     }
 
-    impl UnaryIncoming for MockIncoming<'_> {
+    impl BufferedIncoming for MockIncoming<'_> {
         type Error = ();
 
         fn path(&self) -> &str {
@@ -559,7 +560,7 @@ fn serve_mock_incoming_writes_trailers() {
             &self.body
         }
 
-        fn respond(self, outcome: UnaryOutcome) -> Result<(), Self::Error> {
+        fn respond(self, outcome: CallOutcome) -> Result<(), Self::Error> {
             *self.captured = Some(outcome);
             Ok(())
         }
@@ -607,7 +608,7 @@ fn server_new_and_default_global_builder() {
     let reply = Point::<Global>::decode(decode_frame(&out.body).unwrap()).unwrap();
     assert_eq!((reply.x(), reply.y()), (13, 14));
 
-    // Builder without calling `request_allocator(Global)` explicitly.
+    // ServerBuilder without calling `request_allocator(Global)` explicitly.
     let custom_limit = 1024;
     let server = Server::builder()
         .max_decoding_message_size(custom_limit)
@@ -619,7 +620,7 @@ fn server_new_and_default_global_builder() {
     let reply = Point::<Global>::decode(decode_frame(&out.body).unwrap()).unwrap();
     assert_eq!((reply.x(), reply.y()), (13, 14));
 
-    // `Builder::local()` and `request_allocator(&bump)` compose in either order.
+    // `ServerBuilder::local()` and `request_allocator(&bump)` compose in either order.
     let bump = Bump::new();
     let bump_server = Server::builder()
         .local()
@@ -639,7 +640,7 @@ struct PointScaleService {
     factor: i32,
 }
 
-impl<AReq> RoutedService<AReq> for PointScaleService
+impl<AReq> Service<AReq> for PointScaleService
 where
     AReq: Allocator + Clone,
 {
@@ -653,7 +654,7 @@ where
         request_alloc: AReq,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'c>,
+        writer: Box<dyn ResponseWriter + 'c>,
     ) -> Result<(), Status>
     where
         AReq: 'c,
@@ -682,7 +683,7 @@ where
 
 struct PointNegateService;
 
-impl<AReq> RoutedService<AReq> for PointNegateService
+impl<AReq> Service<AReq> for PointNegateService
 where
     AReq: Allocator + Clone,
 {
@@ -696,7 +697,7 @@ where
         request_alloc: AReq,
         metadata: Metadata,
         chunks: ByteChunkStream,
-        writer: Box<dyn GrpcWrite + 'c>,
+        writer: Box<dyn ResponseWriter + 'c>,
     ) -> Result<(), Status>
     where
         AReq: 'c,

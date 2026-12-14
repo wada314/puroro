@@ -1,7 +1,7 @@
 //! Feature `h2` adapter: TCP / `h2` crate → open-stream [`Server`] dispatch.
 
-use super::conn_mux::serve_connection;
-use super::error::H2Error;
+use super::conn_mux;
+use super::error::Error;
 use crate::server::Server;
 use crate::service::DynService;
 use ::allocator_api2::alloc::Allocator;
@@ -21,8 +21,8 @@ use ::tokio::runtime;
 /// the `Server` can be shared across worker threads via `Arc`.
 ///
 /// For `!Send` allocators or local services, accept TCP yourself on a
-/// current-thread runtime and call [`serve_h2_connection`].
-pub async fn serve_h2<AReq, S>(server: Server<AReq, S>, addr: SocketAddr) -> Result<(), H2Error>
+/// current-thread runtime and call [`serve_connection`].
+pub async fn serve<AReq, S>(server: Server<AReq, S>, addr: SocketAddr) -> Result<(), Error>
 where
     AReq: Allocator + Clone + Send + Sync + 'static,
     S: DynService<AReq> + Send + Sync + ?Sized + 'static,
@@ -41,7 +41,7 @@ where
                 }
             };
             rt.block_on(async move {
-                if let Err(e) = serve_h2_connection(&server, tcp).await {
+                if let Err(e) = serve_connection(&server, tcp).await {
                     ::std::eprintln!("puroro-rpc h2 connection error: {e}");
                 }
             });
@@ -55,13 +55,13 @@ where
 /// this task. Concurrent streams are multiplexed in-process — request DATA is
 /// fed while handler futures run, so one open bidi does not freeze the accept
 /// loop.
-pub async fn serve_h2_connection<AReq, S>(
+pub async fn serve_connection<AReq, S>(
     server: &Server<AReq, S>,
     tcp: TcpStream,
-) -> Result<(), H2Error>
+) -> Result<(), Error>
 where
     AReq: Allocator + Clone,
     S: DynService<AReq> + ?Sized,
 {
-    serve_connection(server, tcp).await
+    conn_mux::serve_connection(server, tcp).await
 }
