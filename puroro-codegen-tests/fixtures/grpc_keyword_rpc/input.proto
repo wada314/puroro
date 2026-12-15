@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package keywordrpc;
+
+message EchoRequest {
+  string value = 1;
+}
+
+message EchoReply {
+  string value = 1;
+}
+
+service KeywordService {
+  rpc Match(EchoRequest) returns (EchoReply);
+  rpc Type(EchoRequest) returns (stream EchoReply);
+  rpc Async(stream EchoRequest) returns (EchoReply);
+  rpc For(stream EchoRequest) returns (stream EchoReply);
+  rpc Gen(EchoRequest) returns (EchoReply);
+}
+
+// Lowercase keyword service name exercises trait raw-ident escaping (`pub trait r#match`).
+service match {
+  rpc Mod(EchoRequest) returns (EchoReply);
+}

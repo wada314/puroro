@@ -318,7 +318,7 @@ pub fn generate(request: &CodegenRequest) -> Result<CodeGeneratorResponse> {
             options.lazy,
             tonic_emit,
             options.rpc,
-        )?);
+        )?)?;
     }
 
     let file_descriptor_set = encode_file_descriptor_set(&request.proto_file_raw)?;
@@ -1702,6 +1702,456 @@ mod tests {
         assert!(
             err.to_string().contains("service name"),
             "expected service-name error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn rpc_keyword_service_and_method_names_escape_and_preserve_paths() {
+        let req = ProtoFqn::parse(".keywordrpc.EchoRequest");
+        let resp = ProtoFqn::parse(".keywordrpc.EchoReply");
+        let mut request = desc::request(vec![ProtoFile {
+            messages: vec![
+                MessageDesc {
+                    fields: vec![desc::field("value", 1, FieldType::String)],
+                    ..desc::message("EchoRequest")
+                },
+                MessageDesc {
+                    fields: vec![desc::field("value", 1, FieldType::String)],
+                    ..desc::message("EchoReply")
+                },
+            ],
+            services: vec![
+                desc::service(
+                    "KeywordService",
+                    vec![
+                        desc::method("Match", req.clone(), resp.clone()),
+                        MethodDesc {
+                            server_streaming: true,
+                            ..desc::method("Type", req.clone(), resp.clone())
+                        },
+                        MethodDesc {
+                            client_streaming: true,
+                            ..desc::method("Async", req.clone(), resp.clone())
+                        },
+                        MethodDesc {
+                            client_streaming: true,
+                            server_streaming: true,
+                            ..desc::method("For", req.clone(), resp.clone())
+                        },
+                        desc::method("Gen", req.clone(), resp.clone()),
+                    ],
+                ),
+                desc::service("match", vec![desc::method("Mod", req, resp)]),
+            ],
+            ..desc::proto_file("keyword.proto", "keywordrpc")
+        }]);
+        request.meta.parameter = Some("tonic=false,rpc=true".into());
+
+        let response = generate(&request).expect("generate keyword rpc");
+        let lib = response
+            .files
+            .iter()
+            .find(|f| f.name == "lib.rs")
+            .expect("lib.rs");
+
+        // Escaped Rust identifiers.
+        assert!(
+            lib.content
+                .contains("pub trait r#match<AReq, AResp = AReq>"),
+            "keyword service trait should be raw-escaped: {}",
+            lib.content
+        );
+        assert!(
+            lib.content.contains("pub mod match_server"),
+            "keyword service server module should be emitted: {}",
+            lib.content
+        );
+        assert!(
+            lib.content.contains("pub mod match_client"),
+            "keyword service client module should be emitted: {}",
+            lib.content
+        );
+        for method in ["r#match", "r#type", "r#async", "r#for", "r#gen", "r#mod"] {
+            assert!(
+                lib.content.contains(&format!("async fn {method}")),
+                "expected escaped method `async fn {method}`: {}",
+                lib.content
+            );
+            assert!(
+                lib.content
+                    .contains(&format!("self.inner.{method}(request)")),
+                "expected escaped dispatch `self.inner.{method}(request)`: {}",
+                lib.content
+            );
+        }
+
+        // Unescaped wire service names and gRPC paths.
+        assert!(
+            lib.content
+                .contains("pub const SERVICE_NAME: &'static str = \"keywordrpc.match\""),
+            "SERVICE_NAME should stay unescaped: {}",
+            lib.content
+        );
+        for path in [
+            "\"/keywordrpc.KeywordService/Match\"",
+            "\"/keywordrpc.KeywordService/Type\"",
+            "\"/keywordrpc.KeywordService/Async\"",
+            "\"/keywordrpc.KeywordService/For\"",
+            "\"/keywordrpc.KeywordService/Gen\"",
+            "\"/keywordrpc.match/Mod\"",
+        ] {
+            assert!(
+                lib.content.contains(path),
+                "expected unescaped wire path {path}: {}",
+                lib.content
+            );
+        }
+    }
+
+    #[test]
+    fn tonic_keyword_service_and_method_names_escape_and_preserve_paths() {
+        let req = ProtoFqn::parse(".keywordrpc.EchoRequest");
+        let resp = ProtoFqn::parse(".keywordrpc.EchoReply");
+        let mut request = desc::request(vec![ProtoFile {
+            messages: vec![
+                MessageDesc {
+                    fields: vec![desc::field("value", 1, FieldType::String)],
+                    ..desc::message("EchoRequest")
+                },
+                MessageDesc {
+                    fields: vec![desc::field("value", 1, FieldType::String)],
+                    ..desc::message("EchoReply")
+                },
+            ],
+            services: vec![
+                desc::service(
+                    "KeywordService",
+                    vec![
+                        desc::method("Match", req.clone(), resp.clone()),
+                        MethodDesc {
+                            server_streaming: true,
+                            ..desc::method("Type", req.clone(), resp.clone())
+                        },
+                        MethodDesc {
+                            client_streaming: true,
+                            ..desc::method("Async", req.clone(), resp.clone())
+                        },
+                        MethodDesc {
+                            client_streaming: true,
+                            server_streaming: true,
+                            ..desc::method("For", req.clone(), resp.clone())
+                        },
+                        desc::method("Gen", req.clone(), resp.clone()),
+                    ],
+                ),
+                desc::service("match", vec![desc::method("Mod", req, resp)]),
+            ],
+            ..desc::proto_file("keyword.proto", "keywordrpc")
+        }]);
+        // Exercise default tonic=true together with rpc=true.
+        request.meta.parameter = Some("rpc=true".into());
+
+        let response = generate(&request).expect("generate keyword tonic + rpc");
+        let lib = response
+            .files
+            .iter()
+            .find(|f| f.name == "lib.rs")
+            .expect("lib.rs");
+
+        assert!(lib.content.contains("pub mod tonic"), "{}", lib.content);
+        assert!(lib.content.contains("pub mod rpc"), "{}", lib.content);
+        assert!(
+            lib.content.contains("pub trait r#match:"),
+            "tonic keyword service trait should be raw-escaped: {}",
+            lib.content
+        );
+        for method in ["r#match", "r#type", "r#async", "r#for", "r#gen", "r#mod"] {
+            assert!(
+                lib.content.contains(&format!("async fn {method}(")),
+                "expected escaped method `async fn {method}`: {}",
+                lib.content
+            );
+        }
+        assert!(
+            lib.content
+                .contains("pub const SERVICE_NAME: &str = \"keywordrpc.match\";"),
+            "tonic SERVICE_NAME should stay unescaped: {}",
+            lib.content
+        );
+        for path in [
+            "\"/keywordrpc.KeywordService/Match\"",
+            "\"/keywordrpc.KeywordService/Type\"",
+            "\"/keywordrpc.KeywordService/Async\"",
+            "\"/keywordrpc.KeywordService/For\"",
+            "\"/keywordrpc.KeywordService/Gen\"",
+            "\"/keywordrpc.match/Mod\"",
+        ] {
+            assert!(
+                lib.content.contains(path),
+                "expected unescaped wire path {path}: {}",
+                lib.content
+            );
+        }
+    }
+
+    #[test]
+    fn rpc_non_raw_keyword_and_invalid_derived_names_return_codegen_error() {
+        let make_req = |param: &str, service_name: &str, method_name: &str| {
+            let mut request = desc::request(vec![ProtoFile {
+                messages: vec![
+                    MessageDesc {
+                        fields: vec![desc::field("value", 1, FieldType::String)],
+                        ..desc::message("Req")
+                    },
+                    MessageDesc {
+                        fields: vec![desc::field("value", 1, FieldType::String)],
+                        ..desc::message("Resp")
+                    },
+                ],
+                services: vec![desc::service(
+                    service_name,
+                    vec![desc::method(
+                        method_name,
+                        ProtoFqn::parse(".pkg.Req"),
+                        ProtoFqn::parse(".pkg.Resp"),
+                    )],
+                )],
+                ..desc::proto_file("bad.proto", "pkg")
+            }]);
+            request.meta.parameter = Some(param.into());
+            request
+        };
+
+        for param in ["tonic=false,rpc=true", "rpc=false"] {
+            for bad_service in ["self", "Self", "super", "crate", "_", "_2foo", "bad-name"] {
+                let err = generate(&make_req(param, bad_service, "Call"))
+                    .expect_err(&format!("service `{bad_service}` ({param}) should fail"));
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("service name") && msg.contains(bad_service),
+                    "unexpected error for service `{bad_service}` ({param}): {msg}"
+                );
+            }
+
+            for bad_method in [
+                "Self",
+                "self",
+                "_self",
+                "Super",
+                "Crate",
+                "_",
+                "__",
+                "_2foo",
+                "bad-method",
+            ] {
+                let err = generate(&make_req(param, "Svc", bad_method))
+                    .expect_err(&format!("method `{bad_method}` ({param}) should fail"));
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("method name") && msg.contains(bad_method),
+                    "unexpected error for method `{bad_method}` ({param}): {msg}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn non_rpc_unusable_identifiers_return_codegen_error() {
+        // Invalid or non-raw-keyword package segments.
+        for bad_pkg in ["self", "super", "crate", "Self", "_", "a.self", "bad-pkg"] {
+            let request = desc::request(vec![ProtoFile {
+                messages: vec![desc::message("OkMsg")],
+                ..desc::proto_file("p.proto", bad_pkg)
+            }]);
+            let err = generate(&request).expect_err(&format!("package `{bad_pkg}` should fail"));
+            assert!(
+                err.to_string().contains("package segment"),
+                "unexpected error for package `{bad_pkg}`: {err}"
+            );
+        }
+
+        // Invalid or non-raw-keyword message names (including derived companion modules).
+        for bad_msg in [
+            "self", "Self", "super", "crate", "Super", "Crate", "_self", "SELF", "_", "__", "_2foo",
+        ] {
+            let request = desc::request(vec![ProtoFile {
+                messages: vec![desc::message(bad_msg)],
+                ..desc::proto_file("m.proto", "")
+            }]);
+            let err = generate(&request).expect_err(&format!("message `{bad_msg}` should fail"));
+            assert!(
+                err.to_string().contains("message name") && err.to_string().contains(bad_msg),
+                "unexpected error for message `{bad_msg}`: {err}"
+            );
+        }
+
+        // Invalid or non-raw-keyword enum names and values.
+        for bad_enum in ["self", "Self", "super", "crate", "_"] {
+            let request = desc::request(vec![ProtoFile {
+                enums: vec![desc::enumeration(
+                    bad_enum,
+                    vec![desc::enum_value("ZERO", 0)],
+                )],
+                ..desc::proto_file("e.proto", "")
+            }]);
+            let err = generate(&request).expect_err(&format!("enum `{bad_enum}` should fail"));
+            assert!(
+                err.to_string().contains("enum name") && err.to_string().contains(bad_enum),
+                "unexpected error for enum `{bad_enum}`: {err}"
+            );
+        }
+        for bad_val in ["self", "Self", "super", "crate", "_"] {
+            let request = desc::request(vec![ProtoFile {
+                enums: vec![desc::enumeration(
+                    "Status",
+                    vec![desc::enum_value(bad_val, 0)],
+                )],
+                ..desc::proto_file("e.proto", "")
+            }]);
+            let err = generate(&request).expect_err(&format!("enum value `{bad_val}` should fail"));
+            assert!(
+                err.to_string().contains(bad_val),
+                "unexpected error for enum value `{bad_val}`: {err}"
+            );
+        }
+
+        // Invalid or non-raw-keyword field names and derived layout / default markers.
+        for bad_field in ["self", "Self", "super", "crate", "_"] {
+            let request = desc::request(vec![ProtoFile {
+                messages: vec![MessageDesc {
+                    fields: vec![desc::field(bad_field, 1, FieldType::Int32)],
+                    ..desc::message("Holder")
+                }],
+                ..desc::proto_file("f.proto", "")
+            }]);
+            let err = generate(&request).expect_err(&format!("field `{bad_field}` should fail"));
+            assert!(
+                err.to_string().contains("field name") && err.to_string().contains(bad_field),
+                "unexpected error for field `{bad_field}`: {err}"
+            );
+        }
+        // `_2foo` produces `2fooLen` layout assoc for a string field -> Codegen error.
+        {
+            let request = desc::request(vec![ProtoFile {
+                messages: vec![MessageDesc {
+                    fields: vec![desc::field("_2foo", 1, FieldType::String)],
+                    ..desc::message("Holder")
+                }],
+                ..desc::proto_file("f.proto", "")
+            }]);
+            let err = generate(&request).expect_err("`_2foo` string field should fail");
+            assert!(
+                err.to_string().contains("_2foo") && err.to_string().contains("2fooLen"),
+                "unexpected error for `_2foo` string field: {err}"
+            );
+        }
+        // `_2foo` with custom default produces `2fooDefault` -> Codegen error.
+        {
+            use crate::descriptor::Syntax;
+            let mut field = desc::field("_2foo", 1, FieldType::Int32);
+            field.default_value = Some("7".into());
+            let request = desc::request(vec![ProtoFile {
+                syntax: Syntax::Proto2,
+                messages: vec![MessageDesc {
+                    fields: vec![field],
+                    ..desc::message("Holder")
+                }],
+                ..desc::proto_file("f.proto", "")
+            }]);
+            let err = generate(&request).expect_err("`_2foo` custom default should fail");
+            assert!(
+                err.to_string().contains("_2foo") && err.to_string().contains("2fooDefault"),
+                "unexpected error for `_2foo` custom default: {err}"
+            );
+        }
+
+        // Invalid or non-raw-keyword oneof and oneof variant names.
+        use crate::descriptor::{Comments, OneofDesc};
+        for bad_oneof in [
+            "self", "Self", "super", "crate", "_self", "SELF", "_", "__", "_2foo",
+        ] {
+            let mut variant = desc::field("ok", 1, FieldType::Int32);
+            variant.oneof_index = Some(0);
+            let request = desc::request(vec![ProtoFile {
+                messages: vec![MessageDesc {
+                    fields: vec![variant],
+                    oneofs: vec![OneofDesc {
+                        name: bad_oneof.into(),
+                        comments: Comments::default(),
+                    }],
+                    ..desc::message("Holder")
+                }],
+                ..desc::proto_file("o.proto", "")
+            }]);
+            let err = generate(&request).expect_err(&format!("oneof `{bad_oneof}` should fail"));
+            assert!(
+                err.to_string().contains("oneof name") && err.to_string().contains(bad_oneof),
+                "unexpected error for oneof `{bad_oneof}`: {err}"
+            );
+        }
+        for bad_var in [
+            "self", "Self", "super", "crate", "_self", "SELF", "_", "__", "_2foo",
+        ] {
+            let mut variant = desc::field(bad_var, 1, FieldType::Int32);
+            variant.oneof_index = Some(0);
+            let request = desc::request(vec![ProtoFile {
+                messages: vec![MessageDesc {
+                    fields: vec![variant],
+                    oneofs: vec![OneofDesc {
+                        name: "choice".into(),
+                        comments: Comments::default(),
+                    }],
+                    ..desc::message("Holder")
+                }],
+                ..desc::proto_file("o.proto", "")
+            }]);
+            let err =
+                generate(&request).expect_err(&format!("oneof variant `{bad_var}` should fail"));
+            assert!(
+                err.to_string().contains("oneof variant name") && err.to_string().contains(bad_var),
+                "unexpected error for oneof variant `{bad_var}`: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn keyword_package_and_enum_values_escape_cleanly() {
+        let request = desc::request(vec![ProtoFile {
+            enums: vec![desc::enumeration(
+                "Kind",
+                vec![
+                    desc::enum_value("KIND_type", 0),
+                    desc::enum_value("KIND_self", 1),
+                ],
+            )],
+            messages: vec![MessageDesc {
+                fields: vec![FieldDesc {
+                    type_name: Some(ProtoFqn::parse(".type.match.Kind")),
+                    ..desc::field("kind", 1, FieldType::Enum)
+                }],
+                ..desc::message("Item")
+            }],
+            ..desc::proto_file("kw.proto", "type.match")
+        }]);
+        let response = generate(&request).expect("generate keyword package & enum values");
+        let lib = response
+            .files
+            .iter()
+            .find(|f| f.name == "lib.rs")
+            .expect("lib.rs");
+        assert!(lib.content.contains("pub mod r#type"), "{}", lib.content);
+        assert!(lib.content.contains("pub mod r#match"), "{}", lib.content);
+        assert!(
+            lib.content.contains("pub const r#type: Self = Self(0i32);"),
+            "{}",
+            lib.content
+        );
+        // `KIND_self` strips to non-raw `self`, so it falls back to full `KIND_self`.
+        assert!(
+            lib.content
+                .contains("pub const KIND_self: Self = Self(1i32);"),
+            "{}",
+            lib.content
         );
     }
 

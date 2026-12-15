@@ -50,6 +50,12 @@ implement them as independent, parallel PRs.
   `SERVICE_NAME` / `handles_path` on `{Service}Server`.
 - **E8 (#213):** Updated stale pre-async module docstring in
   `puroro-rpc/src/unary.rs`.
+- **E7 (#214):** Routed generated RPC service / module / type / method identifiers in
+  `protoc-gen-puroro/src/emit/service_rpc.rs` through fallible
+  `try_escape_ident` (raw-escaping Rust keywords while keeping wire
+  `SERVICE_NAME` and gRPC paths unescaped, and returning `Error::Codegen` for
+  non-raw keywords `self`/`Self`/`super`/`crate`, `_`, or invalid derived
+  identifiers), with unit tests and the `grpc_keyword_rpc` codegen fixture.
 
 ---
 
@@ -136,22 +142,6 @@ implement them as independent, parallel PRs.
 - **Tests:** Loopback tests in `puroro-rpc/tests/` covering `tokio::io::duplex`
   (Global and `&Bump`) and clean exit on shutdown signal.
 
-### E7. Rust keyword escaping in generated RPC service/method names
-
-- **Problem:** `protoc-gen-puroro/src/emit/service_rpc.rs` builds method idents
-  via `format_ident!("{}", to_snake_case(method.name()))` without calling
-  `escape_ident`, so proto methods like `rpc Match(...)` or `rpc Type(...)`
-  produce invalid Rust identifiers.
-- **Primary files:**
-  - `protoc-gen-puroro/src/emit/service_rpc.rs`
-  - `puroro-codegen-tests` (fixture or unit test in `protoc-gen-puroro`)
-- **Changes:**
-  - Route generated method / module / type identifiers through `escape_ident`
-    (matching the rest of `protoc-gen-puroro/src/emit/`).
-  - Keep wire gRPC path strings (`/{package}.{Service}/{Method}`) unescaped.
-- **Tests:** Codegen test with keyword RPC method names (e.g. `Match`, `Type`,
-  `Async`) verifying both compilation and gRPC path dispatch.
-
 ---
 
 ## Parallelization and file-conflict matrix
@@ -161,5 +151,4 @@ implemented and merged in parallel with zero merge conflicts:
 
 | Group | Items | Touched files |
 |---|---|---|
-| Fully disjoint (run in parallel freely) | **E2**, **E4**, **E6** | `status.rs` / `metadata.rs` / `h2.rs`+`h2/server.rs`+`h2/conn_mux.rs` |
-| Shared codegen (`service_rpc.rs`) | **E1**, **E7** | Both touch `protoc-gen-puroro/src/emit/service_rpc.rs`. Implement sequentially or rebase after the first lands. |
+| Fully disjoint (run in parallel freely) | **E1**, **E2**, **E4**, **E6** | `service_rpc.rs` / `status.rs` / `metadata.rs` / `h2.rs`+`h2/server.rs`+`h2/conn_mux.rs` |

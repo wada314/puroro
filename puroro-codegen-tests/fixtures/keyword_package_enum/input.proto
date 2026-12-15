@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package type.match;
+
+enum Kind {
+  KIND_type = 0;
+  KIND_self = 1;
+}
+
+enum match {
+  MATCH_UNSPECIFIED = 0;
+}
+
+message Item {
+  Kind kind = 1;
+  match mode = 2;
+}

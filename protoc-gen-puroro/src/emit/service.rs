@@ -7,7 +7,7 @@
 //! Callers wrap the returned modules under `pub mod tonic { … }` and glob
 //! re-export their contents into the package module.
 
-use super::ident::is_simple_ident;
+use super::ident::{IdentKind, is_simple_ident};
 use super::type_path::fqn_to_message_root_path;
 use crate::case::to_snake_case;
 use crate::error::{Error, Result};
@@ -15,7 +15,7 @@ use crate::module_tree::layout::nested_root_alias;
 use crate::resolved::{Method, Service};
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
-use ::syn::{Item, ItemMod, parse2};
+use ::syn::{Item, ItemMod, parse_quote, parse2};
 use ::tonic_build::{CodeGenBuilder, Method as TonicMethodTrait, Service as TonicServiceTrait};
 
 const CODEC_PATH: &str = "::puroro::tonic::PuroroCodec";
@@ -30,7 +30,7 @@ struct TonicServiceSpec {
 }
 
 struct TonicMethodSpec {
-    /// Rust fn name (`say_hello`).
+    /// Rust fn name (`say_hello` or `r#match`).
     name: String,
     /// Proto RPC name (`SayHello`).
     identifier: String,
@@ -43,18 +43,17 @@ struct TonicMethodSpec {
 
 impl TonicServiceSpec {
     fn from_resolved(service: &Service<'_>, package: &str) -> Result<Self> {
-        if !is_simple_ident(service.name()) {
-            return Err(Error::Codegen(format!(
-                "cannot use service name `{}` as a Rust identifier",
-                service.name()
-            )));
-        }
+        let svc = IdentKind::Service.of(service.name());
+        let service_ident = svc.to_ident()?;
+        let snake = to_snake_case(service.name());
+        svc.derive_ident(&format!("{snake}_server"))?;
+        svc.derive_ident(&format!("{snake}_client"))?;
         let methods = service
             .methods()
             .map(|m| TonicMethodSpec::from_resolved(m))
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
-            name: service.name().to_owned(),
+            name: service_ident.to_string(),
             package: package.to_owned(),
             identifier: service.name().to_owned(),
             methods,
@@ -67,10 +66,12 @@ impl TonicMethodSpec {
     fn from_resolved(method: &Method<'_>) -> Result<Self> {
         if !is_simple_ident(method.name()) {
             return Err(Error::Codegen(format!(
-                "cannot use method name `{}` as a Rust identifier",
+                "cannot use method name `{}` as a Rust identifier: not a valid ASCII Rust identifier",
                 method.name()
             )));
         }
+        let snake = to_snake_case(method.name());
+        let fn_name = IdentKind::Method.of(method.name()).derive_ident(&snake)?;
         let request = {
             let path = fqn_to_message_root_path(method.input())?;
             quote! { #path }
@@ -80,7 +81,7 @@ impl TonicMethodSpec {
             quote! { #path }
         };
         Ok(Self {
-            name: to_snake_case(method.name()),
+            name: fn_name.to_string(),
             identifier: method.name().to_owned(),
             client_streaming: method.client_streaming(),
             server_streaming: method.server_streaming(),
@@ -206,6 +207,9 @@ fn wrap_tonic_module(tokens: TokenStream, kind: &str, service_name: &str) -> Res
         )));
     }
     let mut module = mods.pop().expect("len checked");
+    module
+        .attrs
+        .push(parse_quote!(#[allow(non_camel_case_types)]));
     let name = module.ident.clone();
     match &mut module.content {
         Some((_, items)) => {

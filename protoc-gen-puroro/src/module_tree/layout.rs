@@ -207,7 +207,7 @@ mod tests {
         };
         forest.root_mut().append_inner_attrs(file.attrs);
 
-        let parent = forest.ensure_package("");
+        let parent = forest.ensure_package("").unwrap();
         parent.append_items([parse_quote! {
             pub struct Empty;
         }]);
@@ -239,7 +239,7 @@ mod tests {
     #[test]
     fn root_module_named_puroro_is_rejected() {
         let mut forest = ModuleForest::new();
-        forest.ensure_package("puroro");
+        forest.ensure_package("puroro").unwrap();
         let err = render(
             &forest,
             &ModuleLayout::SingleFile {
@@ -254,7 +254,7 @@ mod tests {
     #[test]
     fn root_module_named_descriptors_is_rejected() {
         let mut forest = ModuleForest::new();
-        forest.ensure_package("descriptors");
+        forest.ensure_package("descriptors").unwrap();
         let err = render(
             &forest,
             &ModuleLayout::SingleFile {
@@ -270,7 +270,7 @@ mod tests {
     #[test]
     fn nested_module_named_puroro_is_allowed() {
         let mut forest = ModuleForest::new();
-        forest.ensure_package("shop.puroro");
+        forest.ensure_package("shop.puroro").unwrap();
         render(
             &forest,
             &ModuleLayout::SingleFile {
@@ -284,7 +284,7 @@ mod tests {
     #[test]
     fn nested_module_named_descriptors_is_allowed() {
         let mut forest = ModuleForest::new();
-        forest.ensure_package("shop.descriptors");
+        forest.ensure_package("shop.descriptors").unwrap();
         render(
             &forest,
             &ModuleLayout::SingleFile {
@@ -298,11 +298,11 @@ mod tests {
     #[test]
     fn single_file_nests_package_modules() {
         let mut forest = ModuleForest::new();
-        let parent = forest.ensure_package("example");
+        let parent = forest.ensure_package("example").unwrap();
         parent.append_items([parse_quote! {
             pub struct Status(pub i32);
         }]);
-        let mod_name = type_name_to_module_ident("Task");
+        let mod_name = type_name_to_module_ident("Task").unwrap();
         parent.append_items([parse_quote! {
             pub struct Task;
         }]);
@@ -323,11 +323,11 @@ mod tests {
     #[test]
     fn nested_module_can_name_peer_via_self_root() {
         let mut forest = ModuleForest::new();
-        let parent = forest.ensure_package("example");
+        let parent = forest.ensure_package("example").unwrap();
         parent.append_items([parse_quote! {
             pub struct Address;
         }]);
-        let task = parent.get_or_insert_child(type_name_to_module_ident("Task"));
+        let task = parent.get_or_insert_child(type_name_to_module_ident("Task").unwrap());
         // Simulate a cross-type reference the way real codegen will emit it.
         task.append_items([parse_quote! {
             pub type Assignee = self::_root::example::Address;

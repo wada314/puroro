@@ -1,11 +1,10 @@
 //! Map protobuf FQNs to generated Rust paths via `self::_root::…`.
 
-use super::ident::{escape_ident, is_simple_ident};
+use super::ident::{IdentKind, try_escape_ident};
 use crate::descriptor::ProtoFqn;
 use crate::error::{Error, Result};
 use crate::module_tree::type_name_to_module_ident;
 use crate::resolved::{Enum, Message};
-use ::quote::format_ident;
 use ::syn::parse_quote;
 use ::syn::{Path, PathSegment};
 
@@ -17,11 +16,19 @@ pub fn fqn_to_root_path(fqn: &ProtoFqn) -> Result<Path> {
     let (package_segments, type_name) = split_fqn_file_level(fqn)?;
     let mut path = root_path();
     for seg in package_segments {
-        path.segments
-            .push(PathSegment::from(format_ident!("{}", seg)));
+        let ident = try_escape_ident(seg).map_err(|reason| {
+            Error::Codegen(format!(
+                "cannot use package segment `{seg}` in `{fqn}` as a Rust identifier: {reason}"
+            ))
+        })?;
+        path.segments.push(PathSegment::from(ident));
     }
-    path.segments
-        .push(PathSegment::from(escape_ident(type_name)));
+    let type_ident = try_escape_ident(type_name).map_err(|reason| {
+        Error::Codegen(format!(
+            "cannot use type name `{type_name}` in `{fqn}` as a Rust identifier: {reason}"
+        ))
+    })?;
+    path.segments.push(PathSegment::from(type_ident));
     Ok(path)
 }
 
@@ -34,8 +41,8 @@ pub fn fqn_to_enum_root_path<'a>(enumeration: &'a Enum<'a>) -> Result<Path> {
         None => fqn_to_root_path(enumeration.fqn()),
         Some(parent) => {
             let mut path = message_module_path(parent)?;
-            path.segments
-                .push(PathSegment::from(escape_ident(enumeration.name())));
+            let ident = IdentKind::Enum.of(enumeration.name()).to_ident()?;
+            path.segments.push(PathSegment::from(ident));
             Ok(path)
         }
     }
@@ -47,8 +54,8 @@ pub fn fqn_to_enum_root_path<'a>(enumeration: &'a Enum<'a>) -> Result<Path> {
 /// - `.demo.Outer.Inner` → `self::_root::demo::outer::Inner`
 pub fn fqn_to_message_root_path<'a>(message: &'a Message<'a>) -> Result<Path> {
     let mut path = parent_module_path(message)?;
-    path.segments
-        .push(PathSegment::from(escape_ident(message.name())));
+    let ident = IdentKind::Message.of(message.name()).to_ident()?;
+    path.segments.push(PathSegment::from(ident));
     Ok(path)
 }
 
@@ -58,8 +65,10 @@ pub fn fqn_to_message_lazy_path<'a>(message: &'a Message<'a>) -> Result<Path> {
 }
 
 fn message_sibling_path<'a>(message: &'a Message<'a>, suffix: &str) -> Result<Path> {
+    let msg = IdentKind::Message.of(message.name());
+    msg.to_ident()?;
     let mut path = parent_module_path(message)?;
-    let ident = format_ident!("{}{suffix}", message.name());
+    let ident = msg.derive_ident(&format!("{}{suffix}", message.name()))?;
     path.segments.push(PathSegment::from(ident));
     Ok(path)
 }
@@ -83,27 +92,21 @@ fn parent_module_path<'a>(message: &'a Message<'a>) -> Result<Path> {
 fn message_module_path<'a>(message: &'a Message<'a>) -> Result<Path> {
     let mut path = parent_module_path(message)?;
     let name = message.name();
-    if !is_simple_ident(name) {
-        return Err(Error::Codegen(format!(
-            "cannot use message name `{name}` in `{}` as a Rust identifier",
-            message.fqn()
-        )));
-    }
+    IdentKind::Message.of(name).to_ident()?;
     path.segments
-        .push(PathSegment::from(type_name_to_module_ident(name)));
+        .push(PathSegment::from(type_name_to_module_ident(name)?));
     Ok(path)
 }
 
 fn module_path_from_package(package: Vec<&str>, fqn: &str) -> Result<Path> {
     let mut path = root_path();
     for seg in package {
-        if !is_simple_ident(seg) {
-            return Err(Error::Codegen(format!(
-                "cannot use package segment `{seg}` in `{fqn}` as a Rust identifier"
-            )));
-        }
-        path.segments
-            .push(PathSegment::from(format_ident!("{}", seg)));
+        let ident = try_escape_ident(seg).map_err(|reason| {
+            Error::Codegen(format!(
+                "cannot use package segment `{seg}` in `{fqn}` as a Rust identifier: {reason}"
+            ))
+        })?;
+        path.segments.push(PathSegment::from(ident));
     }
     Ok(path)
 }
@@ -158,18 +161,6 @@ fn split_fqn_file_level(fqn: &ProtoFqn) -> Result<(Vec<&str>, &str)> {
     }
     let mut segments: Vec<&str> = raw.split('.').collect();
     let type_name = segments.pop().expect("non-empty raw has a last segment");
-    if !is_simple_ident(type_name) {
-        return Err(Error::Codegen(format!(
-            "cannot use type name `{type_name}` in `{fqn}` as a Rust identifier"
-        )));
-    }
-    for seg in &segments {
-        if !is_simple_ident(seg) {
-            return Err(Error::Codegen(format!(
-                "cannot use package segment `{seg}` in `{fqn}` as a Rust identifier"
-            )));
-        }
-    }
     Ok((segments, type_name))
 }
 
