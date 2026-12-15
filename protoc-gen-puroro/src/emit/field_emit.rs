@@ -6,7 +6,6 @@
 
 use super::defaults;
 use super::docs;
-use super::ident::{IdentKind, to_pascal_case};
 use super::layout::{LayoutAssoc, LayoutAssocKind, LenAccess, MessageApply, MessageFraming};
 use super::oneof::{OneofEmit, OneofVariantEmit};
 use super::type_path::{fqn_to_enum_root_path, fqn_to_message_lazy_path, fqn_to_message_root_path};
@@ -18,6 +17,7 @@ use crate::field_kind::{
     RepeatedEncodingKind, ResolvedChildParse, StringCatalogMarker, WireTypeKind,
     lazy_kind_bit_const,
 };
+use crate::proto_ident::{IdentCase, ProtoIdent};
 use crate::resolved::Message as ResolvedMessage;
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::{format_ident, quote};
@@ -34,8 +34,8 @@ pub(super) enum FieldEmit {
 pub(super) struct ScalarEmit {
     /// Struct / accessor ident — `title`, `r#type`.
     pub(super) name: Ident,
-    /// Raw proto name — `"title"` (for `title_mut`, visit keys).
-    pub(super) name_str: String,
+    /// Protobuf field identity — `"title"` (for `title_mut`, `clear_title`, visit keys).
+    pub(super) proto_name: ProtoIdent,
     /// Proto comments as `#[doc = …]` (`None` when absent).
     pub(super) doc: Option<Attribute>,
     /// Companion const ident — `FIELD_TITLE`.
@@ -82,8 +82,8 @@ pub(super) struct ScalarEmit {
 pub(super) struct RepeatedEmit {
     /// Struct / accessor ident — `tag_ids`, `labels`.
     pub(super) name: Ident,
-    /// Raw proto name — `"tag_ids"`.
-    pub(super) name_str: String,
+    /// Protobuf field identity — `"tag_ids"`.
+    pub(super) proto_name: ProtoIdent,
     /// Proto comments as `#[doc = …]` (`None` when absent).
     pub(super) doc: Option<Attribute>,
     /// Companion const ident — `FIELD_TAG_IDS`.
@@ -107,8 +107,8 @@ pub(super) struct RepeatedEmit {
 pub(super) struct MapEmit {
     /// Struct / accessor ident — `attrs`.
     pub(super) name: Ident,
-    /// Raw proto name — `"attrs"`.
-    pub(super) name_str: String,
+    /// Protobuf field identity — `"attrs"`.
+    pub(super) proto_name: ProtoIdent,
     /// Proto comments as `#[doc = …]` (`None` when absent).
     pub(super) doc: Option<Attribute>,
     /// Companion const ident — `FIELD_ATTRS`.
@@ -251,7 +251,7 @@ fn planned_layout_ty(
             value_bit,
             bit_const,
         } => {
-            let ident = format_ident!("{}", bit_const);
+            let ident = bit_const.clone();
             let path = bit_path(&ident);
             (
                 Some(parse_quote! { ::puroro_rt::BitPacked<{ #path }> }),
@@ -262,7 +262,7 @@ fn planned_layout_ty(
             heap_bit,
             bit_const,
         } => {
-            let ident = format_ident!("{}", bit_const);
+            let ident = bit_const.clone();
             let path = bit_path(&ident);
             (
                 Some(parse_quote! { ::puroro_rt::InlineOrHeap<{ #path }> }),
@@ -319,13 +319,17 @@ impl FieldEmit {
         }
     }
 
-    pub(super) fn name_str(&self) -> &str {
+    pub(super) fn proto_name(&self) -> &ProtoIdent {
         match self {
-            Self::Singular(f) => &f.name_str,
-            Self::Repeated(f) => &f.name_str,
-            Self::Map(f) => &f.name_str,
-            Self::Oneof(o) => &o.name_str,
+            Self::Singular(f) => &f.proto_name,
+            Self::Repeated(f) => &f.proto_name,
+            Self::Map(f) => &f.proto_name,
+            Self::Oneof(o) => &o.proto_name,
         }
+    }
+
+    pub(super) fn name_str(&self) -> &str {
+        self.proto_name().as_str()
     }
 
     /// Companion `FIELD_*` ident. `None` for a oneof slot — the slot has no
@@ -357,8 +361,7 @@ pub(super) fn emit_member(member: &MessageMember<'_>, companion: &Ident) -> Resu
 }
 
 fn emit_oneof(o: &PlannedOneof<'_>) -> Result<OneofEmit> {
-    let oneof = IdentKind::Oneof.of(o.name());
-    let name = oneof.to_ident()?;
+    let name = o.name().to_ident(IdentCase::Raw)?;
     if o.variants().is_empty() {
         return Err(Error::Codegen(format!(
             "oneof `{}` has no variants",
@@ -371,16 +374,20 @@ fn emit_oneof(o: &PlannedOneof<'_>) -> Result<OneofEmit> {
         .enumerate()
         .map(|(i, field)| emit_oneof_variant(field, i))
         .collect::<Result<Vec<_>>>()?;
-    let pascal = to_pascal_case(o.name());
-    let shape_name = oneof.derive_ident(&pascal)?;
-    let case_name = oneof.derive_ident(&format!("{pascal}Case"))?;
-    let storage_name = oneof.derive_ident(&format!("{pascal}Storage"))?;
+    let shape_name = o.name().to_ident(IdentCase::Pascal)?;
+    let value_name = o.name().with_suffix("Value").to_ident(IdentCase::Pascal)?;
+    let case_name = o.name().with_suffix("Case").to_ident(IdentCase::Pascal)?;
+    let storage_name = o
+        .name()
+        .with_suffix("Storage")
+        .to_ident(IdentCase::Pascal)?;
     Ok(OneofEmit {
         mod_name: name.clone(),
         name,
-        name_str: o.name().to_owned(),
+        proto_name: o.name().clone(),
         doc: docs::doc_attr(o.comments()),
         shape_name,
+        value_name,
         case_name,
         storage_name,
         variants,
@@ -388,7 +395,7 @@ fn emit_oneof(o: &PlannedOneof<'_>) -> Result<OneofEmit> {
 }
 
 fn emit_field(field: &PlannedField<'_>, companion: &Ident) -> Result<FieldEmit> {
-    let name_ident = IdentKind::Field.of(field.name()).to_ident()?;
+    let name_ident = field.name().to_ident(IdentCase::Raw)?;
     Ok(match field.kind() {
         FieldKind::Map { .. } => FieldEmit::Map(Box::new(emit_map(field, name_ident, companion)?)),
         FieldKind::Repeated { .. } => {
@@ -401,8 +408,7 @@ fn emit_field(field: &PlannedField<'_>, companion: &Ident) -> Result<FieldEmit> 
 }
 
 fn emit_oneof_variant(field: &PlannedField<'_>, index: usize) -> Result<OneofVariantEmit> {
-    let variant = IdentKind::OneofVariant.of(field.name());
-    let name = variant.to_ident()?;
+    let name = field.name().to_ident(IdentCase::Raw)?;
     let FieldKind::Singular {
         wire,
         presence: PlannedPresence::Oneof,
@@ -423,19 +429,21 @@ fn emit_oneof_variant(field: &PlannedField<'_>, index: usize) -> Result<OneofVar
         custom_default.as_ref(),
         SingularSite::Oneof,
     )?;
-    let variant_pascal = to_pascal_case(field.name());
-    let variant_name = variant.derive_ident(&variant_pascal)?;
-    let field_alias = variant.derive_ident(&format!("{variant_pascal}Field"))?;
+    let variant_name = field.name().to_ident(IdentCase::Pascal)?;
+    let field_alias = field
+        .name()
+        .with_suffix("Field")
+        .to_ident(IdentCase::Pascal)?;
     // A len slot or a follow-parent child mentions `Layout`. A concrete pin does not.
     let generic_layout = plan.layout.is_some();
     Ok(OneofVariantEmit {
         name,
-        name_str: field.name().to_owned(),
+        proto_name: field.name().clone(),
         doc: docs::doc_attr(field.field().comments()),
         variant_name,
         type_param: format_ident!("T{index}"),
         field_alias,
-        field_const: format_ident!("{}", field.field_const()),
+        field_const: field.field_const().clone(),
         number: field.number() as u32,
         marker: plan.marker,
         layout_ty: plan.layout_ty,
@@ -501,22 +509,21 @@ fn emit_repeated(
         }
     } else if len_access(wire).is_some() {
         let assoc = assoc_ident(name, "Repeated")?;
-        let field_ident = format_ident!("{}", field_const);
         layout = Some(LayoutAssoc {
             assoc,
             kind: LayoutAssocKind::Repeated {
                 marker: marker.clone(),
                 encoding: encoding_ty.clone(),
-                field_const: field_ident,
+                field_const: field_const.clone(),
             },
         });
     }
 
     Ok(RepeatedEmit {
         name: name_ident,
-        name_str: name.to_owned(),
+        proto_name: name.clone(),
         doc: docs::doc_attr(field.field().comments()),
-        field_const: format_ident!("{}", field_const),
+        field_const: field_const.clone(),
         number: number as u32,
         marker,
         encoding_ty,
@@ -571,20 +578,19 @@ fn emit_map(field: &PlannedField<'_>, name_ident: Ident, companion: &Ident) -> R
         }
     }
     let map_assoc = assoc_ident(name, "Map")?;
-    let field_ident = format_ident!("{}", field_const);
     layouts.push(LayoutAssoc {
         assoc: map_assoc,
         kind: LayoutAssocKind::Map {
             key: key_marker.clone(),
             value: map_value_bound,
-            field_const: field_ident,
+            field_const: field_const.clone(),
         },
     });
     Ok(MapEmit {
         name: name_ident,
-        name_str: name.to_owned(),
+        proto_name: name.clone(),
         doc: docs::doc_attr(field.field().comments()),
-        field_const: format_ident!("{}", field_const),
+        field_const: field_const.clone(),
         number: number as u32,
         key_marker,
         value_marker,
@@ -625,14 +631,14 @@ fn emit_scalar(
     let (presence_ty, presence_bit) = match presence {
         PlannedPresence::Implicit => (parse_quote! { ::puroro_rt::Implicit }, None),
         PlannedPresence::Explicit { bit, bit_const } => {
-            let ident = format_ident!("{}", bit_const);
+            let ident = bit_const.clone();
             (
                 parse_quote! { ::puroro_rt::Explicit<{ #companion::#ident }> },
                 Some((ident, *bit)),
             )
         }
         PlannedPresence::LegacyRequired { bit, bit_const } => {
-            let ident = format_ident!("{}", bit_const);
+            let ident = bit_const.clone();
             (
                 parse_quote! { ::puroro_rt::LegacyRequired<{ #companion::#ident }> },
                 Some((ident, *bit)),
@@ -652,9 +658,9 @@ fn emit_scalar(
 
     Ok(ScalarEmit {
         name: name_ident,
-        name_str: name.to_owned(),
+        proto_name: name.clone(),
         doc: docs::doc_attr(field.field().comments()),
-        field_const: format_ident!("{}", field_const),
+        field_const: field_const.clone(),
         number: number as u32,
         marker: plan.marker,
         presence_ty,
@@ -730,7 +736,7 @@ fn plan_singular(
     let mut lazy_kind = None;
 
     if let Some(kind_bit) = field.lazy_kind_bit() {
-        let kind_ident = format_ident!("{}", lazy_kind_bit_const(name));
+        let kind_ident = lazy_kind_bit_const(name)?;
         lazy_kind = Some((kind_ident.clone(), kind_bit));
         // A message field's eager arm is written inside `mod layout`, which
         // already sits under the companion, so that arm names `super::BIT_*`.
@@ -802,11 +808,11 @@ fn len_access(wire: &WireTypeKind<'_>) -> Option<LenAccess> {
 }
 
 /// `Inline` or `InlineOrHeap<{ super::BIT_* }>`, the eager arm of a `WireOrSso` slot.
-fn singular_len_eager(field_name: &str, layout: &PlannedLayout) -> Result<Type> {
+fn singular_len_eager(field_name: &ProtoIdent, layout: &PlannedLayout) -> Result<Type> {
     match layout {
         PlannedLayout::Inline => Ok(parse_quote! { ::puroro_rt::Inline }),
         PlannedLayout::InlineOrHeap { bit_const, .. } => {
-            let ident = format_ident!("{}", bit_const);
+            let ident = bit_const;
             Ok(parse_quote! { ::puroro_rt::InlineOrHeap<{ super::#ident }> })
         }
         PlannedLayout::Boxed | PlannedLayout::BitPacked { .. } => Err(Error::internal(format!(
@@ -816,7 +822,7 @@ fn singular_len_eager(field_name: &str, layout: &PlannedLayout) -> Result<Type> 
 }
 
 fn wire_or_sso_assoc(
-    field_name: &str,
+    field_name: &ProtoIdent,
     marker: &Type,
     kind_ident: &Ident,
     eager: Type,
@@ -840,10 +846,8 @@ fn wire_or_sso_assoc(
     })
 }
 
-fn assoc_ident(name: &str, suffix: &str) -> Result<Ident> {
-    IdentKind::Field
-        .of(name)
-        .derive_ident(&format!("{}{suffix}", to_pascal_case(name)))
+fn assoc_ident(name: &ProtoIdent, suffix: &str) -> Result<Ident> {
+    name.with_suffix(suffix).to_ident(IdentCase::Pascal)
 }
 
 /// How a follow-parent lazy child stores its island buffer.
@@ -885,7 +889,7 @@ enum ChildPin {
 }
 
 fn resolve_child_pin(
-    field_name: &str,
+    field_name: &ProtoIdent,
     child: &ResolvedMessage<'_>,
     pin: ResolvedChildParse,
     follow_lazy: FollowLazyBuf,

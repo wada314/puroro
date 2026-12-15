@@ -5,8 +5,9 @@ use super::layout::{LayoutAssoc, LayoutAssocKind, LenAccess, MessageApply, Messa
 use super::message::LazyLayout;
 use super::oneof::OneofEmit;
 use crate::error::Result;
+use crate::proto_ident::IdentCase;
 use ::proc_macro2::{Ident, TokenStream};
-use ::quote::{format_ident, quote};
+use ::quote::quote;
 use ::syn::{Attribute, Item, Type};
 
 /// Lazy getters on the generated lazy newtype. Shell traits live in `puroro-rt`.
@@ -21,7 +22,7 @@ pub(super) fn render_items(
     lazy_alias: &Ident,
     companion: &Ident,
 ) -> Result<Vec<Item>> {
-    let generic_getters = render_generic_getters(fields, fields_name, companion);
+    let generic_getters = render_generic_getters(fields, fields_name, companion)?;
     super::parse::parse_items(quote! {
         impl<
             A: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
@@ -76,12 +77,12 @@ fn render_generic_getters(
     fields: &[FieldEmit],
     fields_name: &Ident,
     companion: &Ident,
-) -> Vec<TokenStream> {
+) -> Result<Vec<TokenStream>> {
     let mut out = Vec::new();
     for field in fields {
         match field {
             FieldEmit::Singular(field) => {
-                out.extend(singular_generic_getters(field, fields_name, companion));
+                out.extend(singular_generic_getters(field, fields_name, companion)?);
             }
             FieldEmit::Repeated(field) => out.push(repeated_getter(field, fields_name, companion)),
             FieldEmit::Map(field) => out.push(map_getter(field, fields_name, companion)),
@@ -90,7 +91,7 @@ fn render_generic_getters(
             }
         }
     }
-    out
+    Ok(out)
 }
 
 fn scan_guard() -> TokenStream {
@@ -141,12 +142,16 @@ fn singular_generic_getters(
     field: &ScalarEmit,
     fields_name: &Ident,
     companion: &Ident,
-) -> Vec<TokenStream> {
+) -> Result<Vec<TokenStream>> {
     let ensured = scan_guard();
     let mut out = Vec::new();
     if let GetterShape::Len { .. } = field.getter_shape {
         if field.presence_bit.is_some() {
-            let has_name = format_ident!("has_{}", field.name_str, span = field.name.span());
+            let has_name = field
+                .proto_name
+                .with_prefix("has_")
+                .with_span(field.name.span())
+                .to_ident(IdentCase::Raw)?;
             let present = super::message::lazy_field(
                 fields_name,
                 companion,
@@ -163,7 +168,7 @@ fn singular_generic_getters(
         if let Some(ts) = singular_len_getter(field, fields_name, companion) {
             out.push(ts);
         }
-        return out;
+        return Ok(out);
     }
     if matches!(field.getter_shape, GetterShape::Message) {
         let view = lazy_child_view(field.layout.as_ref(), &field.mut_target, companion);
@@ -174,7 +179,7 @@ fn singular_generic_getters(
             &field.doc,
             quote! { #get.get() },
         ));
-        return out;
+        return Ok(out);
     }
     let read = super::message::bound_record_field(companion, &field.field_const, false);
     if matches!(field.getter_shape, GetterShape::Optional) {
@@ -199,7 +204,7 @@ fn singular_generic_getters(
             }
         });
     }
-    out
+    Ok(out)
 }
 
 fn singular_len_getter(

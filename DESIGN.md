@@ -345,13 +345,13 @@ This is the name contract between a `.proto` schema and the Rust the plugin emit
 
 **Simple identifier.** A proto name that becomes a Rust identifier must match `^[A-Za-z_][A-Za-z0-9_]*$` (ASCII only). The check applies to package segments, message names, enum names, enum value names, field names, oneof names, oneof variant names, service names, and RPC method names. An empty name, a leading digit, a hyphen, a dot, or a non-ASCII character is rejected (`cannot use … as a Rust identifier`). Protobuf's own parser already rejects many of these; the plugin check is what the generator enforces on the names it is given.
 
-**Raw identifiers and rejected Rust keywords.** Rust keywords are escaped into raw identifiers (`r#type`, `r#match`, `r#async`, …) via `try_escape_ident` (`protoc-gen-puroro/src/rust_ident.rs`). This applies across package segments, message structs and companion modules, enum types and value constants, field accessors, oneof modules/names/variants, and generated RPC service traits/modules/types/methods. A Rust keyword that is not on `is_rust_keyword` (`union`) is not escaped.
+**Raw identifiers and rejected Rust keywords.** Resolved schema nodes carry typed `ProtoIdent` values (`protoc-gen-puroro/src/proto_ident.rs`) that pair each protobuf spelling with its entity kind and convert to Rust identifiers through `try_escape_ident` (`protoc-gen-puroro/src/rust_ident.rs`). Rust keywords are escaped into raw identifiers (`r#type`, `r#match`, `r#async`, …) across package segments, message structs and companion modules, enum types and value constants, field accessors, oneof modules/names/variants, and generated RPC service traits/modules/types/methods. A Rust keyword that is not on `is_rust_keyword` (`union`) is not escaped.
 
-Rust forbids four keywords even as raw identifiers (`self`, `Self`, `super`, `crate`), and forbids a lone `_` as an item or method identifier. Whenever either a proto name itself or a case-converted identifier derived from it lands on one of those (or fails `is_simple_ident`, such as an empty string or leading digit), codegen returns `Error::Codegen` naming the proto entity and reason instead of panicking or emitting invalid Rust.
+Rust forbids four keywords even as raw identifiers (`self`, `Self`, `super`, `crate`), and forbids a lone `_` as an item or method identifier. Whenever either a proto name itself or a case-converted identifier derived from it lands on one of those, produces an empty name after case conversion (e.g. `__`), or fails `is_simple_ident` (such as an empty string or leading digit), codegen returns `Error::Codegen` naming the proto entity and reason instead of panicking or emitting invalid Rust.
 
 #### Case conversion
 
-`protoc-gen-puroro/src/case.rs` splits a proto name into words, then joins those words as snake_case, PascalCase, or UPPER_SNAKE. The split is ASCII-only. It is not a general Unicode inflection, and derived identifiers are validated through `try_escape_ident`.
+`protoc-gen-puroro/src/case.rs` splits a proto name into words, then joins those words as snake_case, PascalCase, or UPPER_SNAKE. The split is ASCII-only. It is not a general Unicode inflection, and derived identifiers are validated through `ProtoIdent` (`try_escape_ident`).
 
 | Derived name | Converter |
 |---|---|
@@ -376,12 +376,13 @@ These proto names pass `is_simple_ident` on their own, yet fail `try_escape_iden
 | Proto name | Converted word | Why rejected |
 |---|---|---|
 | any entity named `self`, `Self`, `super`, `crate`, or `_` | — | cannot be a raw identifier / reserved in Rust |
-| message `_`, `__`, or `_2foo` | empty / `2foo` | companion module is empty or starts with a digit |
+| any message, field, oneof, variant, service, or method named `__` (underscores only) | empty | case conversion produces an empty name (`FIELD_`, companion module, stub module, …) |
+| message `_2foo` | `2foo` | companion module starts with a digit |
 | message `Self`, `Super`, `Crate`, `_self`, `SELF`, `_super`, or `_crate` | `self` / `super` / `crate` | companion module cannot be a raw identifier |
-| oneof `_`, `__`, `_2foo`, `_self`, or `SELF` (or variant with those names) | empty / `2foo` / `Self` | shape or variant type is invalid or cannot be a raw identifier |
+| oneof `_2foo`, `_self`, or `SELF` (or variant with those names) | `2foo` / `Self` | shape or variant type is invalid or cannot be a raw identifier |
 | field `_2foo` with a layout associated type or a custom default | `2foo` | `2fooLen`, `2fooRepeated`, `2fooMap`, `2fooMsg`, or `2fooDefault` starts with a digit |
 | service `_2foo` | `2foo` | `2foo_server` / `2foo_client` starts with a digit |
-| RPC method `_`, `__`, `_2foo`, `Self`, `Super`, `Crate`, or `_self` | empty / `2foo` / non-raw keyword | snake_case method ident is invalid or cannot be a raw identifier |
+| RPC method `_2foo`, `Self`, `Super`, `Crate`, or `_self` | `2foo` / non-raw keyword | snake_case method ident is invalid or cannot be a raw identifier |
 
 Enum values strip that UPPER_SNAKE prefix, not the enum's raw spelling. `enum XmlParser` strips `XML_PARSER_`, so `XML_PARSER_READY` becomes `READY`. `XMLPARSER_READY` keeps the full value name. `enum Http2` strips `HTTP2_`. A remainder that is not a valid Rust identifier keeps the full name (`EDITION_2023`, `KIND_self`), as the next paragraph describes.
 

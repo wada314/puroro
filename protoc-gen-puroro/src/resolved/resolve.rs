@@ -13,6 +13,7 @@ use crate::descriptor::{
     ServiceDesc, Syntax,
 };
 use crate::error::{Error, Result};
+use crate::proto_ident::{IdentKind, ProtoIdent};
 use ::std::collections::HashMap;
 use ::std::iter::IntoIterator;
 use ::std::mem;
@@ -50,7 +51,7 @@ impl OneofRemap {
             if is_real[i] {
                 remap[i] = Some(i32::try_from(oneofs.len()).expect("oneof count fits i32"));
                 oneofs.push(Oneof {
-                    name: oneof.name.clone(),
+                    name: ProtoIdent::new(IdentKind::Oneof, oneof.name.clone()),
                     comments: oneof.comments.clone(),
                 });
             }
@@ -200,7 +201,7 @@ impl<'a, 'd> ResolveCtx<'a, 'd> {
         let (oneofs, oneof_remap) = OneofRemap::from_message(desc);
 
         let message = self.arena.alloc(Message {
-            name: desc.name.clone(),
+            name: ProtoIdent::new(IdentKind::Message, desc.name.clone()),
             fqn: fqn.clone(),
             parent,
             fields: Vec::new(),
@@ -254,14 +255,14 @@ impl<'a, 'd> ResolveCtx<'a, 'd> {
             .values
             .iter()
             .map(|v| EnumValue {
-                name: v.name.clone(),
+                name: ProtoIdent::new(IdentKind::EnumValue, v.name.clone()),
                 number: v.number,
                 comments: v.comments.clone(),
             })
             .collect();
 
         let enum_ty = self.arena.alloc(Enum {
-            name: desc.name.clone(),
+            name: ProtoIdent::new(IdentKind::Enum, desc.name.clone()),
             fqn: fqn.clone(),
             parent,
             openness: EnumType::resolve(file, &desc.features, self.proto2_utf8),
@@ -296,7 +297,7 @@ impl<'a, 'd> ResolveCtx<'a, 'd> {
             methods.push(self.resolve_method(desc, method)?);
         }
         Ok(Service {
-            name: desc.name.clone(),
+            name: ProtoIdent::new(IdentKind::Service, desc.name.clone()),
             methods,
             comments: desc.comments.clone(),
         })
@@ -336,7 +337,7 @@ impl<'a, 'd> ResolveCtx<'a, 'd> {
             )));
         }
         Ok(Method {
-            name: method.name.clone(),
+            name: ProtoIdent::new(IdentKind::Method, method.name.clone()),
             input,
             output,
             client_streaming: method.client_streaming,
@@ -378,13 +379,19 @@ impl<'a, 'd> ResolveCtx<'a, 'd> {
         let type_ref = self.resolve_type_ref(field, owner_fqn)?;
         let occurrence = FieldOccurrence::resolve(field, &features, &type_ref);
         let group_wire = group_wire(field, &features, &occurrence, owner_is_map_entry);
+        let oneof_index = oneof_remap.index(field, owner_fqn)?;
+        let name_kind = if oneof_index.is_some() {
+            IdentKind::OneofVariant
+        } else {
+            IdentKind::Field
+        };
 
         Ok(Field {
-            name: field.name.clone(),
+            name: ProtoIdent::new(name_kind, field.name.clone()),
             number: field.number,
             occurrence,
             type_ref,
-            oneof_index: oneof_remap.index(field, owner_fqn)?,
+            oneof_index,
             default_value: field.default_value.clone(),
             utf8_validation: Utf8Validation::resolve(field, &features),
             string_layout: field.string_layout,
@@ -1481,5 +1488,101 @@ mod tests {
         let field = holder.fields().next().unwrap();
         assert_eq!(field.occurrence(), FieldOccurrence::Map);
         assert!(ptr::eq(field.type_ref().as_message().unwrap(), entry));
+    }
+
+    #[test]
+    fn resolved_nodes_carry_expected_proto_ident_kinds() {
+        use crate::descriptor::{Comments, OneofDesc};
+
+        let arena = Arena::new();
+        let files = [ProtoFile {
+            name: "schema.proto".into(),
+            package: "demo".into(),
+            syntax: Syntax::Proto3,
+            messages: vec![MessageDesc {
+                fields: vec![
+                    desc::field("plain", 1, FieldType::Int32),
+                    FieldDesc {
+                        oneof_index: Some(0),
+                        proto3_optional: true,
+                        ..desc::field("opt", 2, FieldType::Int32)
+                    },
+                    FieldDesc {
+                        oneof_index: Some(1),
+                        ..desc::field("choice_a", 3, FieldType::String)
+                    },
+                ],
+                oneofs: vec![
+                    OneofDesc {
+                        name: "_opt".into(),
+                        comments: Comments::default(),
+                    },
+                    OneofDesc {
+                        name: "choice".into(),
+                        comments: Comments::default(),
+                    },
+                ],
+                ..desc::message("Item")
+            }],
+            enums: vec![desc::enumeration(
+                "Kind",
+                vec![desc::enum_value("KIND_UNSPECIFIED", 0)],
+            )],
+            services: vec![desc::service(
+                "Greeter",
+                vec![desc::method(
+                    "SayHello",
+                    ProtoFqn::parse(".demo.Item"),
+                    ProtoFqn::parse(".demo.Item"),
+                )],
+            )],
+            ..desc::proto_file("schema.proto", "demo")
+        }];
+
+        let file_set = resolve(&arena, &files).unwrap();
+        let file = file_set.file("schema.proto").unwrap();
+        let msg = file.messages().next().unwrap();
+        assert_eq!(msg.name().kind(), IdentKind::Message);
+        let fields: Vec<_> = msg.fields().collect();
+        assert_eq!(fields[0].name().kind(), IdentKind::Field);
+        // Synthetic proto3 `optional` oneofs are stripped, so the field stays `Field`.
+        assert_eq!(fields[1].name().kind(), IdentKind::Field);
+        // Real oneof member gets `OneofVariant`.
+        assert_eq!(fields[2].name().kind(), IdentKind::OneofVariant);
+        assert_eq!(msg.oneofs().next().unwrap().name().kind(), IdentKind::Oneof);
+
+        let en = file.enums().next().unwrap();
+        assert_eq!(en.name().kind(), IdentKind::Enum);
+        assert_eq!(
+            en.values().next().unwrap().name().kind(),
+            IdentKind::EnumValue
+        );
+
+        let svc = file.services().next().unwrap();
+        assert_eq!(svc.name().kind(), IdentKind::Service);
+        assert_eq!(
+            svc.methods().next().unwrap().name().kind(),
+            IdentKind::Method
+        );
+    }
+
+    #[test]
+    fn resolve_defers_ident_validation_for_unemitted_dependencies() {
+        let arena = Arena::new();
+        let files = [ProtoFile {
+            messages: vec![MessageDesc {
+                fields: vec![desc::field("self", 1, FieldType::Int32)],
+                ..desc::message("self")
+            }],
+            enums: vec![desc::enumeration(
+                "crate",
+                vec![desc::enum_value("bad-val", 0)],
+            )],
+            ..desc::proto_file("dep.proto", "super")
+        }];
+
+        let file_set = resolve(&arena, &files).expect("resolve must not eagerly validate idents");
+        let file = file_set.file("dep.proto").unwrap();
+        assert_eq!(file.messages().next().unwrap().name(), "self");
     }
 }

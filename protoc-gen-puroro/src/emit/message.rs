@@ -9,15 +9,15 @@ use super::docs;
 use super::field_emit::{
     EagerGetter, FieldEmit, MapEmit, RepeatedAccessorStyle, RepeatedEmit, ScalarEmit,
 };
-use super::ident::to_pascal_case;
 use super::layout::{self, LayoutAssoc, LayoutAssocKind};
 use super::oneof::{self, OneofEmit};
 use crate::descriptor::{Comments, UnknownFieldsPolicy};
 use crate::error::Result;
 use crate::field_kind::{MessageFieldPlan, bit_array_byte_len};
 use crate::module_tree::nested_root_alias;
+use crate::proto_ident::{IdentCase, ProtoIdent};
 use ::proc_macro2::{Ident, TokenStream};
-use ::quote::{format_ident, quote};
+use ::quote::quote;
 use ::syn::{Item, Type, parse_quote};
 
 /// Items for the parent module (struct + impls) and the snake_case companion.
@@ -34,7 +34,7 @@ pub(super) struct RenderedMessageItems {
 pub(super) fn render_items(
     field_plan: &MessageFieldPlan<'_>,
     name: &Ident,
-    name_str: &str,
+    message_name: &ProtoIdent,
     companion: &Ident,
     full_name: &str,
     comments: &Comments,
@@ -58,21 +58,24 @@ pub(super) fn render_items(
     };
     let unknown_ty = super::unknown_store_ty(field_plan.unknown_fields());
     // Field struct is generic over `L`. User-facing names are `Record` aliases.
-    let fields_name = format_ident!("{name_str}Fields");
-    let lazy_alias = format_ident!("{name_str}Lazy");
+    let fields_name = message_name
+        .with_suffix("Fields")
+        .to_ident(IdentCase::Raw)?;
+    let lazy_alias = message_name.with_suffix("Lazy").to_ident(IdentCase::Raw)?;
     let lazy_name_str = lazy_alias.to_string();
+    let name_str = message_name.as_str();
 
     let bit_consts = render_bit_consts(&fields);
     let field_consts = render_field_consts(&fields);
     let defaults_module = render_defaults_module(&fields);
-    let slot_aliases = render_slot_aliases(&fields, name_str, companion);
-    let struct_fields = render_struct_fields(&fields, name_str, companion);
-    let has_slot_impls = render_has_slot_impls(&fields, &fields_name, companion, name_str);
+    let slot_aliases = render_slot_aliases(&fields, message_name, companion)?;
+    let struct_fields = render_struct_fields(&fields, message_name, companion)?;
+    let has_slot_impls = render_has_slot_impls(&fields, &fields_name, companion, message_name)?;
     let new_in_fields = render_new_in_fields(&fields);
     let visit_shared = render_visit_calls(&fields, VisitKind::Shared);
     let visit_pair = render_visit_calls(&fields, VisitKind::Pair);
     let visit_mut = render_visit_calls(&fields, VisitKind::Mut);
-    let accessors = render_accessors(&fields, companion);
+    let accessors = render_accessors(&fields, companion)?;
     let getters = &accessors.getters;
     let mutators = &accessors.mutators;
     let clone_stmts = fields
@@ -500,8 +503,11 @@ fn field_const_item(ident: &Ident, number: u32) -> Item {
     }
 }
 
-fn slot_alias(message: &str, field_name: &str) -> Ident {
-    format_ident!("{message}{}Slot", to_pascal_case(field_name))
+fn slot_alias(message: &ProtoIdent, field_name: &ProtoIdent) -> Result<Ident> {
+    field_name
+        .with_prefix(message.as_str())
+        .with_suffix("Slot")
+        .to_ident(IdentCase::Pascal)
 }
 
 /// `L` is a parameter only when the catalog type names the layout (`L::TitleLen`, …).
@@ -521,42 +527,46 @@ fn slot_params(ty: &TokenStream) -> TokenStream {
     }
 }
 
-fn slot_applied(message: &str, field: &FieldEmit, companion: &Ident) -> TokenStream {
-    let alias = slot_alias(message, field.name_str());
+fn slot_applied(message: &ProtoIdent, field: &FieldEmit, companion: &Ident) -> Result<TokenStream> {
+    let alias = slot_alias(message, field.proto_name())?;
     let ty = field_slot_ty(field, companion);
-    if layout_param_used(&ty) {
+    Ok(if layout_param_used(&ty) {
         quote! { #alias<A, L> }
     } else {
         quote! { #alias<A> }
-    }
+    })
 }
 
 /// One catalog type per slot. The struct and `HasField` name this alias.
-fn render_slot_aliases(fields: &[FieldEmit], message: &str, companion: &Ident) -> Vec<TokenStream> {
+fn render_slot_aliases(
+    fields: &[FieldEmit],
+    message: &ProtoIdent,
+    companion: &Ident,
+) -> Result<Vec<TokenStream>> {
     fields
         .iter()
         .map(|field| {
-            let alias = slot_alias(message, field.name_str());
+            let alias = slot_alias(message, field.proto_name())?;
             let ty = field_slot_ty(field, companion);
             let params = slot_params(&ty);
-            quote! {
+            Ok(quote! {
                 pub(crate) type #alias<#params> = #ty;
-            }
+            })
         })
         .collect()
 }
 
 fn render_struct_fields(
     fields: &[FieldEmit],
-    message: &str,
+    message: &ProtoIdent,
     companion: &Ident,
-) -> Vec<TokenStream> {
+) -> Result<Vec<TokenStream>> {
     fields
         .iter()
         .map(|field| {
             let name = field.name();
-            let applied = slot_applied(message, field, companion);
-            quote! { #name: #applied, }
+            let applied = slot_applied(message, field, companion)?;
+            Ok(quote! { #name: #applied, })
         })
         .collect()
 }
@@ -565,8 +575,8 @@ fn render_has_slot_impls(
     fields: &[FieldEmit],
     fields_name: &Ident,
     companion: &Ident,
-    message: &str,
-) -> Vec<TokenStream> {
+    message: &ProtoIdent,
+) -> Result<Vec<TokenStream>> {
     let mut impls = Vec::new();
     for field in fields {
         match field {
@@ -611,7 +621,7 @@ fn render_has_slot_impls(
                     .field_const()
                     .expect("non-oneof field has a FIELD_* const");
                 let name = other.name();
-                let applied = slot_applied(message, other, companion);
+                let applied = slot_applied(message, other, companion)?;
                 impls.push(quote! {
                     impl<
                         A: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
@@ -636,7 +646,7 @@ fn render_has_slot_impls(
             }
         }
     }
-    impls
+    Ok(impls)
 }
 
 enum VisitKind {
@@ -762,7 +772,7 @@ fn singular_slot_ty(field: &ScalarEmit, companion: &Ident) -> TokenStream {
     let field_const = &field.field_const;
     let layout_ty = field.layout_ty.iter();
     let default_ty: Option<Type> = field.custom_default.as_ref().map(|(c, _)| {
-        let marker = format_ident!("{}", c.marker_name);
+        let marker = &c.marker_name;
         parse_quote! { #companion::defaults::#marker }
     });
     let default_ty = default_ty.iter();
@@ -887,40 +897,46 @@ struct FieldAccessors {
     mutators: Vec<TokenStream>,
 }
 
-fn render_accessors(fields: &[FieldEmit], companion: &Ident) -> FieldAccessors {
+fn render_accessors(fields: &[FieldEmit], companion: &Ident) -> Result<FieldAccessors> {
     let mut getters = Vec::new();
     let mut mutators = Vec::new();
     for field in fields {
         match field {
             FieldEmit::Repeated(field) => {
-                let (g, m) = render_repeated_accessors(field, companion);
+                let (g, m) = render_repeated_accessors(field, companion)?;
                 getters.push(g);
                 mutators.push(m);
             }
             FieldEmit::Singular(field) => {
-                let (g, m) = render_singular_accessors(field, companion);
+                let (g, m) = render_singular_accessors(field, companion)?;
                 getters.push(g);
                 mutators.push(m);
             }
             FieldEmit::Map(field) => {
-                let (g, m) = render_map_accessors(field, companion);
+                let (g, m) = render_map_accessors(field, companion)?;
                 getters.push(g);
                 mutators.push(m);
             }
             FieldEmit::Oneof(o) => {
-                let (g, m) = oneof::render_accessors(o, companion);
+                let (g, m) = oneof::render_accessors(o, companion)?;
                 getters.push(g);
                 mutators.push(m);
             }
         }
     }
-    FieldAccessors { getters, mutators }
+    Ok(FieldAccessors { getters, mutators })
 }
 
-fn render_map_accessors(field: &MapEmit, companion: &Ident) -> (TokenStream, TokenStream) {
+fn render_map_accessors(field: &MapEmit, companion: &Ident) -> Result<(TokenStream, TokenStream)> {
     let name = &field.name;
-    let name_mut = format_ident!("{}_mut", field.name_str);
-    let clear_name = format_ident!("clear_{}", field.name_str);
+    let name_mut = field
+        .proto_name
+        .with_suffix("_mut")
+        .to_ident(IdentCase::Raw)?;
+    let clear_name = field
+        .proto_name
+        .with_prefix("clear_")
+        .to_ident(IdentCase::Raw)?;
     let key_view = &field.key_view;
     let value_view = &field.value_view;
     // Pin MutTarget so `*entry_mut(…) = …` / `push_str` resolve through `impl Trait`.
@@ -946,16 +962,22 @@ fn render_map_accessors(field: &MapEmit, companion: &Ident) -> (TokenStream, Tok
             #clear.clear();
         }
     };
-    (getter, mutator)
+    Ok((getter, mutator))
 }
 
 fn render_repeated_accessors(
     field: &RepeatedEmit,
     companion: &Ident,
-) -> (TokenStream, TokenStream) {
+) -> Result<(TokenStream, TokenStream)> {
     let name = &field.name;
-    let name_mut = format_ident!("{}_mut", field.name_str);
-    let clear_name = format_ident!("clear_{}", field.name_str);
+    let name_mut = field
+        .proto_name
+        .with_suffix("_mut")
+        .to_ident(IdentCase::Raw)?;
+    let clear_name = field
+        .proto_name
+        .with_prefix("clear_")
+        .to_ident(IdentCase::Raw)?;
     let elem = &field.slice_elem_ty;
     let get = eager_field(companion, &field.field_const);
     let get_mut = eager_field_mut(companion, &field.field_const);
@@ -993,13 +1015,22 @@ fn render_repeated_accessors(
             #clear.clear();
         }
     };
-    (getter, mutator)
+    Ok((getter, mutator))
 }
 
-fn render_singular_accessors(field: &ScalarEmit, companion: &Ident) -> (TokenStream, TokenStream) {
+fn render_singular_accessors(
+    field: &ScalarEmit,
+    companion: &Ident,
+) -> Result<(TokenStream, TokenStream)> {
     let name = &field.name;
-    let name_mut = format_ident!("{}_mut", field.name_str);
-    let clear_name = format_ident!("clear_{}", field.name_str);
+    let name_mut = field
+        .proto_name
+        .with_suffix("_mut")
+        .to_ident(IdentCase::Raw)?;
+    let clear_name = field
+        .proto_name
+        .with_prefix("clear_")
+        .to_ident(IdentCase::Raw)?;
     let mut_target = &field.mut_target;
     let implicit_ty = &field.implicit_ty;
     let optional_ty = &field.optional_ty;
@@ -1015,8 +1046,11 @@ fn render_singular_accessors(field: &ScalarEmit, companion: &Ident) -> (TokenStr
                 #get.get()
             }
         };
+        let set_name = field
+            .proto_name
+            .with_prefix("set_")
+            .to_ident(IdentCase::Raw)?;
         let set_method = if let Some(eager) = &field.set_eager {
-            let set_name = format_ident!("set_{}", field.name_str);
             quote! {
                 pub fn #set_name(&mut self, src: #eager) {
                     *self.#name_mut() = src.into_lazy();
@@ -1025,7 +1059,6 @@ fn render_singular_accessors(field: &ScalarEmit, companion: &Ident) -> (TokenStr
         } else {
             // Follow-parent (and pinned-eager) singular messages move-replace
             // the stored child. A lazy pin takes the branch above.
-            let set_name = format_ident!("set_{}", field.name_str);
             quote! {
                 pub fn #set_name(&mut self, src: #mut_target) {
                     *self.#name_mut() = src;
@@ -1043,7 +1076,7 @@ fn render_singular_accessors(field: &ScalarEmit, companion: &Ident) -> (TokenStr
                 #clear.clear();
             }
         };
-        return (getter, mutator);
+        return Ok((getter, mutator));
     }
 
     let getter = if matches!(field.getter_shape.eager(), EagerGetter::Optional) {
@@ -1076,7 +1109,7 @@ fn render_singular_accessors(field: &ScalarEmit, companion: &Ident) -> (TokenStr
             #clear.clear();
         }
     };
-    (getter, mutator)
+    Ok((getter, mutator))
 }
 
 fn render_merge_arms(fields: &[FieldEmit], companion: &Ident) -> Vec<TokenStream> {

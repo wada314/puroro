@@ -13,10 +13,9 @@ pub mod layout;
 
 pub(crate) use layout::nested_root_alias;
 
-use crate::case::to_snake_case;
 use crate::descriptor::ProtoFqn;
-use crate::error::{Error, Result};
-use crate::rust_ident::try_escape_ident;
+use crate::error::Result;
+use crate::proto_ident::{IdentCase, IdentKind, ProtoIdent};
 use ::proc_macro2::Ident;
 use ::syn::{Attribute, Item};
 
@@ -98,11 +97,8 @@ impl ModuleForest {
                 so_far.push('.');
             }
             so_far.push_str(segment);
-            let ident = try_escape_ident(segment).map_err(|reason| {
-                Error::Codegen(format!(
-                    "cannot use package segment `{segment}` in `{package}` as a Rust identifier: {reason}"
-                ))
-            })?;
+            let ident =
+                ProtoIdent::new(IdentKind::PackageSegment, segment).to_ident(IdentCase::Raw)?;
             node = node.get_or_insert_child(ident);
             node.add_origin(ModuleOrigin::PackageSegment {
                 package: so_far.clone(),
@@ -204,23 +200,13 @@ impl ModuleNode {
 ///
 /// This is a minimal converter for ASCII protobuf identifiers (`Task` → `task`,
 /// `FooBar` → `foo_bar`). It is not a full unicode ident mapper. Returns
-/// [`Error::Codegen`] when the snake_case result cannot be emitted as a Rust
-/// identifier (e.g. `_`, `_2foo`, `Self`, `Super`, `Crate`).
-pub fn type_name_to_module_ident(type_name: &str) -> Result<Ident> {
+/// [`crate::error::Error::Codegen`] when the snake_case result cannot be emitted
+/// as a Rust identifier (e.g. `_`, `_2foo`, `Self`, `Super`, `Crate`).
+pub fn type_name_to_module_ident(type_name: &ProtoIdent) -> Result<Ident> {
     // Snake_case can land on a Rust keyword (`Struct` → `struct`, `Match` →
-    // `match`, …); escape those as raw idents so companion module paths compile.
-    let snake = to_snake_case(type_name);
-    try_escape_ident(&snake).map_err(|reason| {
-        if snake == type_name {
-            Error::Codegen(format!(
-                "cannot use message name `{type_name}` as a Rust module identifier: {reason}"
-            ))
-        } else {
-            Error::Codegen(format!(
-                "cannot use message name `{type_name}` as a Rust module identifier (derived `{snake}`: {reason})"
-            ))
-        }
-    })
+    // `match`, …); `ProtoIdent` escapes those as raw idents so companion module
+    // paths compile.
+    type_name.to_ident(IdentCase::Snake)
 }
 
 #[cfg(test)]
@@ -313,30 +299,37 @@ mod tests {
 
     #[test]
     fn type_name_to_module_uses_snake_case() {
+        let msg = |name: &str| ProtoIdent::new(IdentKind::Message, name);
         assert_eq!(
-            type_name_to_module_ident("Task").unwrap().to_string(),
+            type_name_to_module_ident(&msg("Task")).unwrap().to_string(),
             "task"
         );
         assert_eq!(
-            type_name_to_module_ident("FooBar").unwrap().to_string(),
+            type_name_to_module_ident(&msg("FooBar"))
+                .unwrap()
+                .to_string(),
             "foo_bar"
         );
         // `Struct` → `struct` (keyword) → raw ident for the companion module.
         assert_eq!(
-            type_name_to_module_ident("Struct").unwrap().to_string(),
+            type_name_to_module_ident(&msg("Struct"))
+                .unwrap()
+                .to_string(),
             "r#struct"
         );
         assert_eq!(
-            type_name_to_module_ident("Match").unwrap().to_string(),
+            type_name_to_module_ident(&msg("Match"))
+                .unwrap()
+                .to_string(),
             "r#match"
         );
         assert_eq!(
-            type_name_to_module_ident("Type").unwrap().to_string(),
+            type_name_to_module_ident(&msg("Type")).unwrap().to_string(),
             "r#type"
         );
         for bad in ["_", "_2foo", "Self", "Super", "Crate"] {
             assert!(
-                type_name_to_module_ident(bad).is_err(),
+                type_name_to_module_ident(&msg(bad)).is_err(),
                 "expected error for `{bad}`"
             );
         }

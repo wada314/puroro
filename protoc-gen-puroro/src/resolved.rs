@@ -22,6 +22,7 @@ use crate::descriptor::{
     BytesLayout, ChildParse, Comments, EnumRepr, MessageLayout, ProtoFqn, StringLayout, Syntax,
     UnknownFieldsPolicy,
 };
+use crate::proto_ident::ProtoIdent;
 use ::std::fmt;
 
 /// Cardinality + singular presence after resolve.
@@ -70,7 +71,7 @@ pub struct File<'a> {
 /// A gRPC service with resolved request/response message handles.
 #[derive(Debug)]
 pub struct Service<'a> {
-    name: String,
+    name: ProtoIdent,
     methods: Vec<Method<'a>>,
     comments: Comments,
 }
@@ -78,7 +79,7 @@ pub struct Service<'a> {
 /// One RPC method on a [`Service`].
 #[derive(Debug)]
 pub struct Method<'a> {
-    name: String,
+    name: ProtoIdent,
     input: &'a Message<'a>,
     output: &'a Message<'a>,
     client_streaming: bool,
@@ -88,7 +89,7 @@ pub struct Method<'a> {
 
 /// A message type with resolved field type handles.
 pub struct Message<'a> {
-    name: String,
+    name: ProtoIdent,
     /// Absolute protobuf FQN (e.g. `.example.v1.Task`).
     fqn: ProtoFqn,
     /// Enclosing message, if nested. Known when this node is allocated
@@ -112,7 +113,7 @@ pub struct Message<'a> {
 /// A field with a resolved [`TypeRef`].
 #[derive(Debug, Clone)]
 pub struct Field<'a> {
-    name: String,
+    name: ProtoIdent,
     number: i32,
     occurrence: FieldOccurrence,
     type_ref: TypeRef<'a>,
@@ -167,14 +168,14 @@ pub enum TypeRef<'a> {
 /// A oneof declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Oneof {
-    name: String,
+    name: ProtoIdent,
     /// Proto source comments for this oneof.
     comments: Comments,
 }
 
 /// An enum type.
 pub struct Enum<'a> {
-    name: String,
+    name: ProtoIdent,
     fqn: ProtoFqn,
     /// Enclosing message, if nested. `None` for file-level enums.
     parent: Option<&'a Message<'a>>,
@@ -190,7 +191,7 @@ pub struct Enum<'a> {
 /// An enum value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumValue {
-    name: String,
+    name: ProtoIdent,
     number: i32,
     /// Proto source comments for this enumerator.
     comments: Comments,
@@ -241,7 +242,7 @@ impl<'a> File<'a> {
 }
 
 impl<'a> Service<'a> {
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &ProtoIdent {
         &self.name
     }
 
@@ -255,7 +256,7 @@ impl<'a> Service<'a> {
 }
 
 impl<'a> Method<'a> {
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &ProtoIdent {
         &self.name
     }
 
@@ -281,7 +282,7 @@ impl<'a> Method<'a> {
 }
 
 impl<'a> Message<'a> {
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &ProtoIdent {
         &self.name
     }
 
@@ -332,7 +333,7 @@ impl<'a> Message<'a> {
 }
 
 impl<'a> Field<'a> {
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &ProtoIdent {
         &self.name
     }
 
@@ -399,7 +400,7 @@ impl<'a> Field<'a> {
 }
 
 impl Oneof {
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &ProtoIdent {
         &self.name
     }
 
@@ -410,7 +411,7 @@ impl Oneof {
 }
 
 impl<'a> Enum<'a> {
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &ProtoIdent {
         &self.name
     }
 
@@ -442,7 +443,7 @@ impl<'a> Enum<'a> {
 }
 
 impl EnumValue {
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &ProtoIdent {
         &self.name
     }
 

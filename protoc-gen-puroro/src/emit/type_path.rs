@@ -1,36 +1,12 @@
 //! Map protobuf FQNs to generated Rust paths via `self::_root::…`.
 
-use super::ident::{IdentKind, try_escape_ident};
 use crate::descriptor::ProtoFqn;
 use crate::error::{Error, Result};
 use crate::module_tree::type_name_to_module_ident;
+use crate::proto_ident::{IdentCase, IdentKind, ProtoIdent};
 use crate::resolved::{Enum, Message};
 use ::syn::parse_quote;
 use ::syn::{Path, PathSegment};
-
-/// File-level enum `.example.v1.Status` → `self::_root::example::v1::Status`.
-///
-/// Prefer [`fqn_to_enum_root_path`] when an [`Enum`] handle is available (nested
-/// enums need the parent message module chain).
-pub fn fqn_to_root_path(fqn: &ProtoFqn) -> Result<Path> {
-    let (package_segments, type_name) = split_fqn_file_level(fqn)?;
-    let mut path = root_path();
-    for seg in package_segments {
-        let ident = try_escape_ident(seg).map_err(|reason| {
-            Error::Codegen(format!(
-                "cannot use package segment `{seg}` in `{fqn}` as a Rust identifier: {reason}"
-            ))
-        })?;
-        path.segments.push(PathSegment::from(ident));
-    }
-    let type_ident = try_escape_ident(type_name).map_err(|reason| {
-        Error::Codegen(format!(
-            "cannot use type name `{type_name}` in `{fqn}` as a Rust identifier: {reason}"
-        ))
-    })?;
-    path.segments.push(PathSegment::from(type_ident));
-    Ok(path)
-}
 
 /// Enum path: file-level or nested under parent message modules.
 ///
@@ -38,10 +14,16 @@ pub fn fqn_to_root_path(fqn: &ProtoFqn) -> Result<Path> {
 /// - `.demo.Task.Kind` → `self::_root::demo::task::Kind`
 pub fn fqn_to_enum_root_path<'a>(enumeration: &'a Enum<'a>) -> Result<Path> {
     match enumeration.parent() {
-        None => fqn_to_root_path(enumeration.fqn()),
+        None => {
+            let package_segments = split_fqn_package_segments(enumeration.fqn())?;
+            let mut path = module_path_from_package(package_segments)?;
+            let ident = enumeration.name().to_ident(IdentCase::Raw)?;
+            path.segments.push(PathSegment::from(ident));
+            Ok(path)
+        }
         Some(parent) => {
             let mut path = message_module_path(parent)?;
-            let ident = IdentKind::Enum.of(enumeration.name()).to_ident()?;
+            let ident = enumeration.name().to_ident(IdentCase::Raw)?;
             path.segments.push(PathSegment::from(ident));
             Ok(path)
         }
@@ -54,7 +36,7 @@ pub fn fqn_to_enum_root_path<'a>(enumeration: &'a Enum<'a>) -> Result<Path> {
 /// - `.demo.Outer.Inner` → `self::_root::demo::outer::Inner`
 pub fn fqn_to_message_root_path<'a>(message: &'a Message<'a>) -> Result<Path> {
     let mut path = parent_module_path(message)?;
-    let ident = IdentKind::Message.of(message.name()).to_ident()?;
+    let ident = message.name().to_ident(IdentCase::Raw)?;
     path.segments.push(PathSegment::from(ident));
     Ok(path)
 }
@@ -65,10 +47,12 @@ pub fn fqn_to_message_lazy_path<'a>(message: &'a Message<'a>) -> Result<Path> {
 }
 
 fn message_sibling_path<'a>(message: &'a Message<'a>, suffix: &str) -> Result<Path> {
-    let msg = IdentKind::Message.of(message.name());
-    msg.to_ident()?;
+    message.name().to_ident(IdentCase::Raw)?;
     let mut path = parent_module_path(message)?;
-    let ident = msg.derive_ident(&format!("{}{suffix}", message.name()))?;
+    let ident = message
+        .name()
+        .with_suffix(suffix)
+        .to_ident(IdentCase::Raw)?;
     path.segments.push(PathSegment::from(ident));
     Ok(path)
 }
@@ -83,7 +67,7 @@ fn parent_module_path<'a>(message: &'a Message<'a>) -> Result<Path> {
         Some(parent) => message_module_path(parent),
         None => {
             let (package, _) = package_and_message_chain(message)?;
-            module_path_from_package(package, message.fqn().as_str())
+            module_path_from_package(package)
         }
     }
 }
@@ -91,21 +75,18 @@ fn parent_module_path<'a>(message: &'a Message<'a>) -> Result<Path> {
 /// Companion module: `self::_root::pkg…::outer::inner` (includes this message).
 fn message_module_path<'a>(message: &'a Message<'a>) -> Result<Path> {
     let mut path = parent_module_path(message)?;
-    let name = message.name();
-    IdentKind::Message.of(name).to_ident()?;
+    message.name().to_ident(IdentCase::Raw)?;
     path.segments
-        .push(PathSegment::from(type_name_to_module_ident(name)?));
+        .push(PathSegment::from(type_name_to_module_ident(
+            message.name(),
+        )?));
     Ok(path)
 }
 
-fn module_path_from_package(package: Vec<&str>, fqn: &str) -> Result<Path> {
+fn module_path_from_package(package: Vec<&str>) -> Result<Path> {
     let mut path = root_path();
     for seg in package {
-        let ident = try_escape_ident(seg).map_err(|reason| {
-            Error::Codegen(format!(
-                "cannot use package segment `{seg}` in `{fqn}` as a Rust identifier: {reason}"
-            ))
-        })?;
+        let ident = ProtoIdent::new(IdentKind::PackageSegment, seg).to_ident(IdentCase::Raw)?;
         path.segments.push(PathSegment::from(ident));
     }
     Ok(path)
@@ -116,7 +97,7 @@ fn package_and_message_chain<'a>(message: &'a Message<'a>) -> Result<(Vec<&'a st
     let mut type_names = Vec::new();
     let mut current = Some(message);
     while let Some(m) = current {
-        type_names.push(m.name());
+        type_names.push(m.name().as_str());
         current = m.parent();
     }
     type_names.reverse();
@@ -152,7 +133,7 @@ fn package_and_message_chain<'a>(message: &'a Message<'a>) -> Result<(Vec<&'a st
     Ok((segments[..type_start].to_vec(), type_names))
 }
 
-fn split_fqn_file_level(fqn: &ProtoFqn) -> Result<(Vec<&str>, &str)> {
+fn split_fqn_package_segments(fqn: &ProtoFqn) -> Result<Vec<&str>> {
     let raw = fqn.as_str().strip_prefix('.').unwrap_or(fqn.as_str());
     if raw.is_empty() {
         return Err(Error::internal(format!(
@@ -160,8 +141,8 @@ fn split_fqn_file_level(fqn: &ProtoFqn) -> Result<(Vec<&str>, &str)> {
         )));
     }
     let mut segments: Vec<&str> = raw.split('.').collect();
-    let type_name = segments.pop().expect("non-empty raw has a last segment");
-    Ok((segments, type_name))
+    segments.pop().expect("non-empty raw has a last segment");
+    Ok(segments)
 }
 
 #[cfg(test)]
@@ -204,13 +185,34 @@ mod tests {
 
     #[test]
     fn maps_packaged_and_top_level_enums() {
-        let packaged = fqn_to_root_path(&ProtoFqn::parse(".demo.Status")).unwrap();
+        let arena = Arena::new();
+        let files = [
+            ProtoFile {
+                enums: vec![desc::enumeration(
+                    "Status",
+                    vec![desc::enum_value("STATUS_UNSPECIFIED", 0)],
+                )],
+                ..desc::proto_file("packaged.proto", "demo")
+            },
+            ProtoFile {
+                enums: vec![desc::enumeration(
+                    "TopStatus",
+                    vec![desc::enum_value("TOP_STATUS_UNSPECIFIED", 0)],
+                )],
+                ..desc::proto_file("top.proto", "")
+            },
+        ];
+        let set = resolve(&arena, &files).unwrap();
+        let packaged = fqn_to_enum_root_path(enumeration(&set, "Status")).unwrap();
         assert_eq!(
             packaged.to_token_stream().to_string(),
             "self :: _root :: demo :: Status"
         );
-        let top = fqn_to_root_path(&ProtoFqn::parse(".Status")).unwrap();
-        assert_eq!(top.to_token_stream().to_string(), "self :: _root :: Status");
+        let top = fqn_to_enum_root_path(enumeration(&set, "TopStatus")).unwrap();
+        assert_eq!(
+            top.to_token_stream().to_string(),
+            "self :: _root :: TopStatus"
+        );
     }
 
     #[test]

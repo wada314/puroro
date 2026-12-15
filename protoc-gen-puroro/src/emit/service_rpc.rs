@@ -4,11 +4,10 @@
 //! wraps them in `rpc` and glob re-exports into the package module. Gated on
 //! `cfg(feature = "rpc")` at the parent module (not here).
 
-use super::ident::{IdentKind, is_simple_ident};
 use super::type_path::fqn_to_message_root_path;
-use crate::case::to_snake_case;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::module_tree::layout::nested_root_alias;
+use crate::proto_ident::IdentCase;
 use crate::resolved::{Method, Service};
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
@@ -27,17 +26,27 @@ pub(super) fn render_rpc_service_items(
     service: &Service<'_>,
     package: &str,
 ) -> Result<(Vec<Item>, Vec<Ident>)> {
-    let svc = IdentKind::Service.of(service.name());
-    let service_ident = svc.to_ident()?;
-    let snake = to_snake_case(service.name());
-    let server_mod = svc.derive_ident(&format!("{snake}_server"))?;
-    let client_mod = svc.derive_ident(&format!("{snake}_client"))?;
-    let server_ident = svc.derive_ident(&format!("{}Server", service.name()))?;
-    let client_ident = svc.derive_ident(&format!("{}Client", service.name()))?;
+    let service_ident = service.name().to_ident(IdentCase::Raw)?;
+    let server_mod = service
+        .name()
+        .with_suffix("_server")
+        .to_ident(IdentCase::Snake)?;
+    let client_mod = service
+        .name()
+        .with_suffix("_client")
+        .to_ident(IdentCase::Snake)?;
+    let server_ident = service
+        .name()
+        .with_suffix("Server")
+        .to_ident(IdentCase::Raw)?;
+    let client_ident = service
+        .name()
+        .with_suffix("Client")
+        .to_ident(IdentCase::Raw)?;
     let root = nested_root_alias();
 
     let full_service_name = if package.is_empty() {
-        service.name().to_owned()
+        service.name().as_str().to_owned()
     } else {
         format!("{package}.{}", service.name())
     };
@@ -58,7 +67,7 @@ pub(super) fn render_rpc_service_items(
         };
         let path = push_method(
             package,
-            service.name(),
+            service.name().as_str(),
             method,
             kind,
             &mut trait_methods,
@@ -245,18 +254,10 @@ fn push_method(
     call_arms: &mut Vec<TokenStream>,
     client_methods: &mut Vec<TokenStream>,
 ) -> Result<String> {
-    if !is_simple_ident(method.name()) {
-        return Err(Error::Codegen(format!(
-            "cannot use method name `{}` as a Rust identifier: not a valid ASCII Rust identifier",
-            method.name()
-        )));
-    }
-    let fn_name = IdentKind::Method
-        .of(method.name())
-        .derive_ident(&to_snake_case(method.name()))?;
+    let fn_name = method.name().to_ident(IdentCase::Snake)?;
     let req_path = fqn_to_message_root_path(method.input())?;
     let resp_path = fqn_to_message_root_path(method.output())?;
-    let grpc_path = grpc_path(package, service_name, method.name());
+    let grpc_path = grpc_path(package, service_name, method.name().as_str());
 
     match kind {
         MethodKind::ServerStreaming => {

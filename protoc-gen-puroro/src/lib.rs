@@ -13,6 +13,7 @@ pub mod field_kind;
 pub mod generate;
 pub mod module_tree;
 pub mod plugin_io;
+pub mod proto_ident;
 pub mod resolved;
 pub mod rust_ident;
 
@@ -20,6 +21,7 @@ pub use crate::descriptor::{CodegenMeta, CodegenRequest, ProtoFqn};
 pub use crate::error::{Error, Result};
 pub use crate::generate::generate;
 pub use crate::plugin_io::{CodeGeneratorResponse, ResponseFile};
+pub use crate::proto_ident::{IdentCase, IdentKind, ProtoIdent};
 
 use crate::plugin_io::decode_request;
 use ::std::io::{self, Read, Write};

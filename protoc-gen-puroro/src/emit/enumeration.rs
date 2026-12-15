@@ -1,11 +1,12 @@
 //! Emit a protobuf enum as a newtype-over-`i32`, or a native Rust `enum`.
 
 use super::docs;
-use super::ident::{IdentKind, is_simple_ident, try_escape_ident};
 use crate::case::to_upper_snake;
 use crate::descriptor::features::EnumType;
 use crate::error::{Error, Result};
+use crate::proto_ident::{IdentCase, ProtoIdent};
 use crate::resolved::Enum;
+use crate::rust_ident::{is_simple_ident, try_escape_ident};
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::{format_ident, quote};
 use ::std::collections::{BTreeMap, BTreeSet};
@@ -29,7 +30,7 @@ pub(super) fn render_enum(e: &Enum<'_>) -> Result<Vec<Item>> {
 }
 
 fn validate_enum(e: &Enum<'_>) -> Result<()> {
-    IdentKind::Enum.of(e.name()).to_ident()?;
+    e.name().to_ident(IdentCase::Raw)?;
 
     let first = e
         .values()
@@ -37,7 +38,7 @@ fn validate_enum(e: &Enum<'_>) -> Result<()> {
         .ok_or_else(|| Error::Codegen(format!("enum `{}` has no values", e.name())))?;
 
     for v in e.values() {
-        if !is_simple_ident(v.name()) {
+        if !is_simple_ident(v.name().as_str()) {
             return Err(Error::Codegen(format!(
                 "cannot use enum value `{}` on `{}` as a Rust identifier: not a valid ASCII Rust identifier",
                 v.name(),
@@ -62,7 +63,7 @@ fn render_newtype_enum(e: &Enum<'_>) -> Result<Vec<Item>> {
         .next()
         .expect("validate_enum requires at least one value");
 
-    let name = IdentKind::Enum.of(e.name()).to_ident()?;
+    let name = e.name().to_ident(IdentCase::Raw)?;
     let enum_doc = docs::doc_attr(e.comments());
     let default_const = variant_const_ident(e.name(), first.name())?;
     let default_self = quote! { Self::#default_const };
@@ -176,7 +177,7 @@ fn render_rust_enum(e: &Enum<'_>) -> Result<Vec<Item>> {
         .next()
         .expect("validate_enum requires at least one value");
 
-    let name = IdentKind::Enum.of(e.name()).to_ident()?;
+    let name = e.name().to_ident(IdentCase::Raw)?;
     let enum_doc = docs::doc_attr(e.comments());
     let unknown_ident = format_ident!("_Unknown");
     let mut variant_idents = Vec::new();
@@ -368,23 +369,34 @@ fn known_value_pattern(numbers: &[i32]) -> TokenStream {
 /// (`Status::UNSPECIFIED`), so that prefix is redundant and we drop it when the
 /// remainder is still a simple identifier. If stripping would leave a non-ident
 /// (`EDITION_2023` → `2023`), keep the full value name.
-pub(super) fn variant_const_ident(enum_name: &str, value_name: &str) -> Result<Ident> {
-    let prefix = format!("{}_", to_upper_snake(enum_name));
-    let rest = value_name.strip_prefix(&prefix).unwrap_or(value_name);
+pub(super) fn variant_const_ident(
+    enum_name: &ProtoIdent,
+    value_name: &ProtoIdent,
+) -> Result<Ident> {
+    let prefix = format!("{}_", to_upper_snake(enum_name.as_str()));
+    let rest = value_name
+        .as_str()
+        .strip_prefix(&prefix)
+        .unwrap_or(value_name.as_str());
     if let Ok(ident) = try_escape_ident(rest) {
         return Ok(ident);
     }
-    try_escape_ident(value_name).map_err(|reason| {
-        Error::Codegen(format!(
-            "cannot derive a Rust constant name from enum value `{value_name}` on `{enum_name}`: {reason}"
-        ))
-    })
+    value_name.to_ident(IdentCase::Raw)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proto_ident::IdentKind;
     use ::quote::ToTokens;
+
+    fn enum_id(name: &str) -> ProtoIdent {
+        ProtoIdent::new(IdentKind::Enum, name)
+    }
+
+    fn val_id(name: &str) -> ProtoIdent {
+        ProtoIdent::new(IdentKind::EnumValue, name)
+    }
 
     #[test]
     fn known_value_pattern_groups_runs() {
@@ -404,27 +416,28 @@ mod tests {
 
     #[test]
     fn strips_enum_name_prefix() {
-        let ident = variant_const_ident("Status", "STATUS_UNSPECIFIED").unwrap();
+        let ident = variant_const_ident(&enum_id("Status"), &val_id("STATUS_UNSPECIFIED")).unwrap();
         assert_eq!(ident.to_string(), "UNSPECIFIED");
-        let ident = variant_const_ident("Priority", "PRIORITY_HIGH").unwrap();
+        let ident = variant_const_ident(&enum_id("Priority"), &val_id("PRIORITY_HIGH")).unwrap();
         assert_eq!(ident.to_string(), "HIGH");
     }
 
     #[test]
     fn keeps_full_name_when_strip_starts_with_digit() {
-        let ident = variant_const_ident("Edition", "EDITION_2023").unwrap();
+        let ident = variant_const_ident(&enum_id("Edition"), &val_id("EDITION_2023")).unwrap();
         assert_eq!(ident.to_string(), "EDITION_2023");
-        let ident = variant_const_ident("Edition", "EDITION_PROTO2").unwrap();
+        let ident = variant_const_ident(&enum_id("Edition"), &val_id("EDITION_PROTO2")).unwrap();
         assert_eq!(ident.to_string(), "PROTO2");
     }
 
     #[test]
     fn prefix_uses_upper_snake_of_the_enum_name() {
-        let ident = variant_const_ident("XmlParser", "XML_PARSER_READY").unwrap();
+        let ident =
+            variant_const_ident(&enum_id("XmlParser"), &val_id("XML_PARSER_READY")).unwrap();
         assert_eq!(ident.to_string(), "READY");
-        let ident = variant_const_ident("XmlParser", "XMLPARSER_READY").unwrap();
+        let ident = variant_const_ident(&enum_id("XmlParser"), &val_id("XMLPARSER_READY")).unwrap();
         assert_eq!(ident.to_string(), "XMLPARSER_READY");
-        let ident = variant_const_ident("Http2", "HTTP2_OK").unwrap();
+        let ident = variant_const_ident(&enum_id("Http2"), &val_id("HTTP2_OK")).unwrap();
         assert_eq!(ident.to_string(), "OK");
     }
 }

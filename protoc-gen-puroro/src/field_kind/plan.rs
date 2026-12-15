@@ -7,8 +7,10 @@ use super::{
 use crate::default_value::interpret_custom_default;
 use crate::descriptor::{BytesLayout, Comments, StringLayout, UnknownFieldsPolicy};
 use crate::error::{Error, Result};
+use crate::proto_ident::ProtoIdent;
 use crate::resolved::{Field, FieldOccurrence, Message, SingularPresence, TypeRef};
 use ::std::collections::HashMap;
+use ::syn::Ident;
 
 /// Per-message field catalog: members in struct order + total common bits.
 #[derive(Debug)]
@@ -39,7 +41,7 @@ pub enum MessageMember<'a> {
 pub struct PlannedField<'a> {
     field: &'a Field<'a>,
     /// e.g. `FIELD_TITLE`
-    field_const: String,
+    field_const: Ident,
     kind: FieldKind<'a>,
     /// `(puroro.child_parse)` for this field. Only message-typed fields read it.
     child_parse: ResolvedChildParse,
@@ -51,7 +53,7 @@ pub struct PlannedField<'a> {
 /// `OneofSlot` group: variants keep individual [`FieldKind`]s with [`PlannedPresence::Oneof`].
 #[derive(Debug)]
 pub struct PlannedOneof<'a> {
-    name: String,
+    name: ProtoIdent,
     /// Proto source comments for the oneof declaration.
     comments: Comments,
     variants: Vec<PlannedField<'a>>,
@@ -84,7 +86,7 @@ impl<'a> PlannedField<'a> {
         self.field
     }
 
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &ProtoIdent {
         self.field.name()
     }
 
@@ -92,7 +94,7 @@ impl<'a> PlannedField<'a> {
         self.field.number()
     }
 
-    pub fn field_const(&self) -> &str {
+    pub fn field_const(&self) -> &Ident {
         &self.field_const
     }
 
@@ -111,7 +113,7 @@ impl<'a> PlannedField<'a> {
 }
 
 impl<'a> PlannedOneof<'a> {
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &ProtoIdent {
         &self.name
     }
 
@@ -227,7 +229,7 @@ pub fn plan_fields<'a>(
                 }
             }
             members.push(MessageMember::Oneof(PlannedOneof {
-                name: oneofs[idx].name().to_owned(),
+                name: oneofs[idx].name().clone(),
                 comments: oneofs[idx].comments().clone(),
                 variants,
             }));
@@ -268,7 +270,7 @@ fn plan_field<'a>(
     next_bit: &mut usize,
     storage: &MessageStoragePlan,
 ) -> Result<PlannedField<'a>> {
-    let field_const = field_number_const(field.name());
+    let field_const = field_number_const(field.name())?;
 
     if field.number() <= 0 {
         return Err(Error::Codegen(format!(
@@ -317,9 +319,9 @@ fn plan_field<'a>(
                 } else {
                     SingularPresence::Explicit
                 };
-                PlannedPresence::from_singular(bit_presence, field.name(), next_bit)
+                PlannedPresence::from_singular(bit_presence, field.name(), next_bit)?
             } else {
-                PlannedPresence::from_singular(presence, field.name(), next_bit)
+                PlannedPresence::from_singular(presence, field.name(), next_bit)?
             };
             let layout = if wire.is_nested_message() {
                 if inline_nested {
@@ -332,7 +334,7 @@ fn plan_field<'a>(
                 *next_bit += 1;
                 PlannedLayout::BitPacked {
                     value_bit,
-                    bit_const: value_bit_const(field.name()),
+                    bit_const: value_bit_const(field.name())?,
                 }
             } else if (matches!(wire, WireTypeKind::String { .. })
                 && field.string_layout() != Some(StringLayout::Heap))
@@ -343,7 +345,7 @@ fn plan_field<'a>(
                 *next_bit += 1;
                 PlannedLayout::InlineOrHeap {
                     heap_bit,
-                    bit_const: super::sso_bit_const(field.name()),
+                    bit_const: super::sso_bit_const(field.name())?,
                 }
             } else {
                 PlannedLayout::Inline
@@ -422,7 +424,7 @@ fn plan_map_field<'a>(field: &'a Field<'a>) -> Result<FieldKind<'a>> {
     Ok(FieldKind::Map { key, value })
 }
 
-fn validate_map_key_wire(key: &WireTypeKind<'_>, field_name: &str) -> Result<()> {
+fn validate_map_key_wire(key: &WireTypeKind<'_>, field_name: &ProtoIdent) -> Result<()> {
     // The allow-list lives on `WireTypeKind::is_legal_map_key()`.
     if key.is_legal_map_key() {
         Ok(())
