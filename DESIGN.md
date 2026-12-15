@@ -376,13 +376,12 @@ These proto names pass `is_simple_ident` on their own, yet fail `try_escape_iden
 | Proto name | Converted word | Why rejected |
 |---|---|---|
 | any entity named `self`, `Self`, `super`, `crate`, or `_` | — | cannot be a raw identifier / reserved in Rust |
-| message `_` or `__` | empty | companion module is empty |
-| message `_2foo` | `2foo` | companion module starts with a digit |
-| message `Self`, `Super`, or `Crate` | `self` / `super` / `crate` | companion module cannot be a raw identifier |
-| oneof `_` or `_2foo`, or oneof variant `_` or `_2foo` | empty / `2foo` | shape or variant type is not a valid ident |
+| message `_`, `__`, or `_2foo` | empty / `2foo` | companion module is empty or starts with a digit |
+| message `Self`, `Super`, `Crate`, `_self`, `SELF`, `_super`, or `_crate` | `self` / `super` / `crate` | companion module cannot be a raw identifier |
+| oneof `_`, `__`, `_2foo`, `_self`, or `SELF` (or variant with those names) | empty / `2foo` / `Self` | shape or variant type is invalid or cannot be a raw identifier |
 | field `_2foo` with a layout associated type or a custom default | `2foo` | `2fooLen`, `2fooRepeated`, `2fooMap`, `2fooMsg`, or `2fooDefault` starts with a digit |
 | service `_2foo` | `2foo` | `2foo_server` / `2foo_client` starts with a digit |
-| RPC method `_`, `_2foo`, `Self`, `Super`, or `Crate` | empty / `2foo` / non-raw keyword | snake_case method ident is invalid or cannot be a raw identifier |
+| RPC method `_`, `__`, `_2foo`, `Self`, `Super`, `Crate`, or `_self` | empty / `2foo` / non-raw keyword | snake_case method ident is invalid or cannot be a raw identifier |
 
 Enum values strip that UPPER_SNAKE prefix, not the enum's raw spelling. `enum XmlParser` strips `XML_PARSER_`, so `XML_PARSER_READY` becomes `READY`. `XMLPARSER_READY` keeps the full value name. `enum Http2` strips `HTTP2_`. A remainder that is not a valid Rust identifier keeps the full name (`EDITION_2023`, `KIND_self`), as the next paragraph describes.
 
@@ -411,7 +410,7 @@ Enum values strip that UPPER_SNAKE prefix, not the enum's raw spelling. `enum Xm
 
 **`crate_name` is a Cargo package name, not a proto name.** `--puroro_opt=crate_name=` must be lowercase ASCII letters, digits, `-`, or `_`, and must start with a letter. The default is `generated`. This string is the directory and the `[package] name`; it is not a Rust module inside `lib.rs`.
 
-**Left to merge or to `rustc`.** Companion modules that collide with a package segment are merged. Two messages that generate the same item name in one module are not renamed; `rustc` reports the duplicate. A keyword in an `Ident::new` position is outside the supported set, and that failure is not the reserved-root-name error.
+**Left to merge or to `rustc`.** Companion modules that collide with a package segment are merged. Two messages that generate the same item name in one module are not renamed; `rustc` reports the duplicate.
 
 ### Public signatures must not surface `puroro-rt`
 

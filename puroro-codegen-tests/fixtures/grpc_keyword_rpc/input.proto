@@ -15,6 +15,7 @@ service KeywordService {
   rpc Type(EchoRequest) returns (stream EchoReply);
   rpc Async(stream EchoRequest) returns (EchoReply);
   rpc For(stream EchoRequest) returns (stream EchoReply);
+  rpc Gen(EchoRequest) returns (EchoReply);
 }
 
 // Lowercase keyword service name exercises trait raw-ident escaping (`pub trait r#match`).

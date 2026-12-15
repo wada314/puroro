@@ -387,13 +387,15 @@ fn emit_oneof(o: &PlannedOneof<'_>) -> Result<OneofEmit> {
 }
 
 fn emit_field(field: &PlannedField<'_>, companion: &Ident) -> Result<FieldEmit> {
-    ident_for("field name", field.name(), field.name())?;
+    let name_ident = ident_for("field name", field.name(), field.name())?;
     Ok(match field.kind() {
-        FieldKind::Map { .. } => FieldEmit::Map(Box::new(emit_map(field, companion)?)),
+        FieldKind::Map { .. } => FieldEmit::Map(Box::new(emit_map(field, name_ident, companion)?)),
         FieldKind::Repeated { .. } => {
-            FieldEmit::Repeated(Box::new(emit_repeated(field, companion)?))
+            FieldEmit::Repeated(Box::new(emit_repeated(field, name_ident, companion)?))
         }
-        FieldKind::Singular { .. } => FieldEmit::Singular(Box::new(emit_scalar(field, companion)?)),
+        FieldKind::Singular { .. } => {
+            FieldEmit::Singular(Box::new(emit_scalar(field, name_ident, companion)?))
+        }
     })
 }
 
@@ -453,7 +455,11 @@ fn emit_oneof_variant(field: &PlannedField<'_>, index: usize) -> Result<OneofVar
     })
 }
 
-fn emit_repeated(field: &PlannedField<'_>, companion: &Ident) -> Result<RepeatedEmit> {
+fn emit_repeated(
+    field: &PlannedField<'_>,
+    name_ident: Ident,
+    companion: &Ident,
+) -> Result<RepeatedEmit> {
     let FieldKind::Repeated { wire, encoding } = field.kind() else {
         return Err(Error::internal(format!(
             "field `{}` is not repeated",
@@ -509,7 +515,7 @@ fn emit_repeated(field: &PlannedField<'_>, companion: &Ident) -> Result<Repeated
     }
 
     Ok(RepeatedEmit {
-        name: ident_for("field name", name, name)?,
+        name: name_ident,
         name_str: name.to_owned(),
         doc: docs::doc_attr(field.field().comments()),
         field_const: format_ident!("{}", field_const),
@@ -523,7 +529,7 @@ fn emit_repeated(field: &PlannedField<'_>, companion: &Ident) -> Result<Repeated
     })
 }
 
-fn emit_map(field: &PlannedField<'_>, companion: &Ident) -> Result<MapEmit> {
+fn emit_map(field: &PlannedField<'_>, name_ident: Ident, companion: &Ident) -> Result<MapEmit> {
     let FieldKind::Map { key, value } = field.kind() else {
         return Err(Error::internal(format!(
             "field `{}` is not a map",
@@ -577,7 +583,7 @@ fn emit_map(field: &PlannedField<'_>, companion: &Ident) -> Result<MapEmit> {
         },
     });
     Ok(MapEmit {
-        name: ident_for("field name", name, name)?,
+        name: name_ident,
         name_str: name.to_owned(),
         doc: docs::doc_attr(field.field().comments()),
         field_const: format_ident!("{}", field_const),
@@ -591,7 +597,11 @@ fn emit_map(field: &PlannedField<'_>, companion: &Ident) -> Result<MapEmit> {
     })
 }
 
-fn emit_scalar(field: &PlannedField<'_>, companion: &Ident) -> Result<ScalarEmit> {
+fn emit_scalar(
+    field: &PlannedField<'_>,
+    name_ident: Ident,
+    companion: &Ident,
+) -> Result<ScalarEmit> {
     let FieldKind::Singular {
         wire,
         presence:
@@ -643,7 +653,7 @@ fn emit_scalar(field: &PlannedField<'_>, companion: &Ident) -> Result<ScalarEmit
     )?;
 
     Ok(ScalarEmit {
-        name: ident_for("field name", name, name)?,
+        name: name_ident,
         name_str: name.to_owned(),
         doc: docs::doc_attr(field.field().comments()),
         field_const: format_ident!("{}", field_const),

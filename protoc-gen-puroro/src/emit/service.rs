@@ -15,7 +15,7 @@ use crate::module_tree::layout::nested_root_alias;
 use crate::resolved::{Method, Service};
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
-use ::syn::{Item, ItemMod, parse2};
+use ::syn::{Item, ItemMod, parse_quote, parse2};
 use ::tonic_build::{CodeGenBuilder, Method as TonicMethodTrait, Service as TonicServiceTrait};
 
 const CODEC_PATH: &str = "::puroro::tonic::PuroroCodec";
@@ -30,7 +30,7 @@ struct TonicServiceSpec {
 }
 
 struct TonicMethodSpec {
-    /// Rust fn name (`say_hello`).
+    /// Rust fn name (`say_hello` or `r#match`).
     name: String,
     /// Proto RPC name (`SayHello`).
     identifier: String,
@@ -43,7 +43,7 @@ struct TonicMethodSpec {
 
 impl TonicServiceSpec {
     fn from_resolved(service: &Service<'_>, package: &str) -> Result<Self> {
-        ident_for("service name", service.name(), service.name())?;
+        let service_ident = ident_for("service name", service.name(), service.name())?;
         let snake = to_snake_case(service.name());
         ident_for("service name", service.name(), &format!("{snake}_server"))?;
         ident_for("service name", service.name(), &format!("{snake}_client"))?;
@@ -52,7 +52,7 @@ impl TonicServiceSpec {
             .map(|m| TonicMethodSpec::from_resolved(m))
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
-            name: service.name().to_owned(),
+            name: service_ident.to_string(),
             package: package.to_owned(),
             identifier: service.name().to_owned(),
             methods,
@@ -70,7 +70,7 @@ impl TonicMethodSpec {
             )));
         }
         let snake = to_snake_case(method.name());
-        ident_for("method name", method.name(), &snake)?;
+        let fn_name = ident_for("method name", method.name(), &snake)?;
         let request = {
             let path = fqn_to_message_root_path(method.input())?;
             quote! { #path }
@@ -80,7 +80,7 @@ impl TonicMethodSpec {
             quote! { #path }
         };
         Ok(Self {
-            name: snake,
+            name: fn_name.to_string(),
             identifier: method.name().to_owned(),
             client_streaming: method.client_streaming(),
             server_streaming: method.server_streaming(),
@@ -206,6 +206,9 @@ fn wrap_tonic_module(tokens: TokenStream, kind: &str, service_name: &str) -> Res
         )));
     }
     let mut module = mods.pop().expect("len checked");
+    module
+        .attrs
+        .push(parse_quote!(#[allow(non_camel_case_types)]));
     let name = module.ident.clone();
     match &mut module.content {
         Some((_, items)) => {

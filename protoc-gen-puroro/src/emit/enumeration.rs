@@ -39,7 +39,7 @@ fn validate_enum(e: &Enum<'_>) -> Result<()> {
     for v in e.values() {
         if !is_simple_ident(v.name()) {
             return Err(Error::Codegen(format!(
-                "cannot use enum value `{}` on `{}` as a Rust identifier",
+                "cannot use enum value `{}` on `{}` as a Rust identifier: not a valid ASCII Rust identifier",
                 v.name(),
                 e.name()
             )));
@@ -133,10 +133,12 @@ fn render_newtype_enum(e: &Enum<'_>) -> Result<Vec<Item>> {
 
     super::parse::parse_items(quote! {
         #enum_doc
+        #[allow(non_camel_case_types)]
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[repr(transparent)]
         pub struct #name(i32);
 
+        #[allow(non_upper_case_globals)]
         impl #name {
             #(#variant_consts)*
         }

@@ -85,6 +85,17 @@ mod rpc_keyword {
             }
             Ok(Response::new(stream::iter(out)))
         }
+
+        async fn r#gen(
+            &self,
+            request: Request<EchoRequest<AReq>>,
+        ) -> Result<Response<EchoReply<Global>>, Status> {
+            let mut reply = EchoReply::new();
+            reply
+                .value_mut()
+                .push_str(&format!("gen:{}", request.into_body().value()));
+            Ok(Response::new(reply))
+        }
     }
 
     struct TestMatchService;
@@ -131,6 +142,7 @@ mod rpc_keyword {
             "/keywordrpc.KeywordService/Type",
             "/keywordrpc.KeywordService/Async",
             "/keywordrpc.KeywordService/For",
+            "/keywordrpc.KeywordService/Gen",
         ] {
             assert!(
                 <KeywordServiceServer<TestKeywordService> as Service<Global>>::handles_path(
@@ -264,6 +276,16 @@ mod rpc_keyword {
             }
             assert_eq!(bvals, ["for:x", "for:y"]);
 
+            // Edition 2024 keyword `Gen` -> `r#gen`.
+            let mut greq = EchoRequest::new();
+            greq.value_mut().push_str("g");
+            let greply = kw_client
+                .r#gen(Request::new(greq), Global)
+                .await
+                .expect("r#gen")
+                .into_body();
+            assert_eq!(greply.value(), "gen:g");
+
             // Lowercase keyword service `match` with method `Mod` -> `r#mod`.
             let mut mreq = EchoRequest::new();
             mreq.value_mut().push_str("k");
@@ -276,5 +298,145 @@ mod rpc_keyword {
         };
 
         ::tokio::join!(server_task, client_task);
+    }
+}
+
+#[cfg(feature = "tonic")]
+mod tonic_keyword {
+    use crate::grpc_keyword_rpc::keywordrpc::tonic::keyword_service_client::KeywordServiceClient as NestedKeywordServiceClient;
+    use crate::grpc_keyword_rpc::keywordrpc::tonic::keyword_service_server::{
+        KeywordService as NestedKeywordService, KeywordServiceServer as NestedKeywordServiceServer,
+    };
+    use crate::grpc_keyword_rpc::keywordrpc::tonic::r#match_client::matchClient as NestedMatchClient;
+    use crate::grpc_keyword_rpc::keywordrpc::tonic::r#match_server::{
+        matchServer as NestedMatchServer, r#match as NestedMatch,
+    };
+    use crate::grpc_keyword_rpc::keywordrpc::{
+        EchoReply, EchoRequest, KeywordService, KeywordServiceClient, KeywordServiceServer,
+        matchClient, matchServer, r#match,
+    };
+    use ::puroro::StringMut;
+    use ::std::pin::Pin;
+    use ::tonic::codegen::tokio_stream::{Stream, iter};
+    use ::tonic::server::NamedService;
+    use ::tonic::transport::Channel;
+    use ::tonic::{Request, Response, Status};
+
+    struct TonicKeywordService;
+
+    #[::tonic::async_trait]
+    impl KeywordService for TonicKeywordService {
+        async fn r#match(
+            &self,
+            request: Request<EchoRequest>,
+        ) -> Result<Response<EchoReply>, Status> {
+            let mut reply = EchoReply::new();
+            reply
+                .value_mut()
+                .push_str(&format!("match:{}", request.into_inner().value()));
+            Ok(Response::new(reply))
+        }
+
+        type TypeStream = Pin<Box<dyn Stream<Item = Result<EchoReply, Status>> + Send>>;
+
+        async fn r#type(
+            &self,
+            request: Request<EchoRequest>,
+        ) -> Result<Response<Self::TypeStream>, Status> {
+            let mut reply = EchoReply::new();
+            reply
+                .value_mut()
+                .push_str(&format!("type:{}", request.into_inner().value()));
+            Ok(Response::new(Box::pin(iter([Ok(reply)]))))
+        }
+
+        async fn r#async(
+            &self,
+            _request: Request<::tonic::Streaming<EchoRequest>>,
+        ) -> Result<Response<EchoReply>, Status> {
+            Ok(Response::new(EchoReply::new()))
+        }
+
+        type ForStream = Pin<Box<dyn Stream<Item = Result<EchoReply, Status>> + Send>>;
+
+        async fn r#for(
+            &self,
+            _request: Request<::tonic::Streaming<EchoRequest>>,
+        ) -> Result<Response<Self::ForStream>, Status> {
+            Ok(Response::new(Box::pin(iter([]))))
+        }
+
+        async fn r#gen(
+            &self,
+            request: Request<EchoRequest>,
+        ) -> Result<Response<EchoReply>, Status> {
+            let mut reply = EchoReply::new();
+            reply
+                .value_mut()
+                .push_str(&format!("gen:{}", request.into_inner().value()));
+            Ok(Response::new(reply))
+        }
+    }
+
+    struct TonicMatchService;
+
+    #[::tonic::async_trait]
+    impl r#match for TonicMatchService {
+        async fn r#mod(
+            &self,
+            request: Request<EchoRequest>,
+        ) -> Result<Response<EchoReply>, Status> {
+            let mut reply = EchoReply::new();
+            reply
+                .value_mut()
+                .push_str(&format!("mod:{}", request.into_inner().value()));
+            Ok(Response::new(reply))
+        }
+    }
+
+    #[test]
+    fn tonic_keyword_stubs_and_named_service() {
+        assert_eq!(
+            <KeywordServiceServer<TonicKeywordService> as NamedService>::NAME,
+            "keywordrpc.KeywordService"
+        );
+        assert_eq!(
+            <NestedKeywordServiceServer<TonicKeywordService> as NamedService>::NAME,
+            "keywordrpc.KeywordService"
+        );
+        assert_eq!(
+            <matchServer<TonicMatchService> as NamedService>::NAME,
+            "keywordrpc.match"
+        );
+        assert_eq!(
+            <NestedMatchServer<TonicMatchService> as NamedService>::NAME,
+            "keywordrpc.match"
+        );
+
+        let _kw_server = KeywordServiceServer::new(TonicKeywordService);
+        let _match_server = matchServer::new(TonicMatchService);
+        fn _assert_keyword_trait<T: KeywordService + NestedKeywordService>() {}
+        fn _assert_match_trait<T: r#match + NestedMatch>() {}
+        _assert_keyword_trait::<TonicKeywordService>();
+        _assert_match_trait::<TonicMatchService>();
+
+        let _ = ::std::any::type_name::<NestedKeywordServiceClient<Channel>>();
+        let _ = ::std::any::type_name::<NestedMatchClient<Channel>>();
+    }
+
+    #[allow(dead_code)]
+    async fn _typecheck_tonic_client_methods(
+        kw: &mut KeywordServiceClient<Channel>,
+        m: &mut matchClient<Channel>,
+    ) -> Result<(), Status> {
+        let _: Response<EchoReply> = kw.r#match(Request::new(EchoRequest::new())).await?;
+        let _: Response<::tonic::codec::Streaming<EchoReply>> =
+            kw.r#type(Request::new(EchoRequest::new())).await?;
+        let _: Response<EchoReply> = kw.r#async(Request::new(iter([]))).await?;
+        let _: Response<::tonic::codec::Streaming<EchoReply>> =
+            kw.r#for(Request::new(iter([]))).await?;
+        let _: Response<EchoReply> = kw.r#gen(Request::new(EchoRequest::new())).await?;
+        let _: Response<EchoReply> = m.r#mod(Request::new(EchoRequest::new())).await?;
+        Ok(())
     }
 }

@@ -1738,6 +1738,7 @@ mod tests {
                             server_streaming: true,
                             ..desc::method("For", req.clone(), resp.clone())
                         },
+                        desc::method("Gen", req.clone(), resp.clone()),
                     ],
                 ),
                 desc::service("match", vec![desc::method("Mod", req, resp)]),
@@ -1770,7 +1771,7 @@ mod tests {
             "keyword service client module should be emitted: {}",
             lib.content
         );
-        for method in ["r#match", "r#type", "r#async", "r#for", "r#mod"] {
+        for method in ["r#match", "r#type", "r#async", "r#for", "r#gen", "r#mod"] {
             assert!(
                 lib.content.contains(&format!("async fn {method}")),
                 "expected escaped method `async fn {method}`: {}",
@@ -1796,6 +1797,93 @@ mod tests {
             "\"/keywordrpc.KeywordService/Type\"",
             "\"/keywordrpc.KeywordService/Async\"",
             "\"/keywordrpc.KeywordService/For\"",
+            "\"/keywordrpc.KeywordService/Gen\"",
+            "\"/keywordrpc.match/Mod\"",
+        ] {
+            assert!(
+                lib.content.contains(path),
+                "expected unescaped wire path {path}: {}",
+                lib.content
+            );
+        }
+    }
+
+    #[test]
+    fn tonic_keyword_service_and_method_names_escape_and_preserve_paths() {
+        let req = ProtoFqn::parse(".keywordrpc.EchoRequest");
+        let resp = ProtoFqn::parse(".keywordrpc.EchoReply");
+        let mut request = desc::request(vec![ProtoFile {
+            messages: vec![
+                MessageDesc {
+                    fields: vec![desc::field("value", 1, FieldType::String)],
+                    ..desc::message("EchoRequest")
+                },
+                MessageDesc {
+                    fields: vec![desc::field("value", 1, FieldType::String)],
+                    ..desc::message("EchoReply")
+                },
+            ],
+            services: vec![
+                desc::service(
+                    "KeywordService",
+                    vec![
+                        desc::method("Match", req.clone(), resp.clone()),
+                        MethodDesc {
+                            server_streaming: true,
+                            ..desc::method("Type", req.clone(), resp.clone())
+                        },
+                        MethodDesc {
+                            client_streaming: true,
+                            ..desc::method("Async", req.clone(), resp.clone())
+                        },
+                        MethodDesc {
+                            client_streaming: true,
+                            server_streaming: true,
+                            ..desc::method("For", req.clone(), resp.clone())
+                        },
+                        desc::method("Gen", req.clone(), resp.clone()),
+                    ],
+                ),
+                desc::service("match", vec![desc::method("Mod", req, resp)]),
+            ],
+            ..desc::proto_file("keyword.proto", "keywordrpc")
+        }]);
+        // Exercise default tonic=true together with rpc=true.
+        request.meta.parameter = Some("rpc=true".into());
+
+        let response = generate(&request).expect("generate keyword tonic + rpc");
+        let lib = response
+            .files
+            .iter()
+            .find(|f| f.name == "lib.rs")
+            .expect("lib.rs");
+
+        assert!(lib.content.contains("pub mod tonic"), "{}", lib.content);
+        assert!(lib.content.contains("pub mod rpc"), "{}", lib.content);
+        assert!(
+            lib.content.contains("pub trait r#match:"),
+            "tonic keyword service trait should be raw-escaped: {}",
+            lib.content
+        );
+        for method in ["r#match", "r#type", "r#async", "r#for", "r#gen", "r#mod"] {
+            assert!(
+                lib.content.contains(&format!("async fn {method}(")),
+                "expected escaped method `async fn {method}`: {}",
+                lib.content
+            );
+        }
+        assert!(
+            lib.content
+                .contains("pub const SERVICE_NAME: &str = \"keywordrpc.match\";"),
+            "tonic SERVICE_NAME should stay unescaped: {}",
+            lib.content
+        );
+        for path in [
+            "\"/keywordrpc.KeywordService/Match\"",
+            "\"/keywordrpc.KeywordService/Type\"",
+            "\"/keywordrpc.KeywordService/Async\"",
+            "\"/keywordrpc.KeywordService/For\"",
+            "\"/keywordrpc.KeywordService/Gen\"",
             "\"/keywordrpc.match/Mod\"",
         ] {
             assert!(
@@ -1808,7 +1896,7 @@ mod tests {
 
     #[test]
     fn rpc_non_raw_keyword_and_invalid_derived_names_return_codegen_error() {
-        let make_req = |service_name: &str, method_name: &str| {
+        let make_req = |param: &str, service_name: &str, method_name: &str| {
             let mut request = desc::request(vec![ProtoFile {
                 messages: vec![
                     MessageDesc {
@@ -1830,28 +1918,40 @@ mod tests {
                 )],
                 ..desc::proto_file("bad.proto", "pkg")
             }]);
-            request.meta.parameter = Some("tonic=false,rpc=true".into());
+            request.meta.parameter = Some(param.into());
             request
         };
 
-        for bad_service in ["self", "Self", "super", "crate", "_", "_2foo", "bad-name"] {
-            let err = generate(&make_req(bad_service, "Call"))
-                .expect_err(&format!("service `{bad_service}` should fail"));
-            let msg = err.to_string();
-            assert!(
-                msg.contains("service name") && msg.contains(bad_service),
-                "unexpected error for service `{bad_service}`: {msg}"
-            );
-        }
+        for param in ["tonic=false,rpc=true", "rpc=false"] {
+            for bad_service in ["self", "Self", "super", "crate", "_", "_2foo", "bad-name"] {
+                let err = generate(&make_req(param, bad_service, "Call"))
+                    .expect_err(&format!("service `{bad_service}` ({param}) should fail"));
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("service name") && msg.contains(bad_service),
+                    "unexpected error for service `{bad_service}` ({param}): {msg}"
+                );
+            }
 
-        for bad_method in ["Self", "self", "Super", "Crate", "_", "_2foo", "bad-method"] {
-            let err = generate(&make_req("Svc", bad_method))
-                .expect_err(&format!("method `{bad_method}` should fail"));
-            let msg = err.to_string();
-            assert!(
-                msg.contains("method name") && msg.contains(bad_method),
-                "unexpected error for method `{bad_method}`: {msg}"
-            );
+            for bad_method in [
+                "Self",
+                "self",
+                "_self",
+                "Super",
+                "Crate",
+                "_",
+                "__",
+                "_2foo",
+                "bad-method",
+            ] {
+                let err = generate(&make_req(param, "Svc", bad_method))
+                    .expect_err(&format!("method `{bad_method}` ({param}) should fail"));
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("method name") && msg.contains(bad_method),
+                    "unexpected error for method `{bad_method}` ({param}): {msg}"
+                );
+            }
         }
     }
 
@@ -1872,7 +1972,7 @@ mod tests {
 
         // Invalid or non-raw-keyword message names (including derived companion modules).
         for bad_msg in [
-            "self", "Self", "super", "crate", "Super", "Crate", "_", "_2foo",
+            "self", "Self", "super", "crate", "Super", "Crate", "_self", "SELF", "_", "__", "_2foo",
         ] {
             let request = desc::request(vec![ProtoFile {
                 messages: vec![desc::message(bad_msg)],
@@ -1967,7 +2067,9 @@ mod tests {
 
         // Invalid or non-raw-keyword oneof and oneof variant names.
         use crate::descriptor::{Comments, OneofDesc};
-        for bad_oneof in ["self", "Self", "super", "crate", "_", "_2foo"] {
+        for bad_oneof in [
+            "self", "Self", "super", "crate", "_self", "SELF", "_", "__", "_2foo",
+        ] {
             let mut variant = desc::field("ok", 1, FieldType::Int32);
             variant.oneof_index = Some(0);
             let request = desc::request(vec![ProtoFile {
@@ -1987,7 +2089,9 @@ mod tests {
                 "unexpected error for oneof `{bad_oneof}`: {err}"
             );
         }
-        for bad_var in ["self", "Self", "super", "crate", "_", "_2foo"] {
+        for bad_var in [
+            "self", "Self", "super", "crate", "_self", "SELF", "_", "__", "_2foo",
+        ] {
             let mut variant = desc::field(bad_var, 1, FieldType::Int32);
             variant.oneof_index = Some(0);
             let request = desc::request(vec![ProtoFile {

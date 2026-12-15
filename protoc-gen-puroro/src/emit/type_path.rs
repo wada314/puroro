@@ -65,6 +65,7 @@ pub fn fqn_to_message_lazy_path<'a>(message: &'a Message<'a>) -> Result<Path> {
 }
 
 fn message_sibling_path<'a>(message: &'a Message<'a>, suffix: &str) -> Result<Path> {
+    ident_for("message name", message.name(), message.name())?;
     let mut path = parent_module_path(message)?;
     let ident = ident_for(
         "message name",

@@ -1,6 +1,6 @@
 //! Escape protobuf names into Rust identifiers (raw idents for keywords).
 
-use ::core::result::Result;
+use ::core::result::Result as CoreResult;
 use ::proc_macro2::{Ident, Span};
 
 /// Escape `name` as a Rust identifier, using a raw ident (`r#…`) for keywords.
@@ -24,7 +24,7 @@ pub fn escape_ident(name: &str) -> Ident {
 /// Rejects non-ASCII / malformed names (per [`is_simple_ident`]), the lone
 /// wildcard `_`, and the four Rust keywords that cannot be raw-escaped
 /// (`self`, `Self`, `super`, `crate`).
-pub fn try_escape_ident(name: &str) -> Result<Ident, &'static str> {
+pub fn try_escape_ident(name: &str) -> CoreResult<Ident, &'static str> {
     if !is_simple_ident(name) {
         return Err("not a valid ASCII Rust identifier");
     }
