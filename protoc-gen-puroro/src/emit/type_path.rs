@@ -1,6 +1,6 @@
 //! Map protobuf FQNs to generated Rust paths via `self::_root::…`.
 
-use super::ident::{ident_for, try_escape_ident};
+use super::ident::{IdentKind, try_escape_ident};
 use crate::descriptor::ProtoFqn;
 use crate::error::{Error, Result};
 use crate::module_tree::type_name_to_module_ident;
@@ -41,7 +41,7 @@ pub fn fqn_to_enum_root_path<'a>(enumeration: &'a Enum<'a>) -> Result<Path> {
         None => fqn_to_root_path(enumeration.fqn()),
         Some(parent) => {
             let mut path = message_module_path(parent)?;
-            let ident = ident_for("enum name", enumeration.name(), enumeration.name())?;
+            let ident = IdentKind::Enum.of(enumeration.name()).to_ident()?;
             path.segments.push(PathSegment::from(ident));
             Ok(path)
         }
@@ -54,7 +54,7 @@ pub fn fqn_to_enum_root_path<'a>(enumeration: &'a Enum<'a>) -> Result<Path> {
 /// - `.demo.Outer.Inner` → `self::_root::demo::outer::Inner`
 pub fn fqn_to_message_root_path<'a>(message: &'a Message<'a>) -> Result<Path> {
     let mut path = parent_module_path(message)?;
-    let ident = ident_for("message name", message.name(), message.name())?;
+    let ident = IdentKind::Message.of(message.name()).to_ident()?;
     path.segments.push(PathSegment::from(ident));
     Ok(path)
 }
@@ -65,13 +65,10 @@ pub fn fqn_to_message_lazy_path<'a>(message: &'a Message<'a>) -> Result<Path> {
 }
 
 fn message_sibling_path<'a>(message: &'a Message<'a>, suffix: &str) -> Result<Path> {
-    ident_for("message name", message.name(), message.name())?;
+    let msg = IdentKind::Message.of(message.name());
+    msg.to_ident()?;
     let mut path = parent_module_path(message)?;
-    let ident = ident_for(
-        "message name",
-        message.name(),
-        &format!("{}{suffix}", message.name()),
-    )?;
+    let ident = msg.derive_ident(&format!("{}{suffix}", message.name()))?;
     path.segments.push(PathSegment::from(ident));
     Ok(path)
 }
@@ -95,7 +92,7 @@ fn parent_module_path<'a>(message: &'a Message<'a>) -> Result<Path> {
 fn message_module_path<'a>(message: &'a Message<'a>) -> Result<Path> {
     let mut path = parent_module_path(message)?;
     let name = message.name();
-    ident_for("message name", name, name)?;
+    IdentKind::Message.of(name).to_ident()?;
     path.segments
         .push(PathSegment::from(type_name_to_module_ident(name)?));
     Ok(path)

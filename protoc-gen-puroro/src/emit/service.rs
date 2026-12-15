@@ -7,7 +7,7 @@
 //! Callers wrap the returned modules under `pub mod tonic { … }` and glob
 //! re-export their contents into the package module.
 
-use super::ident::{ident_for, is_simple_ident};
+use super::ident::{IdentKind, is_simple_ident};
 use super::type_path::fqn_to_message_root_path;
 use crate::case::to_snake_case;
 use crate::error::{Error, Result};
@@ -43,10 +43,11 @@ struct TonicMethodSpec {
 
 impl TonicServiceSpec {
     fn from_resolved(service: &Service<'_>, package: &str) -> Result<Self> {
-        let service_ident = ident_for("service name", service.name(), service.name())?;
+        let svc = IdentKind::Service.of(service.name());
+        let service_ident = svc.to_ident()?;
         let snake = to_snake_case(service.name());
-        ident_for("service name", service.name(), &format!("{snake}_server"))?;
-        ident_for("service name", service.name(), &format!("{snake}_client"))?;
+        svc.derive_ident(&format!("{snake}_server"))?;
+        svc.derive_ident(&format!("{snake}_client"))?;
         let methods = service
             .methods()
             .map(|m| TonicMethodSpec::from_resolved(m))
@@ -70,7 +71,7 @@ impl TonicMethodSpec {
             )));
         }
         let snake = to_snake_case(method.name());
-        let fn_name = ident_for("method name", method.name(), &snake)?;
+        let fn_name = IdentKind::Method.of(method.name()).derive_ident(&snake)?;
         let request = {
             let path = fqn_to_message_root_path(method.input())?;
             quote! { #path }

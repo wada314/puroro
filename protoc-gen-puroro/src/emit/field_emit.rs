@@ -6,7 +6,7 @@
 
 use super::defaults;
 use super::docs;
-use super::ident::{ident_for, to_pascal_case};
+use super::ident::{IdentKind, to_pascal_case};
 use super::layout::{LayoutAssoc, LayoutAssocKind, LenAccess, MessageApply, MessageFraming};
 use super::oneof::{OneofEmit, OneofVariantEmit};
 use super::type_path::{fqn_to_enum_root_path, fqn_to_message_lazy_path, fqn_to_message_root_path};
@@ -357,7 +357,8 @@ pub(super) fn emit_member(member: &MessageMember<'_>, companion: &Ident) -> Resu
 }
 
 fn emit_oneof(o: &PlannedOneof<'_>) -> Result<OneofEmit> {
-    let name = ident_for("oneof name", o.name(), o.name())?;
+    let oneof = IdentKind::Oneof.of(o.name());
+    let name = oneof.to_ident()?;
     if o.variants().is_empty() {
         return Err(Error::Codegen(format!(
             "oneof `{}` has no variants",
@@ -371,9 +372,9 @@ fn emit_oneof(o: &PlannedOneof<'_>) -> Result<OneofEmit> {
         .map(|(i, field)| emit_oneof_variant(field, i))
         .collect::<Result<Vec<_>>>()?;
     let pascal = to_pascal_case(o.name());
-    let shape_name = ident_for("oneof name", o.name(), &pascal)?;
-    let case_name = ident_for("oneof name", o.name(), &format!("{pascal}Case"))?;
-    let storage_name = ident_for("oneof name", o.name(), &format!("{pascal}Storage"))?;
+    let shape_name = oneof.derive_ident(&pascal)?;
+    let case_name = oneof.derive_ident(&format!("{pascal}Case"))?;
+    let storage_name = oneof.derive_ident(&format!("{pascal}Storage"))?;
     Ok(OneofEmit {
         mod_name: name.clone(),
         name,
@@ -387,7 +388,7 @@ fn emit_oneof(o: &PlannedOneof<'_>) -> Result<OneofEmit> {
 }
 
 fn emit_field(field: &PlannedField<'_>, companion: &Ident) -> Result<FieldEmit> {
-    let name_ident = ident_for("field name", field.name(), field.name())?;
+    let name_ident = IdentKind::Field.of(field.name()).to_ident()?;
     Ok(match field.kind() {
         FieldKind::Map { .. } => FieldEmit::Map(Box::new(emit_map(field, name_ident, companion)?)),
         FieldKind::Repeated { .. } => {
@@ -400,7 +401,8 @@ fn emit_field(field: &PlannedField<'_>, companion: &Ident) -> Result<FieldEmit> 
 }
 
 fn emit_oneof_variant(field: &PlannedField<'_>, index: usize) -> Result<OneofVariantEmit> {
-    let name = ident_for("oneof variant name", field.name(), field.name())?;
+    let variant = IdentKind::OneofVariant.of(field.name());
+    let name = variant.to_ident()?;
     let FieldKind::Singular {
         wire,
         presence: PlannedPresence::Oneof,
@@ -422,12 +424,8 @@ fn emit_oneof_variant(field: &PlannedField<'_>, index: usize) -> Result<OneofVar
         SingularSite::Oneof,
     )?;
     let variant_pascal = to_pascal_case(field.name());
-    let variant_name = ident_for("oneof variant name", field.name(), &variant_pascal)?;
-    let field_alias = ident_for(
-        "oneof variant name",
-        field.name(),
-        &format!("{variant_pascal}Field"),
-    )?;
+    let variant_name = variant.derive_ident(&variant_pascal)?;
+    let field_alias = variant.derive_ident(&format!("{variant_pascal}Field"))?;
     // A len slot or a follow-parent child mentions `Layout`. A concrete pin does not.
     let generic_layout = plan.layout.is_some();
     Ok(OneofVariantEmit {
@@ -843,11 +841,9 @@ fn wire_or_sso_assoc(
 }
 
 fn assoc_ident(name: &str, suffix: &str) -> Result<Ident> {
-    ident_for(
-        "field name",
-        name,
-        &format!("{}{suffix}", to_pascal_case(name)),
-    )
+    IdentKind::Field
+        .of(name)
+        .derive_ident(&format!("{}{suffix}", to_pascal_case(name)))
 }
 
 /// How a follow-parent lazy child stores its island buffer.

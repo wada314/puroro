@@ -1,7 +1,7 @@
 //! Emit a protobuf enum as a newtype-over-`i32`, or a native Rust `enum`.
 
 use super::docs;
-use super::ident::{ident_for, is_simple_ident, try_escape_ident};
+use super::ident::{IdentKind, is_simple_ident, try_escape_ident};
 use crate::case::to_upper_snake;
 use crate::descriptor::features::EnumType;
 use crate::error::{Error, Result};
@@ -29,7 +29,7 @@ pub(super) fn render_enum(e: &Enum<'_>) -> Result<Vec<Item>> {
 }
 
 fn validate_enum(e: &Enum<'_>) -> Result<()> {
-    ident_for("enum name", e.name(), e.name())?;
+    IdentKind::Enum.of(e.name()).to_ident()?;
 
     let first = e
         .values()
@@ -62,7 +62,7 @@ fn render_newtype_enum(e: &Enum<'_>) -> Result<Vec<Item>> {
         .next()
         .expect("validate_enum requires at least one value");
 
-    let name = ident_for("enum name", e.name(), e.name())?;
+    let name = IdentKind::Enum.of(e.name()).to_ident()?;
     let enum_doc = docs::doc_attr(e.comments());
     let default_const = variant_const_ident(e.name(), first.name())?;
     let default_self = quote! { Self::#default_const };
@@ -176,7 +176,7 @@ fn render_rust_enum(e: &Enum<'_>) -> Result<Vec<Item>> {
         .next()
         .expect("validate_enum requires at least one value");
 
-    let name = ident_for("enum name", e.name(), e.name())?;
+    let name = IdentKind::Enum.of(e.name()).to_ident()?;
     let enum_doc = docs::doc_attr(e.comments());
     let unknown_ident = format_ident!("_Unknown");
     let mut variant_idents = Vec::new();

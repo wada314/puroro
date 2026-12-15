@@ -4,7 +4,7 @@
 //! wraps them in `rpc` and glob re-exports into the package module. Gated on
 //! `cfg(feature = "rpc")` at the parent module (not here).
 
-use super::ident::{ident_for, is_simple_ident};
+use super::ident::{IdentKind, is_simple_ident};
 use super::type_path::fqn_to_message_root_path;
 use crate::case::to_snake_case;
 use crate::error::{Error, Result};
@@ -27,20 +27,13 @@ pub(super) fn render_rpc_service_items(
     service: &Service<'_>,
     package: &str,
 ) -> Result<(Vec<Item>, Vec<Ident>)> {
-    let service_ident = ident_for("service name", service.name(), service.name())?;
+    let svc = IdentKind::Service.of(service.name());
+    let service_ident = svc.to_ident()?;
     let snake = to_snake_case(service.name());
-    let server_mod = ident_for("service name", service.name(), &format!("{snake}_server"))?;
-    let client_mod = ident_for("service name", service.name(), &format!("{snake}_client"))?;
-    let server_ident = ident_for(
-        "service name",
-        service.name(),
-        &format!("{}Server", service.name()),
-    )?;
-    let client_ident = ident_for(
-        "service name",
-        service.name(),
-        &format!("{}Client", service.name()),
-    )?;
+    let server_mod = svc.derive_ident(&format!("{snake}_server"))?;
+    let client_mod = svc.derive_ident(&format!("{snake}_client"))?;
+    let server_ident = svc.derive_ident(&format!("{}Server", service.name()))?;
+    let client_ident = svc.derive_ident(&format!("{}Client", service.name()))?;
     let root = nested_root_alias();
 
     let full_service_name = if package.is_empty() {
@@ -258,7 +251,9 @@ fn push_method(
             method.name()
         )));
     }
-    let fn_name = ident_for("method name", method.name(), &to_snake_case(method.name()))?;
+    let fn_name = IdentKind::Method
+        .of(method.name())
+        .derive_ident(&to_snake_case(method.name()))?;
     let req_path = fqn_to_message_root_path(method.input())?;
     let resp_path = fqn_to_message_root_path(method.output())?;
     let grpc_path = grpc_path(package, service_name, method.name());

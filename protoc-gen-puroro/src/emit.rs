@@ -121,7 +121,7 @@ fn prepare_message(
     storage: &MessageStoragePlan,
     emit_lazy: bool,
 ) -> Result<PreparedMessage> {
-    let type_name = ident::ident_for("message name", message.name(), message.name())?;
+    let type_name = ident::IdentKind::Message.of(message.name()).to_ident()?;
     let module_name = type_name_to_module_ident(message.name())?;
     let field_plan = plan_fields(message, storage)?;
     let full_name = message.fqn().without_leading_dot();
