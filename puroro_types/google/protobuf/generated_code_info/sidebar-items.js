@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"constant":["FIELD_ANNOTATION"],"mod":["annotation","layout"],"struct":["Annotation"]};
+window.SIDEBAR_ITEMS = {"constant":["FIELD_ANNOTATION"],"mod":["annotation"],"struct":["Annotation"]};

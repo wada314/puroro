@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"constant":["FIELD_FIELDS"],"mod":["layout"]};
+window.SIDEBAR_ITEMS = {"constant":["FIELD_FIELDS"]};

@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"constant":["FIELD_PATHS"],"mod":["layout"]};
+window.SIDEBAR_ITEMS = {"constant":["FIELD_PATHS"]};

@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"constant":["FIELD_LOCATION"],"mod":["layout","location"],"struct":["Location"]};
+window.SIDEBAR_ITEMS = {"constant":["FIELD_LOCATION"],"mod":["location"],"struct":["Location"]};
