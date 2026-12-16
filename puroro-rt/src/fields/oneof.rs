@@ -16,7 +16,7 @@
 use crate::fields::oneof_variant::OneofVariant;
 use crate::fields::shared::field_inspect::{FieldCloneIn, FieldDebug, FieldEncode, FieldPartialEq};
 use crate::fields::shared::{
-    Eager, FieldDeallocate, MessageCommon, MessageCommonAlloc, MessageCommonBits,
+    FieldDeallocate, MessageCommon, MessageCommonAlloc, MessageCommonBits,
     field_presence::{FieldPresence, Oneof},
     value_layout::{ValueLayout, ValueLayoutGet},
     value_slot::{AddressableSlot, ValueSlot, ValueSlotNew},
@@ -219,31 +219,31 @@ impl<E> OneofSlot<E> {
 
     /// Binds this slot to `common` for read access.
     #[inline]
-    pub fn bind<'a, Pb, A: Allocator, U: UnknownStore<A>, L>(
+    pub fn bind<'a, Pb, A: Allocator, U: UnknownStore<A>>(
         &'a self,
-        common: &'a MessageCommon<Pb, A, U, L>,
-    ) -> OneofSlotRef<'a, E, Pb, A, U, L> {
+        common: &'a MessageCommon<Pb, A, U>,
+    ) -> OneofSlotRef<'a, E, Pb, A, U> {
         OneofSlotRef::new(self, common)
     }
 
     /// Binds this slot to `common` for mutation.
     #[inline]
-    pub fn bind_mut<'f, 'c, Pb, A: Allocator, U: UnknownStore<A>, L>(
+    pub fn bind_mut<'f, 'c, Pb, A: Allocator, U: UnknownStore<A>>(
         &'f mut self,
-        common: &'c mut MessageCommon<Pb, A, U, L>,
-    ) -> OneofSlotMut<'f, 'c, E, Pb, A, U, L> {
+        common: &'c mut MessageCommon<Pb, A, U>,
+    ) -> OneofSlotMut<'f, 'c, E, Pb, A, U> {
         OneofSlotMut::new(self, common)
     }
 }
 
-impl<E, P, A: Allocator, U: UnknownStore<A>, L> FieldDeallocate<MessageCommon<P, A, U, L>>
+impl<E, P, A: Allocator, U: UnknownStore<A>> FieldDeallocate<MessageCommon<P, A, U>>
     for OneofSlot<E>
 where
-    E: OneofDeallocate<MessageCommon<P, A, U, L>>,
+    E: OneofDeallocate<MessageCommon<P, A, U>>,
 {
     /// Releases the active variant through `common` (no-op when unset).
     #[inline]
-    fn deallocate(&mut self, common: &MessageCommon<P, A, U, L>) {
+    fn deallocate(&mut self, common: &MessageCommon<P, A, U>) {
         if let Some(old) = self.take() {
             // SAFETY: `common.alloc` owns the active variant's buffers.
             unsafe { old.deallocate(common) };
@@ -268,14 +268,14 @@ impl<E> Default for OneofSlot<E> {
 /// (or hold the same pair of references) so `notification()`-style accessors
 /// always return a handle, including when the group is unset. Per-variant
 /// getters go through [`variant_of`](Self::variant_of).
-pub struct OneofSlotRef<'a, E, Pb, A: Allocator, U: UnknownStore<A> = UnknownFields<A>, L = Eager> {
+pub struct OneofSlotRef<'a, E, Pb, A: Allocator, U: UnknownStore<A> = UnknownFields<A>> {
     slot: &'a OneofSlot<E>,
-    common: &'a MessageCommon<Pb, A, U, L>,
+    common: &'a MessageCommon<Pb, A, U>,
 }
 
-impl<'a, E, Pb, A: Allocator, U: UnknownStore<A>, L> OneofSlotRef<'a, E, Pb, A, U, L> {
+impl<'a, E, Pb, A: Allocator, U: UnknownStore<A>> OneofSlotRef<'a, E, Pb, A, U> {
     #[inline]
-    fn new(slot: &'a OneofSlot<E>, common: &'a MessageCommon<Pb, A, U, L>) -> Self {
+    fn new(slot: &'a OneofSlot<E>, common: &'a MessageCommon<Pb, A, U>) -> Self {
         Self { slot, common }
     }
 
@@ -294,7 +294,7 @@ impl<'a, E, Pb, A: Allocator, U: UnknownStore<A>, L> OneofSlotRef<'a, E, Pb, A, 
     #[inline]
     pub fn variant_of<const FIELD: u32>(
         self,
-    ) -> OneofVariantRef<'a, <E as OneofVariant<FIELD>>::Value, Pb, A, U, L>
+    ) -> OneofVariantRef<'a, <E as OneofVariant<FIELD>>::Value, Pb, A, U>
     where
         E: OneofVariant<FIELD>,
     {
@@ -319,22 +319,14 @@ impl<'a, E, Pb, A: Allocator, U: UnknownStore<A>, L> OneofSlotRef<'a, E, Pb, A, 
 /// consistently (via [`OneofDeallocate`]). A oneof has no presence bit, so the view
 /// carries only `common` (for the allocator). Every method consumes the view, so
 /// a fresh `bind_mut` precedes each mutation.
-pub struct OneofSlotMut<
-    'f,
-    'c,
-    E,
-    Pb,
-    A: Allocator,
-    U: UnknownStore<A> = UnknownFields<A>,
-    L = Eager,
-> {
+pub struct OneofSlotMut<'f, 'c, E, Pb, A: Allocator, U: UnknownStore<A> = UnknownFields<A>> {
     slot: &'f mut OneofSlot<E>,
-    common: &'c mut MessageCommon<Pb, A, U, L>,
+    common: &'c mut MessageCommon<Pb, A, U>,
 }
 
-impl<'f, 'c, E, Pb, A: Allocator, U: UnknownStore<A>, L> OneofSlotMut<'f, 'c, E, Pb, A, U, L> {
+impl<'f, 'c, E, Pb, A: Allocator, U: UnknownStore<A>> OneofSlotMut<'f, 'c, E, Pb, A, U> {
     #[inline]
-    fn new(slot: &'f mut OneofSlot<E>, common: &'c mut MessageCommon<Pb, A, U, L>) -> Self {
+    fn new(slot: &'f mut OneofSlot<E>, common: &'c mut MessageCommon<Pb, A, U>) -> Self {
         Self { slot, common }
     }
 
@@ -342,10 +334,10 @@ impl<'f, 'c, E, Pb, A: Allocator, U: UnknownStore<A>, L> OneofSlotMut<'f, 'c, E,
     /// variant first (last wins on the wire). Backs the decode arms.
     pub fn set(self, value: E)
     where
-        E: OneofGroup<Bits = Pb, Alloc = A, Unknown = U, Layout = L>,
+        E: OneofGroup<Bits = Pb, Alloc = A, Unknown = U>,
         A: Clone,
     {
-        release_active::<E, Pb, A, U, L>(self.slot, self.common);
+        release_active::<E, Pb, A, U>(self.slot, self.common);
         self.slot.set(value);
     }
 
@@ -364,7 +356,7 @@ impl<'f, 'c, E, Pb, A: Allocator, U: UnknownStore<A>, L> OneofSlotMut<'f, 'c, E,
     /// `.merge(…)`.
     pub fn variant_mut<const FIELD: u32>(self) -> &'f mut <E as OneofVariant<FIELD>>::Value
     where
-        E: OneofVariant<FIELD> + OneofGroup<Bits = Pb, Alloc = A, Unknown = U, Layout = L>,
+        E: OneofVariant<FIELD> + OneofGroup<Bits = Pb, Alloc = A, Unknown = U>,
         <E as OneofVariant<FIELD>>::Value: OneofInstall<A>,
         A: Clone,
     {
@@ -377,7 +369,7 @@ impl<'f, 'c, E, Pb, A: Allocator, U: UnknownStore<A>, L> OneofSlotMut<'f, 'c, E,
         );
 
         if needs_install {
-            release_active::<E, Pb, A, U, L>(slot, common);
+            release_active::<E, Pb, A, U>(slot, common);
             slot.set(<E as OneofVariant<FIELD>>::from_variant(
                 OneofInstall::install(common.alloc.clone()),
             ));
@@ -390,10 +382,10 @@ impl<'f, 'c, E, Pb, A: Allocator, U: UnknownStore<A>, L> OneofSlotMut<'f, 'c, E,
     /// Frees the active variant (if any), leaving the slot empty.
     pub fn clear(self)
     where
-        E: OneofGroup<Bits = Pb, Alloc = A, Unknown = U, Layout = L>,
+        E: OneofGroup<Bits = Pb, Alloc = A, Unknown = U>,
         A: Clone,
     {
-        release_active::<E, Pb, A, U, L>(self.slot, self.common);
+        release_active::<E, Pb, A, U>(self.slot, self.common);
     }
 }
 
@@ -401,9 +393,9 @@ impl<'f, 'c, E, Pb, A: Allocator, U: UnknownStore<A>, L> OneofSlotMut<'f, 'c, E,
 ///
 /// Message [`Drop`] uses [`FieldDeallocate`] on [`OneofSlot`] instead, which
 /// does **not** wipe leftover bits (the whole common is going away).
-fn release_active<E, Pb, A, U, L>(slot: &mut OneofSlot<E>, common: &mut MessageCommon<Pb, A, U, L>)
+fn release_active<E, Pb, A, U>(slot: &mut OneofSlot<E>, common: &mut MessageCommon<Pb, A, U>)
 where
-    E: OneofGroup<Bits = Pb, Alloc = A, Unknown = U, Layout = L>,
+    E: OneofGroup<Bits = Pb, Alloc = A, Unknown = U>,
     A: Allocator + Clone,
     U: UnknownStore<A>,
 {
@@ -436,18 +428,18 @@ impl<E: PartialEq> PartialEq for OneofSlot<E> {
     }
 }
 
-impl<E, Pb, A, U, L> FieldPartialEq<MessageCommon<Pb, A, U, L>> for OneofSlot<E>
+impl<E, Pb, A, U> FieldPartialEq<MessageCommon<Pb, A, U>> for OneofSlot<E>
 where
-    E: OneofGroup<Bits = Pb, Alloc = A, Unknown = U, Layout = L>,
+    E: OneofGroup<Bits = Pb, Alloc = A, Unknown = U>,
     A: Allocator,
     U: UnknownStore<A>,
 {
     #[inline]
     fn field_eq(
         &self,
-        common: &MessageCommon<Pb, A, U, L>,
+        common: &MessageCommon<Pb, A, U>,
         other: &Self,
-        other_common: &MessageCommon<Pb, A, U, L>,
+        other_common: &MessageCommon<Pb, A, U>,
     ) -> bool {
         match (self.as_ref(), other.as_ref()) {
             (None, None) => true,
@@ -457,15 +449,15 @@ where
     }
 }
 
-impl<E, Pb, A, U, L> FieldDebug<MessageCommon<Pb, A, U, L>> for OneofSlot<E>
+impl<E, Pb, A, U> FieldDebug<MessageCommon<Pb, A, U>> for OneofSlot<E>
 where
-    E: OneofGroup<Bits = Pb, Alloc = A, Unknown = U, Layout = L>,
+    E: OneofGroup<Bits = Pb, Alloc = A, Unknown = U>,
     A: Allocator,
     U: UnknownStore<A>,
     E::Case: Debug,
 {
     #[inline]
-    fn fmt_debug(&self, _common: &MessageCommon<Pb, A, U, L>, f: &mut Formatter<'_>) -> FmtResult {
+    fn fmt_debug(&self, _common: &MessageCommon<Pb, A, U>, f: &mut Formatter<'_>) -> FmtResult {
         // Discriminant only — matches `notification().case()` in Debug.
         Debug::fmt(&self.as_ref().map(E::case), f)
     }
@@ -500,13 +492,13 @@ where
     }
 }
 
-impl<E, Pb, A, U, L> FieldCloneIn<MessageCommon<Pb, A, U, L>> for OneofSlot<E>
+impl<E, Pb, A, U> FieldCloneIn<MessageCommon<Pb, A, U>> for OneofSlot<E>
 where
-    E: OneofGroup<Bits = Pb, Alloc = A, Unknown = U, Layout = L>,
+    E: OneofGroup<Bits = Pb, Alloc = A, Unknown = U>,
     A: Allocator + Clone,
     U: UnknownStore<A>,
 {
-    fn clone_field(&self, common: &MessageCommon<Pb, A, U, L>, alloc: A) -> Self {
+    fn clone_field(&self, common: &MessageCommon<Pb, A, U>, alloc: A) -> Self {
         Self::from_option(self.as_ref().map(|s| E::clone_storage_in(s, common, alloc)))
     }
 }
@@ -525,21 +517,14 @@ where
 /// when this handle is empty, the returned [`Optional`](::puroro::Optional) is
 /// unset and `get()` yields `D::DEFAULT` (proto custom default or type zero)
 /// without activating the variant — matching official const oneof getters.
-pub struct OneofVariantRef<
-    'a,
-    F,
-    Pb,
-    A: Allocator,
-    U: UnknownStore<A> = UnknownFields<A>,
-    L = Eager,
-> {
+pub struct OneofVariantRef<'a, F, Pb, A: Allocator, U: UnknownStore<A> = UnknownFields<A>> {
     field: Option<&'a F>,
-    common: &'a MessageCommon<Pb, A, U, L>,
+    common: &'a MessageCommon<Pb, A, U>,
 }
 
-impl<'a, F, Pb, A: Allocator, U: UnknownStore<A>, L> OneofVariantRef<'a, F, Pb, A, U, L> {
+impl<'a, F, Pb, A: Allocator, U: UnknownStore<A>> OneofVariantRef<'a, F, Pb, A, U> {
     #[inline]
-    pub fn new(field: Option<&'a F>, common: &'a MessageCommon<Pb, A, U, L>) -> Self {
+    pub fn new(field: Option<&'a F>, common: &'a MessageCommon<Pb, A, U>) -> Self {
         Self { field, common }
     }
 
@@ -559,12 +544,11 @@ impl<
     D,
     Pb,
     U: UnknownStore<A>,
-    Ly,
-> OneofVariantRef<'a, SingularField<T, Oneof, FIELD, A, L, D>, Pb, A, U, Ly>
+> OneofVariantRef<'a, SingularField<T, Oneof, FIELD, A, L, D>, Pb, A, U>
 where
     T::View<'a, A>: Copy,
     D: HasDefault<T::View<'a, A>>,
-    MessageCommon<Pb, A, U, Ly>: MessageCommonBits,
+    MessageCommon<Pb, A, U>: MessageCommonBits,
     L::Slot: AddressableSlot,
     <Oneof as FieldPresence>::ValueSlot<L::Slot>: ValueSlot<L::Slot, A>,
 {
@@ -585,11 +569,10 @@ impl<
     D,
     Pb,
     U: UnknownStore<A>,
-    Ly,
-> OneofVariantRef<'a, SingularField<T, Oneof, FIELD, A, L, D>, Pb, A, U, Ly>
+> OneofVariantRef<'a, SingularField<T, Oneof, FIELD, A, L, D>, Pb, A, U>
 where
     T::View<'a, A>: Copy,
-    MessageCommon<Pb, A, U, Ly>: MessageCommonBits,
+    MessageCommon<Pb, A, U>: MessageCommonBits,
     L::Slot: AddressableSlot,
     <Oneof as FieldPresence>::ValueSlot<L::Slot>: ValueSlot<L::Slot, A>,
 {
@@ -617,7 +600,7 @@ where
 /// not expose the storage type in their signatures (RPIT).
 pub trait OneofGroup
 where
-    Self: OneofDeallocate<MessageCommon<Self::Bits, Self::Alloc, Self::Unknown, Self::Layout>>,
+    Self: OneofDeallocate<MessageCommon<Self::Bits, Self::Alloc, Self::Unknown>>,
 {
     /// Payload-less discriminant of the active variant.
     type Case: Copy;
@@ -646,22 +629,19 @@ where
     /// Unknown-field store baked into the parent message.
     type Unknown: UnknownStore<Self::Alloc>;
 
-    /// Parent [`MessageCommon`] ingest layout ([`Eager`] or [`crate::Lazy`]).
-    type Layout;
-
     /// Discriminant for an active storage value.
     fn case(storage: &Self) -> Self::Case;
 
     /// Project an active storage value to the shared view.
     fn to_ref<'a>(
         storage: &'a Self,
-        common: &'a MessageCommon<Self::Bits, Self::Alloc, Self::Unknown, Self::Layout>,
+        common: &'a MessageCommon<Self::Bits, Self::Alloc, Self::Unknown>,
     ) -> Self::Ref<'a>;
 
     /// Project an active storage value to the mutable view.
     fn to_mut<'a>(
         storage: &'a mut Self,
-        common: &'a mut MessageCommon<Self::Bits, Self::Alloc, Self::Unknown, Self::Layout>,
+        common: &'a mut MessageCommon<Self::Bits, Self::Alloc, Self::Unknown>,
     ) -> Self::Mut<'a>
     where
         Self::Alloc: Clone;
@@ -669,7 +649,7 @@ where
     /// Deep-copies an active storage value into `alloc`.
     fn clone_storage_in(
         storage: &Self,
-        common: &MessageCommon<Self::Bits, Self::Alloc, Self::Unknown, Self::Layout>,
+        common: &MessageCommon<Self::Bits, Self::Alloc, Self::Unknown>,
         alloc: Self::Alloc,
     ) -> Self
     where
@@ -683,9 +663,8 @@ where
     /// bits should already be clear, and clearing them again is a no-op.
     /// Default is a no-op. Message [`Drop`] does not call this
     /// ([`FieldDeallocate`] on the slot is enough).
-    fn after_deallocate(
-        _common: &mut MessageCommon<Self::Bits, Self::Alloc, Self::Unknown, Self::Layout>,
-    ) where
+    fn after_deallocate(_common: &mut MessageCommon<Self::Bits, Self::Alloc, Self::Unknown>)
+    where
         Self::Alloc: Clone,
     {
     }
@@ -696,21 +675,21 @@ where
 /// Returned by generated `notification()`-style accessors even when unset.
 pub struct OneofView<'a, G: OneofGroup>
 where
-    G: OneofDeallocate<MessageCommon<G::Bits, G::Alloc, G::Unknown, G::Layout>>,
+    G: OneofDeallocate<MessageCommon<G::Bits, G::Alloc, G::Unknown>>,
 {
     slot: &'a OneofSlot<G>,
-    common: &'a MessageCommon<G::Bits, G::Alloc, G::Unknown, G::Layout>,
+    common: &'a MessageCommon<G::Bits, G::Alloc, G::Unknown>,
 }
 
 impl<'a, G: OneofGroup> OneofView<'a, G>
 where
-    G: OneofDeallocate<MessageCommon<G::Bits, G::Alloc, G::Unknown, G::Layout>>,
+    G: OneofDeallocate<MessageCommon<G::Bits, G::Alloc, G::Unknown>>,
 {
     /// Creates a shared group view from a slot and message common state.
     #[inline]
     pub fn new(
         slot: &'a OneofSlot<G>,
-        common: &'a MessageCommon<G::Bits, G::Alloc, G::Unknown, G::Layout>,
+        common: &'a MessageCommon<G::Bits, G::Alloc, G::Unknown>,
     ) -> Self {
         Self { slot, common }
     }
@@ -730,7 +709,7 @@ where
 
 impl<'a, G: OneofGroup> OneofViewTrait for OneofView<'a, G>
 where
-    G: OneofDeallocate<MessageCommon<G::Bits, G::Alloc, G::Unknown, G::Layout>>,
+    G: OneofDeallocate<MessageCommon<G::Bits, G::Alloc, G::Unknown>>,
 {
     type Case = G::Case;
     type Ref = G::Ref<'a>;
@@ -751,21 +730,21 @@ where
 /// Returned by generated `notification_mut()`-style accessors even when unset.
 pub struct OneofViewMut<'a, G: OneofGroup>
 where
-    G: OneofDeallocate<MessageCommon<G::Bits, G::Alloc, G::Unknown, G::Layout>>,
+    G: OneofDeallocate<MessageCommon<G::Bits, G::Alloc, G::Unknown>>,
 {
     slot: &'a mut OneofSlot<G>,
-    common: &'a mut MessageCommon<G::Bits, G::Alloc, G::Unknown, G::Layout>,
+    common: &'a mut MessageCommon<G::Bits, G::Alloc, G::Unknown>,
 }
 
 impl<'a, G: OneofGroup> OneofViewMut<'a, G>
 where
-    G: OneofDeallocate<MessageCommon<G::Bits, G::Alloc, G::Unknown, G::Layout>>,
+    G: OneofDeallocate<MessageCommon<G::Bits, G::Alloc, G::Unknown>>,
 {
     /// Creates a mutable group view from a slot and message common state.
     #[inline]
     pub fn new(
         slot: &'a mut OneofSlot<G>,
-        common: &'a mut MessageCommon<G::Bits, G::Alloc, G::Unknown, G::Layout>,
+        common: &'a mut MessageCommon<G::Bits, G::Alloc, G::Unknown>,
     ) -> Self {
         Self { slot, common }
     }
@@ -814,7 +793,7 @@ where
 
 impl<'a, G: OneofGroup> OneofViewMutTrait for OneofViewMut<'a, G>
 where
-    G: OneofDeallocate<MessageCommon<G::Bits, G::Alloc, G::Unknown, G::Layout>>,
+    G: OneofDeallocate<MessageCommon<G::Bits, G::Alloc, G::Unknown>>,
     G::Alloc: Clone,
 {
     type Case = G::Case;

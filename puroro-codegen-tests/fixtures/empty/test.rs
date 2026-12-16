@@ -1,7 +1,7 @@
 //! Behavioural tests for the `empty` fixture (field-less message).
 
 use allocator_api2::alloc::Global;
-use crate::empty::{Empty, EmptyLazy};
+use crate::empty::Empty;
 use puroro::Message;
 
 #[test]
@@ -13,7 +13,6 @@ fn default_encodes_to_empty() {
 #[test]
 fn full_name_is_the_protobuf_type_name() {
     assert_eq!(Empty::<Global>::FULL_NAME, "Empty");
-    assert_eq!(EmptyLazy::<Global>::FULL_NAME, "Empty");
 }
 
 #[test]

@@ -22,8 +22,6 @@ use ::puroro::{DecodeError, WireType};
 use ::unmanaged::UnmanagedVec;
 
 use crate::decode;
-#[cfg(feature = "lazy")]
-use crate::decode::ScannedValue;
 
 /// Untagged body for a wire type (`Varint`, `Int32`, `Int64`, or `Len`).
 #[doc(hidden)]
@@ -46,11 +44,6 @@ pub trait CopyWirePayload: WirePayload + Copy + Sized {
 
     /// Reads one body. The caller already knows the wire type (packed inners).
     fn decode_body(buf: &mut impl Buf) -> Result<Self, DecodeError>;
-
-    /// Uses a value the lazy scanner already decoded. Wrong wire shape is
-    /// [`DecodeError::InvalidTag`].
-    #[cfg(feature = "lazy")]
-    fn from_scanned(value: &ScannedValue) -> Result<Self, DecodeError>;
 }
 
 /// Varint wire body (`WireType::Varint`) — [`Varint`] before proto-type mapping
@@ -86,15 +79,6 @@ impl CopyWirePayload for VarintPayload {
     #[inline]
     fn decode_body(buf: &mut impl Buf) -> Result<Self, DecodeError> {
         Ok(Self(Varint::from_uint64(decode::decode_varint(buf)?)))
-    }
-
-    #[cfg(feature = "lazy")]
-    #[inline]
-    fn from_scanned(value: &ScannedValue) -> Result<Self, DecodeError> {
-        match *value {
-            ScannedValue::Varint(v) => Ok(Self(v)),
-            _ => Err(DecodeError::InvalidTag),
-        }
     }
 }
 
@@ -135,15 +119,6 @@ impl CopyWirePayload for Fixed32Payload {
         buf.copy_to_slice(&mut bytes);
         Ok(Self(bytes))
     }
-
-    #[cfg(feature = "lazy")]
-    #[inline]
-    fn from_scanned(value: &ScannedValue) -> Result<Self, DecodeError> {
-        match *value {
-            ScannedValue::I32(bytes) => Ok(Self(bytes)),
-            _ => Err(DecodeError::InvalidTag),
-        }
-    }
 }
 
 /// Fixed64-family wire body (`WireType::Int64`) — 8 LE bytes (`fixed64` / `double` / …).
@@ -182,15 +157,6 @@ impl CopyWirePayload for Fixed64Payload {
         let mut bytes = [0u8; FIXED64_BYTES];
         buf.copy_to_slice(&mut bytes);
         Ok(Self(bytes))
-    }
-
-    #[cfg(feature = "lazy")]
-    #[inline]
-    fn from_scanned(value: &ScannedValue) -> Result<Self, DecodeError> {
-        match *value {
-            ScannedValue::I64(bytes) => Ok(Self(bytes)),
-            _ => Err(DecodeError::InvalidTag),
-        }
     }
 }
 

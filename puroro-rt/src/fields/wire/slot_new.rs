@@ -1,7 +1,4 @@
 //! Empty string / bytes slot constructors for SSO layouts.
-//!
-//! Eager `Inline` / `InlineOrHeap` always need these. Lazy `WireOrSso` /
-//! `SpanOnly` impls live in [`super::lazy_len`] behind the `lazy` feature.
 
 use ::allocator_api2::alloc::Allocator;
 use ::unmanaged::DefaultIn;
@@ -12,12 +9,12 @@ use crate::fields::wire::sso_bytes::SsoBytes;
 use crate::fields::wire::sso_string::SsoString;
 use ::unmanaged::{UnmanagedString, UnmanagedVec};
 
-/// Construct an empty string slot (eager SSO or, with `lazy`, wire/span).
+/// Construct an empty string slot.
 pub trait StringSlotNew<A: Allocator>: ValueLayout<ProtoString, A> {
     fn new_slot(alloc: A) -> Self::Slot;
 }
 
-/// Construct an empty bytes slot (eager SSO or, with `lazy`, wire/span).
+/// Construct an empty bytes slot.
 pub trait BytesSlotNew<A: Allocator>: ValueLayout<ProtoBytes, A> {
     fn new_slot(alloc: A) -> Self::Slot;
 }

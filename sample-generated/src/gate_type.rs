@@ -2,33 +2,28 @@
 //!
 //! Impls are `impl<A> Gate<A>` only — no `U:` bound on the message type.
 //! Unrecognized tags fail decode with [`DecodeError::UnrecognizedField`].
-//! Not part of the DESIGN.md reference schema. This sample has no lazy alias.
+//! Not part of the DESIGN.md reference schema.
 
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bitvec::array::BitArray;
 use ::bitvec::order::Lsb0;
-use ::core::marker::PhantomData;
 use ::core::mem;
 use ::core::ops::{ControlFlow, DerefMut};
 use ::puroro::{DecodeBuf, DecodeError, WireType};
-use ::puroro_rt::decode::Eager;
 use ::puroro_rt::{
-    CloneRecordFields, ConstructRecordFields, EagerRecordFields, FieldCloneIn, FieldDeallocate,
-    FieldPairVisitor, FieldVisitor, FieldVisitorMut, HasField, Implicit, MessageCommon, ProtoInt32,
-    Record, RecordFields, RejectUnknowns, SingularField,
+    FieldCloneIn, FieldDeallocate, FieldPairVisitor, FieldVisitor, FieldVisitorMut, HasField,
+    Implicit, MessageCommon, ProtoInt32, Record, RecordFields, RejectUnknowns, SingularField,
 };
 
 use crate::gate::FIELD_N;
 
 type Bits = BitArray<[u8; 1], Lsb0>;
 
-/// Eager-only sample; `L` matches generated `*Fields<A, L>` shape.
-pub(crate) struct GateFields<A: Allocator + Clone = Global, L = Eager> {
+pub(crate) struct GateFields<A: Allocator + Clone = Global> {
     n: SingularField<ProtoInt32, Implicit, { FIELD_N }, A>,
-    _layout: PhantomData<L>,
 }
 
-impl<A: Allocator + Clone, L> HasField<{ FIELD_N }> for GateFields<A, L> {
+impl<A: Allocator + Clone> HasField<{ FIELD_N }> for GateFields<A> {
     type Ref<'a>
         = &'a SingularField<ProtoInt32, Implicit, { FIELD_N }, A>
     where
@@ -48,58 +43,41 @@ impl<A: Allocator + Clone, L> HasField<{ FIELD_N }> for GateFields<A, L> {
 }
 
 pub struct Gate<A: Allocator + Clone = Global> {
-    pub(crate) record: Record<GateFields<A, Eager>, A, Eager, RejectUnknowns>,
+    pub(crate) record: Record<GateFields<A>, A, RejectUnknowns>,
 }
 
-::puroro_rt::forward_record!(eager Gate, GateFields);
+::puroro_rt::forward_record!(Gate, GateFields);
 
-impl<A: Allocator + Clone> RecordFields<A, Eager> for GateFields<A, Eager> {
+impl<A: Allocator + Clone> RecordFields<A> for GateFields<A> {
     type Bits = Bits;
     type Unknown = RejectUnknowns;
-    type EagerMessage = Gate<A>;
 
-    const EAGER_NAME: &'static str = "Gate";
-    const LAZY_NAME: &'static str = "Gate";
+    const DEBUG_NAME: &'static str = "Gate";
     const FULL_NAME: &'static str = "example.Gate";
 
     fn empty_bits() -> Self::Bits {
         BitArray::ZERO
     }
 
-    fn visit_mut<V: FieldVisitorMut<MessageCommon<Self::Bits, A, Self::Unknown, Eager>>>(
-        &mut self,
-        v: &mut V,
-    ) -> ControlFlow<V::Break> {
-        v.visit("n", &mut self.n)?;
-        ControlFlow::Continue(())
-    }
-}
-
-impl<A: Allocator + Clone> ConstructRecordFields<A, Eager> for GateFields<A, Eager> {
     fn new(alloc: A) -> Self {
         Self {
             n: SingularField::new_in(alloc),
-            _layout: PhantomData,
         }
     }
-}
 
-impl<A: Allocator + Clone> CloneRecordFields<A, Eager> for GateFields<A, Eager> {
     fn clone_fields(
         &self,
         dst: &mut Self,
-        src_common: &MessageCommon<Self::Bits, A, Self::Unknown, Eager>,
-        dst_common: &MessageCommon<Self::Bits, A, Self::Unknown, Eager>,
+        src_common: &MessageCommon<Self::Bits, A, Self::Unknown>,
+        dst_common: &MessageCommon<Self::Bits, A, Self::Unknown>,
         alloc: A,
     ) {
         let new = FieldCloneIn::clone_field(&self.n, src_common, alloc);
         let mut old = mem::replace(&mut dst.n, new);
         FieldDeallocate::deallocate(&mut old, dst_common);
     }
-}
 
-impl<A: Allocator + Clone> EagerRecordFields<A> for GateFields<A, Eager> {
-    fn visit_fields<V: FieldVisitor<MessageCommon<Self::Bits, A, Self::Unknown, Eager>>>(
+    fn visit_fields<V: FieldVisitor<MessageCommon<Self::Bits, A, Self::Unknown>>>(
         &self,
         v: &mut V,
     ) -> ControlFlow<V::Break> {
@@ -107,7 +85,7 @@ impl<A: Allocator + Clone> EagerRecordFields<A> for GateFields<A, Eager> {
         ControlFlow::Continue(())
     }
 
-    fn visit_pairs<V: FieldPairVisitor<MessageCommon<Self::Bits, A, Self::Unknown, Eager>>>(
+    fn visit_pairs<V: FieldPairVisitor<MessageCommon<Self::Bits, A, Self::Unknown>>>(
         &self,
         other: &Self,
         v: &mut V,
@@ -116,9 +94,17 @@ impl<A: Allocator + Clone> EagerRecordFields<A> for GateFields<A, Eager> {
         ControlFlow::Continue(())
     }
 
+    fn visit_mut<V: FieldVisitorMut<MessageCommon<Self::Bits, A, Self::Unknown>>>(
+        &mut self,
+        v: &mut V,
+    ) -> ControlFlow<V::Break> {
+        v.visit("n", &mut self.n)?;
+        ControlFlow::Continue(())
+    }
+
     fn merge_known<B: DecodeBuf>(
         &mut self,
-        common: &mut MessageCommon<Self::Bits, A, Self::Unknown, Eager>,
+        common: &mut MessageCommon<Self::Bits, A, Self::Unknown>,
         field_number: u32,
         wire_type: WireType,
         buf: &mut B,

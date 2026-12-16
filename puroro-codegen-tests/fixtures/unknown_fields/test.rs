@@ -1,10 +1,8 @@
 //! `(puroro.unknown_fields)` preserve, discard, and reject.
 
 use crate::unknown_fields::{
-    Discard, DiscardChildLazy, DiscardChoice, DiscardClosedLazy, DiscardLazy, DiscardParent,
-    DiscardParentLazy, Keep, KeepLazy, KeepParent, KeepParentLazy, PreserveParent,
-    PreserveParentLazy, Reject,
-    RejectChoice, RejectClosed, RejectLazy, RejectParent, Status,
+    Discard, DiscardChoice, DiscardClosed, DiscardParent, Keep, KeepParent, PreserveParent, Reject,
+    RejectChoice, RejectClosed, RejectParent, Status,
 };
 use ::core::mem::size_of;
 use ::puroro::{DecodeError, Message};
@@ -19,69 +17,16 @@ fn keep_preserves_unknown_tag() {
 }
 
 #[test]
-fn keep_lazy_reads_unknown_from_wire() {
-    let wire = [0x08_u8, 0x03, 0x50, 0x05]; // n=3, field 10 = 5
-    let msg: KeepLazy = KeepLazy::decode(&wire[..]).expect("decode");
-    assert_eq!(msg.n().expect("n").get(), 3);
-    assert_eq!(msg.unknown_fields().count(), 1);
-    assert_eq!(msg.encode_to_vec(), wire);
-}
-
-#[test]
-fn discard_lazy_omits_unknown_on_encode() {
-    let wire = [0x08_u8, 0x03, 0x50, 0x05]; // n=3, field 10 = 5
-    let msg: DiscardLazy = DiscardLazy::decode(&wire[..]).expect("decode");
-    assert_eq!(msg.n().expect("n").get(), 3);
-    assert!(msg.unknown_fields().next().is_none());
-    let encoded = msg.encode_to_vec();
-    assert_eq!(encoded, [0x08, 0x03]);
-    assert_eq!(
-        msg.into_eager().expect("into_eager").encode_to_vec(),
-        encoded
-    );
-}
-
-#[test]
-fn discard_lazy_omits_closed_enum_unknown() {
-    let wire = [0x08_u8, 99];
-    let msg: DiscardClosedLazy = DiscardClosedLazy::decode(&wire[..]).expect("decode");
-    assert!(!msg.status().expect("status").is_set());
-    assert_eq!(msg.status().expect("status").get(), Status::UNSPECIFIED);
-    assert!(msg.unknown_fields().next().is_none());
-    assert!(msg.encode_to_vec().is_empty());
-}
-
-#[test]
-fn parent_encode_keeps_discard_child_unknowns() {
+fn discard_child_drops_unknowns_under_preserve_and_discard_parents() {
     // child = { n = 3, field 10 = 5 }, then the parent's own field 10 = 5.
     let wire = [0x0a_u8, 0x04, 0x08, 0x03, 0x50, 0x05, 0x50, 0x05];
-    let child_kept = [0x0a_u8, 0x04, 0x08, 0x03, 0x50, 0x05];
-    let child_only = [0x08_u8, 0x03, 0x50, 0x05];
-
-    let child: DiscardChildLazy = DiscardChildLazy::decode(&child_only[..]).expect("child");
-    assert_eq!(child.encode_to_vec(), [0x08, 0x03]);
-
-    let preserve: PreserveParentLazy =
-        PreserveParentLazy::decode(&wire[..]).expect("preserve parent");
-    assert_eq!(preserve.encode_to_vec(), wire);
-    let preserve_eager = [0x0a_u8, 0x02, 0x08, 0x03, 0x50, 0x05];
-    assert_eq!(
-        preserve.into_eager().expect("into_eager").encode_to_vec(),
-        preserve_eager
-    );
-
-    let discard: DiscardParentLazy = DiscardParentLazy::decode(&wire[..]).expect("discard parent");
-    assert_eq!(discard.encode_to_vec(), child_kept);
+    let preserve_expected = [0x0a_u8, 0x02, 0x08, 0x03, 0x50, 0x05];
     let child_canonical = [0x0a_u8, 0x02, 0x08, 0x03];
-    assert_eq!(
-        discard.into_eager().expect("into_eager").encode_to_vec(),
-        child_canonical
-    );
 
-    let eager: PreserveParent = PreserveParent::decode(&wire[..]).expect("eager preserve");
-    assert_eq!(eager.encode_to_vec(), preserve_eager);
-    let eager_discard: DiscardParent = DiscardParent::decode(&wire[..]).expect("eager discard");
-    assert_eq!(eager_discard.encode_to_vec(), child_canonical);
+    let preserve: PreserveParent = PreserveParent::decode(&wire[..]).expect("preserve");
+    assert_eq!(preserve.encode_to_vec(), preserve_expected);
+    let discard: DiscardParent = DiscardParent::decode(&wire[..]).expect("discard");
+    assert_eq!(discard.encode_to_vec(), child_canonical);
 }
 
 #[test]
@@ -151,20 +96,6 @@ fn reject_oneof_keeps_variant_and_fails_unknown() {
 }
 
 #[test]
-fn reject_lazy_fails_unknown_tag() {
-    let known = [0x08_u8, 0x03];
-    let lazy: RejectLazy = RejectLazy::decode(&known[..]).expect("lazy decode");
-    assert_eq!(lazy.n().expect("n").get(), 3);
-
-    let wire = [0x08_u8, 0x03, 0x50, 0x05];
-    let result: Result<RejectLazy, _> = RejectLazy::decode(&wire[..]);
-    assert_eq!(
-        result.unwrap_err(),
-        DecodeError::UnrecognizedField { field_number: 10 }
-    );
-}
-
-#[test]
 fn reject_parent_keeps_child_unknowns() {
     // child = { n = 3, field 10 = 5 }
     let wire = [0x0a_u8, 0x04, 0x08, 0x03, 0x50, 0x05];
@@ -187,32 +118,21 @@ fn reject_child_fails_parent_decode() {
 }
 
 #[test]
-fn lazy_parent_defers_reject_child() {
-    // child = { n = 3, field 10 = 5 }. Eager parent merge scans the child and
-    // fails. The lazy parent stores the LEN span and succeeds.
-    let wire = [0x0a_u8, 0x04, 0x08, 0x03, 0x50, 0x05];
-    let lazy: KeepParentLazy =
-        KeepParentLazy::decode(&wire[..]).expect("lazy parent defers the child");
-    assert_eq!(lazy.encode_to_vec(), wire);
-
-    let child = lazy.child().expect("parent scan").expect("child");
-    match child.n() {
-        Ok(_) => panic!("child scan should reject field 10"),
-        Err(err) => assert_eq!(err, DecodeError::UnrecognizedField { field_number: 10 }),
-    }
-    // Infallible encode records the span, drops the scan error, and omits the tag.
-    assert_eq!(Message::encode_to_vec(child), [0x08, 0x03]);
-    assert_eq!(
-        lazy.into_eager().expect_err("eager rebuild rejects"),
-        DecodeError::UnrecognizedField { field_number: 10 }
-    );
-}
-
-#[test]
 fn reject_closed_enum_unknown_is_not_an_error() {
     // field 1 varint 99
     let wire = [0x08_u8, 99];
     let msg: RejectClosed = RejectClosed::decode(&wire[..]).expect("decode");
+    assert!(!msg.status().is_set());
+    assert_eq!(msg.status().get(), Status::UNSPECIFIED);
+    assert!(msg.unknown_fields().next().is_none());
+    assert!(msg.encode_to_vec().is_empty());
+}
+
+#[test]
+fn discard_closed_enum_unknown_is_dropped() {
+    // field 1 varint 99
+    let wire = [0x08_u8, 99];
+    let msg: DiscardClosed = DiscardClosed::decode(&wire[..]).expect("decode");
     assert!(!msg.status().is_set());
     assert_eq!(msg.status().get(), Status::UNSPECIFIED);
     assert!(msg.unknown_fields().next().is_none());

@@ -130,7 +130,7 @@ fn descriptors_module(file_descriptor_set: &[u8]) -> Item {
 }
 
 /// Root names reserved for layout-owned modules (`puroro`, `descriptors`).
-const RESERVED_ROOT_NAMES: &[&str] = &["puroro", "descriptors"];
+pub(crate) const RESERVED_ROOT_NAMES: &[&str] = &["puroro", "descriptors"];
 
 /// `puroro` is the runtime re-export; `descriptors` holds the opt-in FDS bytes.
 fn reject_reserved_root_names(root: &ModuleNode) -> Result<()> {

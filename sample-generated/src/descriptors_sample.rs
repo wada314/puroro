@@ -22,16 +22,12 @@ mod tests {
     use super::*;
     use ::puroro::Message;
 
-    use crate::{Task, TaskLazy};
+    use crate::Task;
 
     #[test]
     fn full_name_is_always_available() {
         assert_eq!(
             Task::<::allocator_api2::alloc::Global>::FULL_NAME,
-            "example.Task"
-        );
-        assert_eq!(
-            TaskLazy::<::allocator_api2::alloc::Global>::FULL_NAME,
             "example.Task"
         );
     }

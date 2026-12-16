@@ -40,7 +40,7 @@ This document specifies the **public interface** of the `puroro` Protocol Buffer
 7. [Design decisions and trade-offs](#7-design-decisions-and-trade-offs)
 8. [Future work](#8-future-work)
    - 8.0 [Per-message traits (not yet generated)](#per-message-traits-not-yet-generated)
-   - 8.1 [Specialized message implementations](#specialized-message-implementations) (`TaskLazy<A>`, `TaskLazy<A, &'buf [u8]>`) — includes [lazy parse timing](#tasklaya--lazy-parse-timing) and [eager / lazy semantic gaps](#eager-and-lazy-semantic-gaps)
+   - 8.1 [Future lazy parsing](#future-lazy-parsing)
    - 8.2 [Other future work](#other-future-work)
 
 ---
@@ -68,8 +68,8 @@ The puroro project comprises several crates and tools with distinct roles:
 
 | Feature | Design intent | Implementation status |
 |---|---|---|
-| `utf8_validation` (`VERIFY` / `NONE`) | Generated decode paths honour the per-field Editions setting. `NONE` uses bytes views (`&[u8]`), not `&str`. `VERIFY` failure is `DecodeError::InvalidUtf8` and is not diverted into unknown fields. | **Done** — `ProtoString` (`VERIFY`, `&str`) vs `ProtoStringUnchecked` (`NONE`, `&[u8]`). proto2 default is `NONE`; overlay with `proto2_utf8=verify`. Eager merge fails immediately; lazy checks on the getter ([eager / lazy gaps](#eager-and-lazy-semantic-gaps)). |
-| Recursion limit | Eager nested-message merge caps its call stack; excess depth → `DecodeError::RecursionLimitExceeded`. This is not a wire-format maximum. | **Done for eager** — `puroro_rt::MessageMerge::merge_from_with_depth` + `RECURSION_LIMIT` (100); user `Message::merge_from` wraps `merge_message` at depth 0. Nested eager catalog paths pass `depth + 1`. Lazy ingest does not count nesting. |
+| `utf8_validation` (`VERIFY` / `NONE`) | Generated decode paths honour the per-field Editions setting. `NONE` uses bytes views (`&[u8]`), not `&str`. `VERIFY` failure is `DecodeError::InvalidUtf8` and is not diverted into unknown fields. | **Done** — `ProtoString` (`VERIFY`, `&str`) vs `ProtoStringUnchecked` (`NONE`, `&[u8]`). proto2 default is `NONE`; overlay with `proto2_utf8=verify`. Decode/merge fails immediately with `DecodeError::InvalidUtf8`. |
+| Recursion limit | Nested-message merge caps its call stack; excess depth → `DecodeError::RecursionLimitExceeded`. This is not a wire-format maximum. | **Done** — `puroro_rt::MessageMerge::merge_from_with_depth` + `RECURSION_LIMIT` (100); user `Message::merge_from` wraps `merge_message` at depth 0. Nested catalog paths pass `depth + 1`. |
 | Deprecated groups (`SGroup` / `EGroup`) | Generated as `ProtoGroup<M>` for proto2 `group` and editions `message_encoding=DELIMITED`. Unknown start-groups are preserved (raw bytes through the matching end-group). | Unknown groups round-trip on the preserve path. A mismatched end-group is `DecodeError::MismatchedEndGroup`. A bare end-group is `DecodeError::InvalidTag`. |
 
 ---
@@ -165,8 +165,6 @@ let s: &str = task.title().get();
 if task.max_retries().is_set() { … }
 ```
 
-**Lazy implementations (`TaskLazy`).** On the eager path, `Optional::new` receives `Some(value)` or `None` derived from the field's presence bit and value slot. On the lazy alias ([§8](#tasklaya--lazy-parse-timing)), numericals are already materialised when the scan finishes. A string or bytes getter decodes its span on first read and returns `Err` before constructing `Optional` if that decode fails (for example `InvalidUtf8`). `has_*` reports wire presence and does not UTF-8-check the payload.
-
 The concrete `D` type is the field wrapper's default marker (`ProtoDefault`, or a message-local ZST such as `MaxRetriesDefault` for `[default = 3]`). Callers never name it: accessors return `Optional<…, impl HasDefault<T>>`.
 
 ### `Message`
@@ -218,7 +216,7 @@ pub trait Message: Sized {
 
 **Non-deterministic field order.** The encoder may emit known fields in any order. Two encodes of the same logical message are not guaranteed to produce identical bytes; compare with `PartialEq`, not with encode output equality. See [IMPLEMENTATION.md §12](IMPLEMENTATION.md#12-message-level-wire-io).
 
-**Name conflicts.** If a proto field is named `validate`, `unknown_fields`, `encode`, `encode_to_vec`, etc., the inherent field getter wins; use `Message::validate(&msg)` (UFCS). `has_*()` on a lazy alias is inherent and collides the same way. Lazy `encoded_len()` / `encode()` / `encode_to_vec()` / `push()` / `finish()` are [`LazyMessage`](puroro-rt/src/decode/lazy_scan.rs) methods, not inherent methods and not `Message` items. `LazyMessage::encode` and `LazyMessage::encode_to_vec` return `Result` and require a finished scan. With both traits in scope, call those two by UFCS. `decode` is `Message::decode`.
+**Name conflicts.** If a proto field is named `validate`, `unknown_fields`, `encode`, `encode_to_vec`, etc., the inherent field getter wins; use `Message::validate(&msg)` (UFCS). `decode` is `Message::decode`.
 
 **Allocator.** `Alloc` is the message's single allocator type. [`Message::allocator`](#message) borrows the canonical copy stored in the message. Nested message fields construct children with `Message::new_in` under the bound `M: Message<Alloc = A>` (same `A` as the parent). An inherent `new()` for `Global` may still be emitted on the concrete type. `decode` requires `Self: Default` (typically `A: Default`); otherwise use `new_in(alloc)` then `merge_from`.
 
@@ -228,7 +226,7 @@ Two layers. Light identity is always on; encoded descriptor bytes are opt-in on 
 
 #### Always on — `Message::FULL_NAME`
 
-Every generated message (eager and lazy) sets [`Message::FULL_NAME`](src/message.rs) to the absolute protobuf type name **without** a leading `.` (`example.Task`, nested `example.Task.Inner`, or `Empty` when the file has no `package`). That matches `type.googleapis.com/…` URLs. The catalog owns the string as [`RecordFields::FULL_NAME`](puroro-rt/src/message_record.rs); `forward_record!(eager Task, TaskFields)` forwards it onto the user type from `$fields<A, Eager>` / `$fields<A, Lazy<…>>`.
+Every generated message sets [`Message::FULL_NAME`](src/message.rs) to the absolute protobuf type name **without** a leading `.` (`example.Task`, nested `example.Task.Inner`, or `Empty` when the file has no `package`). That matches `type.googleapis.com/…` URLs. The catalog owns the string as [`RecordFields::FULL_NAME`](puroro-rt/src/message_record.rs); `forward_record!(Task, TaskFields)` forwards it onto the user type from `$fields<A>`.
 
 This is not a reflection API: there is no field table, no dynamic get/set, and no `DynamicMessage`. Look up a message inside an embedded set by this name when needed.
 
@@ -265,11 +263,10 @@ Inside that set, each `FileDescriptorProto.name` is a path relative to the proto
 
 This section is the normative reference for what the code generator emits. All field patterns are illustrated using a single **editions** reference schema, since editions can express every variant (implicit/explicit presence, custom defaults, required-like semantics, open/closed enums, packed/expanded repeated) in one file.
 
-This section is the **normative** shape of what `protoc-gen-puroro` emits. The shell is two newtypes around [`puroro_rt::Record`](puroro-rt/src/message_record.rs). The lazy alias uses the same field names with `Result` getters and no mutators ([§8](#tasklaya--lazy-parse-timing)). Hand-written [`sample-generated/`](sample-generated/) uses that same shell. Remaining sample-vs-production differences — flat modules, short-name `use`s, no `@generated` header, `task::MessageFallible`, eager-only `School` / `Student` / `Marker`, and `pub(crate) record` so a sibling `lazy` module can call `self.record.field` — are documented in [IMPLEMENTATION.md §9](IMPLEMENTATION.md#9-struct-layout). For each message type the generator must emit:
+This section is the **normative** shape of what `protoc-gen-puroro` emits. The shell is a newtype around [`puroro_rt::Record`](puroro-rt/src/message_record.rs). Hand-written [`sample-generated/`](sample-generated/) uses that same shell. Remaining sample-vs-production differences — flat modules, short-name `use`s, no `@generated` header, and `task::MessageFallible` — are documented in [IMPLEMENTATION.md §9](IMPLEMENTATION.md#9-struct-layout). For each message type the generator must emit:
 
-1. **The primary struct** — `Task<A>`, a newtype around `puroro_rt::Record<TaskFields<A, Eager>, …>` (§4.0–4.10). Slots are **`puroro_rt::fields` catalog types** on `TaskFields` (see [IMPLEMENTATION.md §2](IMPLEMENTATION.md#2-architecture-overview)). Field accessors are **inherent methods** on `Task`.
-2. **The lazy message (opt-in)** — `TaskLazy<A>`, same field names, `Result<_, DecodeError>` getters, no `_mut` ([§8](#tasklaya--lazy-parse-timing)). Emitted only with `--puroro_opt=lazy=true`. The plugin emits `TaskFields<A, L>` for the slots and the `Task<A>` newtype (plus `TaskLazy<A>` when opted in). `TaskFields` is `pub(crate)`. [`sample-generated/`](sample-generated/) always includes the lazy newtypes. `School`, `Student`, and `Marker` stay eager-only in the sample.
-3. **(Future) Per-message traits** — `foo::Message` / `foo::MessageFallible` (in that message's companion module) ([§8](#8-future-work)). The plugin does not emit those traits. The handwritten sample implements `task::MessageFallible` on eager `Task` only. A borrowing view is not part of this sample; the measured `Address` spike is [`archive/address-view-spike`](archive/address-view-spike/).
+1. **The primary struct** — `Task<A>`, a newtype around `puroro_rt::Record<TaskFields<A>, …>` (§4.0–4.10). Slots are **`puroro_rt::fields` catalog types** on `TaskFields` (see [IMPLEMENTATION.md §2](IMPLEMENTATION.md#2-architecture-overview)). `TaskFields` is `pub(crate)`. Field accessors are **inherent methods** on `Task`.
+2. **(Future) Per-message traits** — `foo::Message` / `foo::MessageFallible` (in that message's companion module) ([§8](#8-future-work)). The plugin does not emit those traits. The handwritten sample implements `task::MessageFallible` on `Task`. A borrowing view is not part of this sample; the measured `Address` spike is [`archive/address-view-spike`](archive/address-view-spike/).
 
 Generated Rust is not hand-edited. Navigational comments in generated output are **not required**; semantics and usage are documented on the library API (`puroro` / `puroro-rt` rustdoc) and in this document / [IMPLEMENTATION.md](IMPLEMENTATION.md). Proto source comments (`SourceCodeInfo`) are forwarded onto user-facing types and getters as rustdoc ([IMPLEMENTATION.md §9](IMPLEMENTATION.md#generated-headers)). Production modules still carry an `@generated` file header ([IMPLEMENTATION.md §9](IMPLEMENTATION.md#generated-headers)). The shell reference is the plugin's `Record` newtypes ([IMPLEMENTATION.md §9](IMPLEMENTATION.md#9-struct-layout)). [`sample-generated/`](sample-generated/) is the hand-written copy of that shell.
 
@@ -291,7 +288,7 @@ Generated Rust is not hand-edited. Navigational comments in generated output are
 
 Do **not** `pub use` a nested type into the same module as its parent struct. That is what would make `message Foo { message Foo {} }` (and `message Foo { enum Foo {} }`) collide.
 
-**Companion item names omit the message.** The companion module is already the namespace, so generated items there do not repeat the message's Pascal name. For `message Task` the paths are `task::Inner`, `task::Kind`, `task::notification::Notification`, `task::MaxRetriesDefault` — not `TaskInner` / `TaskNotification` / `TaskMaxRetriesDefault`. The same rule covers message-local traits: `task::Message` and `task::MessageFallible`, not `TaskMessage` / `TaskMessageFallible`. The ingest-kind trait follows it too (`task::Layout`, `address::Layout`, `point::Layout`). The plugin emits that trait in the companion. Do not `pub use` these into the parent next to the struct. `Message` would sit beside `puroro::Message`, and `Layout` / `MessageFallible` would collide across messages. Callers qualify them (`task::MessageFallible`). `Layout` and `MessageFallible` are generic identifiers; keep the companion module in the path rather than importing the bare name.
+**Companion item names omit the message.** The companion module is already the namespace, so generated items there do not repeat the message's Pascal name. For `message Task` the paths are `task::Inner`, `task::Kind`, `task::notification::Notification`, `task::MaxRetriesDefault` — not `TaskInner` / `TaskNotification` / `TaskMaxRetriesDefault`. The same rule covers message-local traits: `task::Message` and `task::MessageFallible`, not `TaskMessage` / `TaskMessageFallible`. Do not `pub use` these into the parent next to the struct: `Message` would sit beside `puroro::Message`, and `MessageFallible` would collide across messages. Callers qualify them (`task::MessageFallible`). `MessageFallible` is a generic identifier; keep the companion module in the path rather than importing the bare name.
 
 Message-typed *fields* (e.g. `Address assignee`) reference sibling generated types by path; they do **not** by themselves create a nested module under the parent message.
 
@@ -355,10 +352,10 @@ Rust forbids four keywords even as raw identifiers (`self`, `Self`, `super`, `cr
 
 | Target Rust context (`RustIdentKind`) | Generated items | Case rule |
 |---|---|---|
-| `Type` | message structs (`Task`, `TaskFields`, `TaskLazy`, `*Slot`), enum types (`Status`), oneof types (`Kind`, `KindCase`, `KindStorage`, `KindValue`, variants, `*Field`), custom-default markers (`*Default`), layout associated types (`*Len`, `*Repeated`, `*Map`, `*Msg`), RPC service traits & stubs (`Match`, `MatchServer`, `MatchClient`) | `to_pascal_case` (+ optional prefix/suffix), then `try_escape_ident` |
+| `Type` | message structs (`Task`, `TaskFields`, `*Slot`), enum types (`Status`), oneof types (`Kind`, `KindCase`, `KindStorage`, `KindValue`, variants, `*Field`), custom-default markers (`*Default`), RPC service traits & stubs (`Match`, `MatchServer`, `MatchClient`) | `to_pascal_case` (+ optional prefix/suffix), then `try_escape_ident` |
 | `Module` | package segments (`foo_bar`), message companion modules (`task`, `r#struct`), oneof submodules (`email_address`), RPC stub modules (`match_server`, `match_client`) | `to_snake_case` (+ optional prefix/suffix), then `try_escape_ident` |
 | `Field` | struct fields on `*Fields` | `to_snake_case`, then `try_escape_ident` |
-| `Method` | field getters & mutators (`r#type`, `type_mut`, `clear_type`, `set_*`, `has_*`), oneof & variant accessors, RPC methods (`say_hello`, `r#match`, `r#gen`) | `to_snake_case` (+ optional prefix/suffix), then `try_escape_ident` |
+| `Method` | field getters & mutators (`r#type`, `type_mut`, `clear_type`, `set_*`), oneof & variant accessors, RPC methods (`say_hello`, `r#match`, `r#gen`) | `to_snake_case` (+ optional prefix/suffix), then `try_escape_ident` |
 | `Const` | `FIELD_*` / `BIT_*` constants, enum value constants and `ENUM_REPR_RUST_ENUM` variants (after stripping `ENUM_NAME_`) | `to_upper_snake` (+ optional prefix/suffix), then `try_escape_ident` |
 
 Word breaks are `_`, and an ASCII uppercase byte when the previous byte is ASCII lowercase (`fooBar` → `foo` + `Bar`) or the next byte is ASCII lowercase (`XMLParser` → `XML` + `Parser`). A run of capitals stays one word until that second rule fires (`IOError` → `IoError` / `io_error`, `JSType` → `JsType` / `js_type`, `XMLHttpRequest` → `XmlHttpRequest` / `xml_http_request`). Digits stay inside the current word (`Http2` → `Http2` / `http2`). A following capital splits only when a lowercase byte comes after it (`HTTP2Parser` → `Http2Parser` / `http2_parser`). A digit is not a lowercase letter, so `A2B` stays one word (`A2b` / `a2b`). `iOS` splits at the lower-to-upper boundary and leaves the capital run together (`i_os`, `IOs`).
@@ -433,9 +430,9 @@ If a new public API would need a `puroro-rt` name, **add or reexport a stable st
 
 ### 4.0 Inherent accessors (current)
 
-The normative generated API is the concrete message struct's inherent `impl` block. Sample messages ([`Task`](sample-generated/src/task_type.rs) / [`School`](sample-generated/src/school_type.rs) / [`Student`](sample-generated/src/student_type.rs) / [`Point`](sample-generated/src/point_type.rs) / [`Address`](sample-generated/src/address_type.rs)) are owned-only (`Drop` / `Message`); an inlined child is a full `M`, not a view over a shared parent common. With `--puroro_opt=lazy=true`, each message also gets an experimental lazy alias (`TaskLazy`, …) with fallible getters and no mutators ([§8](#tasklaya--lazy-parse-timing)); the sample always includes those aliases. Per-message traits (`foo::Message` / `foo::MessageFallible`, in the companion) stay [§8](#8-future-work). Callers of today's generated plugin output use `Name` (or `NameLazy` when opted in, or [`Message`](#message) for codec / infrastructure).
+The normative generated API is the concrete message struct's inherent `impl` block. Sample messages ([`Task`](sample-generated/src/task_type.rs) / [`School`](sample-generated/src/school_type.rs) / [`Student`](sample-generated/src/student_type.rs) / [`Point`](sample-generated/src/point_type.rs) / [`Address`](sample-generated/src/address_type.rs)) are owned-only (`Drop` / `Message`); an inlined child is a full `M`, not a view over a shared parent common. Per-message traits (`foo::Message` / `foo::MessageFallible`, in the companion) stay [§8](#8-future-work). Callers of today's generated plugin output use `Name` (or [`Message`](#message) for codec / infrastructure).
 
-**Read / write shape (eager `Task<A>`):**
+**Read / write shape (`Task<A>`):**
 
 | Field kind | Getter | Mutator | Clear |
 |---|---|---|---|
@@ -445,7 +442,7 @@ The normative generated API is the concrete message struct's inherent `impl` blo
 | Singular string (`utf8_validation=NONE`) | same views as bytes (`&[u8]`) | `*_mut()` → `impl BytesMut<A>` | `clear_*()` |
 | Singular bytes (default SSO) | `Optional<&[u8], …>` or `&[u8]` | `*_mut()` → `impl BytesMut<A>` | `clear_*()` |
 | IMPLICIT open enum (`status`) | `Optional` (`is_set` when non-zero) | `*_mut()` → `impl DerefMut<Target = E>` | `clear_*()` |
-| Nested message (`assignee`, `origin`) | `Option<&Child>` (`Child` follows `(puroro.child_parse)` / parent layout: sample `assignee` → `AddressLazy<A>`, `origin` → `Point<A>`) | `*_mut()` → `&mut Child` (creates if absent) | `clear_*()` (+ `set_*` move-replace) |
+| Nested message (`assignee`, `origin`) | `Option<&Child>` (`Address<A>`, `Point<A>`) | `*_mut()` → `&mut Child` (creates if absent) | `clear_*()` (+ `set_*` move-replace) |
 | Repeated packable | `&[T]` | `*_mut()` → `impl DerefMut<Target = Vec<T, A>>` (`allocator_api2`) | `clear_*()` |
 | Repeated message (`watchers`) | `&[Address<A>]` | `impl DerefMut<Target = Vec<Address<A>, A>>` (`push(addr)`) | `clear_*()` |
 | Repeated string (VERIFY) / bytes | `&[impl Deref<Target = str>]` / `&[impl Deref<Target = [u8]>]` | `*_mut()` → `impl RepeatedStringMut<A>` / `impl RepeatedBytesMut<A>` (`push` then fill) | `clear_*()` |
@@ -454,7 +451,7 @@ The normative generated API is the concrete message struct's inherent `impl` blo
 | Map (message value) | [`MapRef`](src/map.rs) (`get` → `Option<&M>`) | [`MapMut`](src/map.rs) (`entry_mut` → `&mut M`) | `clear_*()` |
 | Oneof group | `impl OneofView` (`case()` / `as_ref()`); `postal()` → `Option<&Address<A>>` | `impl OneofViewMut` + per-variant `*_mut()` (`postal_mut()` → `&mut Address<A>`) | `clear_notification()` |
 
-Presence for EXPLICIT fields on the **eager** path is checked with `field().is_set()` / `field().get()` — there are **no** generated eager `has_*`, `*_raw`, or `push_*` helpers. The lazy alias does generate `has_*()` for wire presence without semantic decode ([§8](#tasklaya--lazy-parse-timing)). Nested messages use `set_*` as move-replace of the slot (`set_assignee` accepts eager `Address` and converts via `into_lazy` when the child is pinned lazy). Mutation is otherwise via `_mut` (+ `clear_*`); see also [§5.1 Mutation API](#51-chosen-design-single-type-parameter).
+Presence for EXPLICIT fields is checked with `field().is_set()` / `field().get()` — there are **no** generated `has_*`, `*_raw`, or `push_*` helpers. Nested messages use `set_*` as move-replace of the slot. Mutation is otherwise via `_mut` (+ `clear_*`); see also [§5.1 Mutation API](#51-chosen-design-single-type-parameter).
 
 ```rust
 // EXPLICIT string — `push_str` needs `use puroro::StringMut`
@@ -601,7 +598,7 @@ Singular `bool` uses the same accessor shape; storage is bit-packed into the mes
 
 #### Explicit presence (`features.field_presence = EXPLICIT`, edition 2024 default)
 
-Equivalent to proto2 `optional`. Presence is tracked independently of value. The **`Optional` accessor is the primary read API**; mutation uses `_mut` / `clear_*` (no generated eager `has_*`, `*_raw`, or `set_*`; lazy `has_*` is [§8](#tasklaya--lazy-parse-timing)):
+Equivalent to proto2 `optional`. Presence is tracked independently of value. The **`Optional` accessor is the primary read API**; mutation uses `_mut` / `clear_*` (no generated `has_*`, `*_raw`, or `set_*`):
 
 | Method | Return type | Description |
 |---|---|---|
@@ -667,7 +664,7 @@ task.title_mut().push_str("Fix bug");
 
 Wire rule: absent when `title().is_set()` is false (EXPLICIT) or `""` (IMPLICIT).
 
-**UTF-8 validation** (Editions `utf8_validation` feature): when `VERIFY` (proto3 / edition 2023–2024 default), invalid UTF-8 in a string payload is `DecodeError::InvalidUtf8`. Generated fields use `ProtoString` and the `&str` / `StringMut` accessors above. That error is a failed decode of a known field. It is not written into the unknown-field set. Closed-enum unknowns stay on the divert path: the wire value is a legal varint the schema does not name, and the spec keeps the parse successful. A `VERIFY` string is a field the schema does name, with a payload Editions require the parser to reject. Eager `decode` / `merge_from` return `InvalidUtf8`. Lazy `decode` accepts a structurally complete wire; the getter and `into_eager` return `InvalidUtf8` ([eager / lazy gaps](#eager-and-lazy-semantic-gaps)).
+**UTF-8 validation** (Editions `utf8_validation` feature): when `VERIFY` (proto3 / edition 2023–2024 default), invalid UTF-8 in a string payload is `DecodeError::InvalidUtf8`. Generated fields use `ProtoString` and the `&str` / `StringMut` accessors above. That error is a failed decode of a known field. It is not written into the unknown-field set. Closed-enum unknowns stay on the divert path: the wire value is a legal varint the schema does not name, and the spec keeps the parse successful. A `VERIFY` string is a field the schema does name, with a payload Editions require the parser to reject. `decode` / `merge_from` return `InvalidUtf8`.
 
 When `NONE` (proto2 syntax default; also settable per-field in editions), wire bytes are copied without validation. Generated fields use `ProtoStringUnchecked` and the **bytes** accessor surface (`&[u8]`, `BytesMut`, `RepeatedBytesMut`) so invalid UTF-8 is never presented as `&str`. The marker stays distinct from `ProtoBytes` because a protobuf `string` may be a map key and `bytes` may not. Schemas that must accept non-UTF-8 strings use `NONE`. There is no lossy-`&str` mode.
 
@@ -774,37 +771,29 @@ String and message fields cannot be packed; they always use one LEN record per e
 Message fields are optional in the generated struct (`None` = not present). Singular getters return `Option<&M>` / `&mut M`. An inlined child is a full `M` with its own `MessageCommon` (bits, allocator, unknowns). Boxed children store `UnmanagedBox<M>`. Sample `set_assignee` / `set_origin` move-replace the slot.
 
 ```rust
-// Sample pins assignee lazy on both aliases (`(puroro.child_parse) = LAZY`).
-pub fn assignee(&self) -> Option<&AddressLazy<A>>;
+pub fn assignee(&self) -> Option<&Address<A>>;
 
 /// Creates a default value if absent.
-pub fn assignee_mut(&mut self) -> &mut AddressLazy<A>;
+pub fn assignee_mut(&mut self) -> &mut Address<A>;
 
-pub fn set_assignee(&mut self, src: Address<A>); // eager → into_lazy, then move-replace
-pub fn set_assignee_lazy(&mut self, src: AddressLazy<A>);
+pub fn set_assignee(&mut self, src: Address<A>);
 
 pub fn clear_assignee(&mut self);
 ```
 
 **Merge semantics:** when the same message field appears more than once on the wire, occurrences are *merged* rather than replaced. This implements protobuf's "concatenated bytes = merged message" property. Oneof message variants (`postal`) use the same `&Address` / `&mut Address`; see [§4.7](#47-oneof-fields).
 
-#### Child parse timing
+#### Child parse timing (reserved)
 
-With `--puroro_opt=lazy=true`, every proto message emits both an eager type (`Task`) and a lazy type (`TaskLazy`). Which one a caller holds is a Rust type choice. `(puroro.child_parse)` does not make that choice. It chooses the **nested** message's layout (and requires the same lazy opt-in when set to `LAZY`). The signatures above are the default under that opt-in: an eager parent stores an eager child, and a lazy parent stores a lazy child.
+Both extensions are field number `51404` in [`proto/puroro/options.proto`](proto/puroro/options.proto). Protobuf extension names are unique in a package, so the field option is `(puroro.child_parse)` and the message option is `(puroro.message_child_parse)`.
 
 Resolution, for a singular message, a repeated message, a map value, or a oneof message variant:
 
 1. The field option `(puroro.child_parse)`, when it is `EAGER` or `LAZY`.
 2. Otherwise the enclosing message's `(puroro.message_child_parse)`, when that is set.
-3. Otherwise the child follows the parent layout.
+3. Otherwise `UNSPECIFIED` (eager).
 
-Unset and `UNSPECIFIED` are step 3. A message option is the default for fields **declared on that message**. It does not force every embedding of that type, in other parents, onto one layout. A child message uses its own option for its own fields.
-
-`(puroro.message_layout)` (inline versus boxed) is a separate choice. A pinned-lazy child may still be inlined or boxed.
-
-A pin that disagrees with the parent layout is a concrete type on both aliases, not a `Layout` associated type. The sample's `assignee` is that case: field-level `LAZY`, so eager `Task` and `TaskLazy` both store `AddressLazy`, and `set_assignee` accepts eager `Address` via `into_lazy`. `origin`, `watchers`, and `postal` are step 3. The generator treats step 3 as the default and emits a pin only when the option says so.
-
-Both extensions are field number `51404` in [`proto/puroro/options.proto`](proto/puroro/options.proto). Protobuf extension names are unique in a package, so the field option is `(puroro.child_parse)` and the message option is `(puroro.message_child_parse)`. The plugin reads that number and emits a pin when the option is `EAGER` or `LAZY`. The sample still comments the `assignee` pin as a stand-in for that option; it is not sample-only.
+`(puroro.message_layout)` (inline versus boxed) is a separate choice. `CHILD_PARSE_UNSPECIFIED` and `CHILD_PARSE_EAGER` parse eagerly; `CHILD_PARSE_LAZY` is reserved for future field-level lazy parsing and is currently rejected at codegen time.
 
 ---
 
@@ -1017,7 +1006,7 @@ Concrete C++ codegen shapes (proto2 / editions):
 **puroro vs that contract.** The hand-written `Task` sample matches both halves:
 
 - Per-variant **`_mut`** (`email_address_mut`, …) goes through `slot.bind_mut(common).variant_mut::<FIELD_…>().bind_mut(common)`, which force-switches the case and builds a fresh wrapper via [`DefaultIn`](puroro-rt/src/fields/shared.rs) (**type** default). That matches official `mutable_*`.
-- Per-variant **getters** whose payload is already in the slot use `self.record.field::<{ FIELD_… }>().optional()`. That projects the shared slot through `HasField` and binds it. The catalog path inside that bind is `slot.bind(&common).variant_of::<FIELD_…>()`. A lazy string or bytes variant calls `OneofFieldRef::profile_str` / `profile_bytes` on the `HasField` projection, passing `common` and the stored wire, and gets the same `Optional`. The field wrapper's `D` type parameter is the proto default marker (`ProtoDefault`, or a message-local ZST such as `WebhookIdDefault` for `[default = -1]`). When the case is unset or another variant, `optional` (and `profile_str` / `profile_bytes`) returns `Optional::new(None)` so `is_set()` is false and `get()` yields `D::DEFAULT` — without selecting the variant. That matches official const getters.
+- Per-variant **getters** use `self.record.field::<{ FIELD_… }>().optional()`. That projects the shared slot through `HasField` and binds it. The catalog path inside that bind is `slot.bind(&common).variant_of::<FIELD_…>()`. The field wrapper's `D` type parameter is the proto default marker (`ProtoDefault`, or a message-local ZST such as `WebhookIdDefault` for `[default = -1]`). When the case is unset or another variant, `optional` returns `Optional::new(None)` so `is_set()` is false and `get()` yields `D::DEFAULT` — without selecting the variant. That matches official const getters.
 - When the variant **is** active, getters return the **stored** value (including type zero / empty string), same as official.
 
 **Codegen rule.** `[default = X]` on a oneof scalar becomes the field wrapper's `D` (`Singular*Field<…, D>`), which flows into the read accessor (`Optional<…, D>`). It must **not** change `_mut` installation: mutators keep installing type-default storage; custom defaults must not be written into the slot merely because the caller asked for a mutable handle.
@@ -1060,7 +1049,7 @@ This shape is the **common public contract**: it does not require contiguous wir
 
 Closed-enum unknowns are not unrecognized tags. They still take the divert path (`save_unknown_varint_field`). On a ZST store that path drops the value and decode succeeds; the field reads as unset and the value is not re-encoded.
 
-Codegen: [`(puroro.unknown_fields)`](proto/puroro/options.proto) on `google.protobuf.MessageOptions` (`UNSPECIFIED` / `PRESERVE` / `DISCARD` / `REJECT`, field 51403). Unspecified and Preserve emit the default store; Discard bakes `DiscardUnknowns`; Reject bakes `RejectUnknowns`. A parent policy does not change a child’s store. The lazy alias calls the same reject check while scanning that message. A lazy parent stores a nested child as a span and does not run the child’s check until the child is scanned. Preserve and discard still leave unknown tags in the ingested wire until `into_eager`.
+Codegen: [`(puroro.unknown_fields)`](proto/puroro/options.proto) on `google.protobuf.MessageOptions` (`UNSPECIFIED` / `PRESERVE` / `DISCARD` / `REJECT`, field 51403). Unspecified and Preserve emit the default store; Discard bakes `DiscardUnknowns`; Reject bakes `RejectUnknowns`. A parent policy does not change a child’s store.
 
 | Policy | Behaviour |
 |---|---|
@@ -1148,22 +1137,15 @@ Every generated type carries a single allocator type parameter `A` that applies 
 pub struct Task<A: Allocator + Clone = Global> { /* … */ }
 ```
 
-`A` defaults to `Global`, so `Task` (without a type argument) works identically to a version without allocator support. The struct bound is `Allocator + Clone` on every generated message, eager and lazy. Why `Clone` sits on the struct: [below](#why-a-clone-is-a-struct-bound).
+`A` defaults to `Global`, so `Task` (without a type argument) works identically to a version without allocator support. The struct bound is `Allocator + Clone` on every generated message. Why `Clone` sits on the struct: [below](#why-a-clone-is-a-struct-bound).
 
 #### Why `A: Clone` is a struct bound
 
-Every generated message struct requires `A: Allocator + Clone`. The bound does not vary by method, and it does not vary by whether the message is eager, lazy, or contains a lazy child. Callers write one bound and do not have to know which fields are lazy.
+Every generated message struct requires `A: Allocator + Clone`. The bound does not vary by method or by field types.
 
-`Clone` is required because the allocator is stored by value and handed to children by value:
-
-- **Decoded data.** `MessageCommon` stores one `A`. Field operations and `Drop` clone it into unmanaged buffers, map tables, and nested children (see [Owned allocator, never a borrow](#owned-allocator-never-a-borrow) below). The type used to grow a buffer is the same `A` used to free it, and clones are interchangeable.
-- **Lazy wire handles.** A lazy child clones the parent's [`WireBuf`](puroro-rt/src/decode/wire_buf.rs) and records absolute spans; it does not copy the LEN payload. The child type stays `AddressLazy<A, P>` with the parent's profile parameter.
+`Clone` is required because the allocator is stored by value and handed to children by value: `MessageCommon` stores one `A`, and field operations and `Drop` clone it into unmanaged buffers, map tables, and nested children (see [Owned allocator, never a borrow](#owned-allocator-never-a-borrow) below). The type used to grow a buffer is the same `A` used to free it, and clones are interchangeable.
 
 Giving the child `&A` would avoid `Clone`, and `&A: Allocator` whenever `A: Allocator`. The child would then be bound by the parent's lifetime, and each nesting level would add another reference (`Address<&A>`, then `Address<&&A>`). `AsRef` can peel those references back to `&A` at a call site, but the child's type parameter would still be a reference, not `A`. Keeping the child's allocator type equal to the parent's `A` is the point of the single type parameter.
-
-A narrower bound would leak laziness into the public API. `A: Clone` only on methods that walk a lazy field, or only on messages that contain one, changes the signature according to an implementation detail. An eager `Task` whose `assignee` is `AddressLazy<A>` needs the bound for `PartialEq`, `Debug`, and encode: those impls require the child to be `PartialEq` and `Debug`, and the child's impls scan and clone. A getter that only returns `&AddressLazy<A>` does not clone `A` itself; the struct bound still applies so that signature matches every other method.
-
-`Layout` traits stay `A: Allocator`, so naming a layout does not demand `Clone`. An impl whose associated types name another message struct (`Point<A>` / `PointLazy<A>`, `Address<A>` / `AddressLazy<A>`) uses `A: Allocator + Clone`, as does `MessageFallible::Alloc`.
 
 Typical allocators (`Global`, arena handles such as `bumpalo`) implement `Clone`.
 
@@ -1192,11 +1174,11 @@ impl Task<Global> {
 impl<A: Allocator + Clone + Default> Default for Task<A> { … }
 ```
 
-**Derived traits.** Generated messages implement `Default` (for `A: Allocator + Clone + Default`) plus a custom `Drop` (for `A: Allocator + Clone`). `Task::new()` is a `Global`-only convenience so `Task::new()` infers (`new()` delegates to `Default`; custom allocators use `new_in` / `Task::<A>::default()`). `Clone` / `PartialEq` / `Debug` are hand-written (not `#[derive]`): `Clone` delegates to field-wise [`FieldCloneIn`](puroro-rt/src/fields/shared/field_inspect.rs) (which uses [`CloneIn`](unmanaged/) for heap payloads); eager `PartialEq` / `Debug` compare / format via semantic getters. The lazy alias compares eager values when both sides build one, and ingested body bytes when both builds fail ([eager / lazy gaps](#eager-and-lazy-semantic-gaps)). Wire bytes are not deterministic across encodes. Full matrix: [IMPLEMENTATION.md §13](IMPLEMENTATION.md#13-derived-traits).
+**Derived traits.** Generated messages implement `Default` (for `A: Allocator + Clone + Default`) plus a custom `Drop` (for `A: Allocator + Clone`). `Task::new()` is a `Global`-only convenience so `Task::new()` infers (`new()` delegates to `Default`; custom allocators use `new_in` / `Task::<A>::default()`). `Clone` / `PartialEq` / `Debug` are hand-written (not `#[derive]`): `Clone` delegates to field-wise [`FieldCloneIn`](puroro-rt/src/fields/shared/field_inspect.rs) (which uses [`CloneIn`](unmanaged/) for heap payloads); `PartialEq` / `Debug` compare / format via semantic getters. Wire bytes are not deterministic across encodes. Full matrix: [IMPLEMENTATION.md §13](IMPLEMENTATION.md#13-derived-traits).
 
 **Mutation API (`_mut`).** Mutation is unified under `_mut` accessors (RPIT). Default singular `string` / `bytes` yield `impl ::puroro::StringMut<A>` / `impl ::puroro::BytesMut<A>` (SSO; heap layout via `(puroro.string_layout)` / `(puroro.bytes_layout) = HEAP` is `impl DerefMut<Target = ::puroro::String<A>>` / `impl DerefMut<Target = Vec<u8, A>>`). Packable repeated `*_mut()` yield `impl DerefMut<Target = Vec<_, A>>` (`allocator_api2`); scalar/enum `_mut` accessors return `impl DerefMut<Target = T>`. The guard **owns** a clone of the message allocator when the payload is heap-backed. Acquiring an explicit-presence `_mut` sets the presence bit. There are no generated `set_*` / `push_*` helpers **for scalars**: append packable elements with `tag_ids_mut().push(…)`; for repeated `string` / `bytes`, use `labels_mut()` / `*_mut()` → [`RepeatedStringMut`](src/repeated.rs) / [`RepeatedBytesMut`](src/repeated.rs) (`push()` then fill the empty element); for repeated messages, `watchers_mut()` → `impl DerefMut<Target = Vec<Address<A>, A>>` (`push(addr)`). Nested singular messages use `set_assignee` / `set_origin` as move-replace. Library users of generated messages depend on `puroro` (+ the generated crate), not on `puroro-rt`.
 
-**Bound-view accessors (`bind` / `bind_mut`).** Every field family — [`SingularField`](puroro-rt/src/fields/singular/field.rs), [`RepeatedField`](puroro-rt/src/fields/repeated/field.rs), and [`OneofSlot`](puroro-rt/src/fields/oneof.rs) — uses the same inherent call shape (`field.bind(&self._common)` / `field.bind_mut(&mut self._common)`). Each returns a short-lived view (`SingularFieldRef` / `SingularFieldMut`, `RepeatedFieldRef` / `RepeatedFieldMut`, `OneofSlotRef` / `OneofSlotMut`) that carries `(field, common)` together. The actual operation (`optional` / `value` / `as_slice` / `get` / `value_mut` / `merge` / `clear` / …) is a consuming method on that view. This keeps the field struct a pure storage holder. Generated getters that only need `common` call `self.record.field::<{ FIELD }>()` / `field_mut::<{ FIELD }>()`, which perform this bind and return the same view — e.g. `self.record.field::<{ task::FIELD_OWNER_ID }>().optional()` or `self.record.field_mut::<{ task::FIELD_PRIORITY }>().clear()`. A lazy string or bytes getter calls `profile_str(common, wire)` / `profile_bytes(common, wire)` on the `HasField` projection (`Owned` promotes through `WireOrSso`, `Borrowed` peeks through `SpanOnly`). A lazy repeated span or map calls `bind(wire, common)`. `Record` does not implement `HasField`. The catalog call remains `field.bind(&common)` / `field.bind_mut(&mut common)`. Binding happens even when a particular accessor does not consult `common` (e.g. `IMPLICIT` `value()`, repeated `as_slice()`), so read and write share one shape. The presence bit index for EXPLICIT / LEGACY_REQUIRED fields is a **const generic on the field type** (`Explicit<BIT>`), not a runtime argument to `bind` / `bind_mut`. Encode / `deallocate` / `validate_required` stay as plain field methods that take `&common` directly (they are not generated getters). Getter / `_mut` payload types (`Ref` / `Mut`) live on [`ValueLayout`](puroro-rt/src/fields/shared/value_layout.rs) (`EncodeType::View` / `ValueLayout::Mut`), not on a separate singular-access trait.
+**Bound-view accessors (`bind` / `bind_mut`).** Every field family — [`SingularField`](puroro-rt/src/fields/singular/field.rs), [`RepeatedField`](puroro-rt/src/fields/repeated/field.rs), and [`OneofSlot`](puroro-rt/src/fields/oneof.rs) — uses the same inherent call shape (`field.bind(&self._common)` / `field.bind_mut(&mut self._common)`). Each returns a short-lived view (`SingularFieldRef` / `SingularFieldMut`, `RepeatedFieldRef` / `RepeatedFieldMut`, `OneofSlotRef` / `OneofSlotMut`) that carries `(field, common)` together. The actual operation (`optional` / `value` / `as_slice` / `get` / `value_mut` / `merge` / `clear` / …) is a consuming method on that view. This keeps the field struct a pure storage holder. Generated getters call `self.record.field::<{ FIELD }>()` / `field_mut::<{ FIELD }>()`, which perform this bind and return the same view — e.g. `self.record.field::<{ task::FIELD_OWNER_ID }>().optional()` or `self.record.field_mut::<{ task::FIELD_PRIORITY }>().clear()`. `Record` does not implement `HasField`. The catalog call remains `field.bind(&common)` / `field.bind_mut(&mut common)`. Binding happens even when a particular accessor does not consult `common` (e.g. `IMPLICIT` `value()`, repeated `as_slice()`), so read and write share one shape. The presence bit index for EXPLICIT / LEGACY_REQUIRED fields is a **const generic on the field type** (`Explicit<BIT>`), not a runtime argument to `bind` / `bind_mut`. Encode / `deallocate` / `validate_required` stay as plain field methods that take `&common` directly (they are not generated getters). Getter / `_mut` payload types (`Ref` / `Mut`) live on [`ValueLayout`](puroro-rt/src/fields/shared/value_layout.rs) (`EncodeType::View` / `ValueLayout::Mut`), not on a separate singular-access trait.
 
 Varint and LEN singular fields share one runtime type, [`SingularField`](puroro-rt/src/fields/singular/field.rs), parametrised by allocator-free [`SingularType`](puroro-rt/src/fields/wire/singular_type.rs) markers such as `ProtoInt32` / `ProtoString` / `ProtoBool`, field allocator `A`, and value layout `L` (`Inline` default, [`BitPacked<VALUE_BIT>`](puroro-rt/src/fields/shared/value_layout.rs) for singular/oneof `bool`, or [`InlineOrHeap<SSO_BIT>`](puroro-rt/src/fields/shared/value_layout.rs) for default singular `string` / `bytes` — see [IMPLEMENTATION.md §7](IMPLEMENTATION.md#7-field-wrappers) / [§14](IMPLEMENTATION.md#14-singular-fields) / [§17.2](IMPLEMENTATION.md#172-string--bytes-inline-optimisation)). The field stores `L::Slot` (bare scalars / unmanaged payloads / SSO). **`repeated bool` must not use `BitPacked`** — store plain `bool` elements with no MessageCommon bit index (see [IMPLEMENTATION.md § Bit-packed bool](IMPLEMENTATION.md#bit-packed-bool-protobool)). Nested messages use the same wrapper with `T = ProtoMessage<M>` (sample `origin` / `assignee` / `postal`; repeated / map store `Element = M`). Getters are `Option<&M>` / `&mut M` / `&[M]` / `Vec<M, A>`.
 
@@ -1346,10 +1328,6 @@ A future design would need:
 
 ## 7. Design decisions and trade-offs
 
-### Zero-copy is a `LazyProfile` parameter, not a second message type
-
-Giving every field a lifetime would force that lifetime onto every generated type. Instead, the lazy alias takes `P: LazyProfile = Owned`: `TaskLazy<A>` stays lifetime-free (owned island), and zero-copy is `TaskLazy<A, Borrowed<'buf>>` via `parse_in` / `parse` ([lazy-profile](.cursor/plans/lazy-profile.md)). Singular / oneof string and bytes getters return `&str` / `&[u8]` tied to `&self`; `Owned` promotes through `WireOrSso`, `Borrowed` peeks through `SpanOnly`. Repeated string / bytes and maps still materialise. Map message values materialise as `NameLazy<A>` (`Owned`), not `NameLazy<A, P>`, so span materialise can use `Message` / `WireAppend`. With `--puroro_opt=lazy=true` the plugin emits the profile and the borrowed getters; the sample always has them. The archived `Address` view spike is history only ([`archive/address-view-spike`](archive/address-view-spike/)).
-
 ### No builder / immutable-object pattern
 
 The Java protobuf implementation separates a mutable `Builder` type from an immutable `Message` type, with `build()` as the transition point.  This pattern exists because Java has no ownership semantics: any holder of a reference could mutate a shared object, so immutability must be enforced at the type level.
@@ -1382,7 +1360,7 @@ Repeated field accessors return a reference to a contiguous sequence rather than
 
 ### Inherent accessors as the current public contract
 
-The generator always emits the eager alias and its inherent accessors ([§4.0](#40-inherent-accessors-current)). Lazy `NameLazy` is opt-in (`--puroro_opt=lazy=true`). Per-message traits (`foo::Message` / `foo::MessageFallible`, in the companion) are reserved for [§8](#8-future-work) so that eager, lazy, and view layouts can share one generic read API later. Plugin-generated generic code still uses [`Message`](#message) for codec / infrastructure, or is monomorphised over the concrete alias for field access.
+The generator emits the message struct and its inherent accessors ([§4.0](#40-inherent-accessors-current)). Per-message traits (`foo::Message` / `foo::MessageFallible`, in the companion) are reserved for [§8](#8-future-work). Plugin-generated generic code uses [`Message`](#message) for codec / infrastructure, or is monomorphised over the concrete struct for field access.
 
 ### `Default` bound on `Message::decode`
 
@@ -1398,7 +1376,7 @@ Generated tonic stubs always decode with `Global`. That is a tonic limitation: t
 
 ### Deprecated group wire types
 
-Groups (`SGroup` / `EGroup`) generate as `ProtoGroup<M>` for proto2 `group` and editions `message_encoding=DELIMITED` (non-map). Unknown start-groups are stored with the other unknown fields and round-trip as raw bytes. A known group merges in place from the already-consumed start tag through the matching end tag, and encode writes the start tag, the child body, and the end tag, with no length prefix. Lazy apply records the group body span (interior only) via `merge_shared`. A mismatched end-group is `DecodeError::MismatchedEndGroup`. A bare end-group is `DecodeError::InvalidTag`. An end-group wire type on `encode_field` panics.
+Groups (`SGroup` / `EGroup`) generate as `ProtoGroup<M>` for proto2 `group` and editions `message_encoding=DELIMITED` (non-map). Unknown start-groups are stored with the other unknown fields and round-trip as raw bytes. A known group merges in place from the already-consumed start tag through the matching end tag, and encode writes the start tag, the child body, and the end tag, with no length prefix. A mismatched end-group is `DecodeError::MismatchedEndGroup`. A bare end-group is `DecodeError::InvalidTag`. An end-group wire type on `encode_field` panics.
 
 ### Module layout: package-first, rename when needed
 
@@ -1414,118 +1392,28 @@ Each successful run writes two files into the `--puroro_out` directory: `lib.rs`
 
 `protobuf-core` holds reusable wire-format primitives (varint, tags, field readers/writers). **`puroro`** holds the stable message-level API (`Message`, `Optional`, errors) that library users and generated `impl` blocks share. **`puroro-rt`** holds the composable field catalog, wire helpers, and other generator-facing runtime pieces. Generated crates list both `puroro` and `puroro-rt` as dependencies and re-export `puroro` at the crate root. Application code should depend on the generated crate — not on `puroro-rt` or `protobuf-core` directly. Generators must also keep **`puroro-rt` out of public generated signatures** ([§4](#public-signatures-must-not-surface-puroro-rt)).
 
-### `Bytes` for lazy wire storage vs `A: Allocator` for decoded values
-
-Eager `Task<A>` stores decoded field data in allocator-less `unmanaged` containers (`UnmanagedString`, `UnmanagedVec<i32>`, …) that share the single `MessageCommon.alloc`. `TaskLazy<A, P>` stores the opaque wire stream behind [`LazyProfile`](puroro-rt/src/decode/lazy_profile.rs) (`Owned` / `Borrowed`) so a nested lazy child can share the parent's buffer through a span without copying the LEN payload. Allocator customisation applies to **owned decoded data**; the wire blob prioritises cheap sharing and sub-slicing over placing those bytes in `A`.
-
 ---
 
 ## 8. Future work
 
 ### Per-message traits (not yet generated)
 
-Planned interoperability traits. The lazy alias shipped without them:
+Planned interoperability traits:
 
-- **`foo::Message`** — infallible getters matching the inherent shapes in [§4.0](#40-inherent-accessors-current) (for eager implementations). Defined in the companion (`task::Message` for `message Task`). Not re-exported beside the struct.
-- **`foo::MessageFallible`** — `Result`-returning getters for lazy / view layouts (`Error = DecodeError` or `Infallible` on eager). Same placement (`task::MessageFallible`).
+- **`foo::Message`** — infallible getters matching the inherent shapes in [§4.0](#40-inherent-accessors-current). Defined in the companion (`task::Message` for `message Task`). Not re-exported beside the struct.
+- **`foo::MessageFallible`** — `Result`-returning getters (`Error = Infallible` on `Task`). Same placement (`task::MessageFallible`).
 
-These traits are **not** yet emitted by `protoc-gen-puroro`. The hand-written [`sample-generated`](sample-generated/) crate implements [`task::MessageFallible`](sample-generated/src/task/fallible.rs) on eager `Task` (`Error = Infallible`). `TaskLazy` has the same inherent `Result` getters, including oneof and repeated string, and does not implement the trait: a follow-parent field is `Point` on `Task` and `PointLazy` on `TaskLazy`, so one trait cannot name both. Other sample messages do not implement the traits. When the generator adds them, explicit-presence fields should keep `Optional` as the primary read API; convenience `has_*` wrappers (if any) would be trait defaults, not a second required surface on the concrete struct. The lazy alias itself is specified under [lazy parse timing](#tasklaya--lazy-parse-timing).
+These traits are **not** yet emitted by `protoc-gen-puroro`. The hand-written [`sample-generated`](sample-generated/) crate implements [`task::MessageFallible`](sample-generated/src/task/fallible.rs) on `Task` (`Error = Infallible`). Other sample messages do not implement the traits. When the generator adds them, explicit-presence fields should keep `Optional` as the primary read API; convenience `has_*` wrappers (if any) would be trait defaults, not a second required surface on the concrete struct.
 
-### Specialized message implementations
+### Future lazy parsing
 
-**Experimental / opt-in.** The plugin emits only the eager alias by default. Pass `--puroro_opt=lazy=true` to emit `NameLazy` and to enable `puroro-rt`'s `lazy` Cargo feature in the generated manifest. `(puroro.child_parse) = LAZY` / `(puroro.message_child_parse) = LAZY` require that same opt-in. The hand-written [`sample-generated`](sample-generated/) crate keeps the lazy aliases as the reference shape. Design and behaviour may still change; do not treat lazy as part of the stable public surface yet.
-
-Every message *can* have an eager alias and a lazy alias. Zero-copy is the same lazy type with `P = Borrowed<'buf>` ([`LazyProfile`](.cursor/plans/lazy-profile.md)), not a separate `TaskView`. The archived `Address` spike lives in [`archive/address-view-spike`](archive/address-view-spike/). A shared `task::MessageFallible` impl for the eager and lazy aliases is not emitted yet ([Per-message traits](#per-message-traits-not-yet-generated)).
-
-#### `TaskLazy<A>` — lazy parse timing
-
-Opt-in on the plugin (`--puroro_opt=lazy=true`); always present in the hand-written sample. Both use the same field struct and library shell with a `LazyProfile` parameter:
-
-```rust
-pub struct TaskFields<A: Allocator + Clone = Global, L: task::Layout<A> = Eager> { /* slots */ }
-pub struct Task<A: Allocator + Clone = Global> {
-    record: puroro_rt::Record<TaskFields<A, Eager>, A, Eager, UnknownFields<A>>,
-}
-pub struct TaskLazy<A: Allocator + Clone = Global, P: LazyProfile = Owned> {
-    record: puroro_rt::Record<TaskFields<A, Lazy<A, P>>, A, Lazy<A, P>, UnknownFields<A>>,
-}
-```
-
-`TaskLazy<A>` means `TaskLazy<A, Owned>` (`Buf = Bytes`, singular LEN = `WireOrSso`). Zero-copy is `TaskLazy<A, Borrowed<'buf>>` via `parse_in` / `parse` (`Buf = &[u8]`, singular LEN = `SpanOnly`). `Message` / `new_in` / `push` require `P::Buf: WireAppend` (`Owned`). Borrowed roots do not implement `Message`. Map message values stay `NameLazy<A>` (`Owned`), not sharing the parent `P`.
-
-`record` is private in plugin output. `puroro_rt::forward_record!` forwards `Clone`, `Message`, and the other shell traits onto `Record`. Getters stay inherent on `Task` / `TaskLazy`. The hand-written sample uses the same newtypes and makes `record` `pub(crate)` so `task/lazy.rs` can call `self.record.field`. Eager and lazy are not a runtime enum inside `Task`. Slots that must differ (string / bytes, repeated LEN, maps, follow-parent children) are associated types on the companion `Layout` trait. Numericals, enums, and bools use the same catalog slots on both aliases.
-
-`TaskLazy` is read-oriented. It has no `_mut` or `clear_*`. To mutate, call `into_eager(self) -> Result<Task<A>, DecodeError>` and use the eager API. The implementation lock, including what v1 still does not do, is [`.cursor/plans/lazy-decoder.md`](.cursor/plans/lazy-decoder.md). Wire-buffer parameter detail: [`.cursor/plans/wire-buf.md`](.cursor/plans/wire-buf.md).
-
-**When reads are valid.** `LazyMessage::push` accepts one chunk of a single message and applies every complete record (`P::Buf: WireAppend`). `LazyMessage::finish` fails if bytes remain. `Message::merge_from` and `Message::decode` ingest one complete message (`push`, then `finish`). A second `merge_from` is a protobuf merge, not more chunks of the first message. `parse_in` / `LazyScan::open` scan a finished borrowed buffer without appending. Getters fail until `finish` (or a successful `open`). They do not return a provisional value.
-
-**What a complete record does.**
-
-| Kind | During the scan | On the getter |
-|---|---|---|
-| Singular numerical / enum / bool | Catalog `merge_scanned` from `ScannedValue` (last wins) | Already materialised |
-| Repeated numerical, packed or expanded | Expanded: `merge_scanned` from `ScannedValue`; packed LEN: `len_span` + `merge_packed_buf` | `&[T]` |
-| Singular / oneof string / bytes | Store a span (`Owned` → `WireOrSso`, `Borrowed` → `SpanOnly`) | Owned (`Bytes`): semantic decode / promote. `InvalidUtf8` is sticky. Borrowed (`&[u8]`): span-only peek; UTF-8 on every get. `has_*` is presence only |
-| Nested message | Merge each LEN into the child | `Option<&Child>` |
-| Repeated message | One child per occurrence | `&[Child]` |
-| Map, repeated string, repeated bytes | Store spans | First get materialises the map or the element list |
-
-Child layout follows [Child parse timing](#child-parse-timing). A follow-parent field is a `Layout` associated type. A pin is a concrete child type on both aliases.
-
-The island buffer is [`WireBuf`](puroro-rt/src/decode/wire_buf.rs) (`Bytes` or `&[u8]`), selected by [`LazyProfile`](puroro-rt/src/decode/lazy_profile.rs) and stored on `LazyScan`. Owned ingest (`WireAppend`) appends each successful `push` chunk. `open` / `parse_in` store a finished buffer without copying it. The scanner does not copy a complete LEN body; it stores a span and callers slice the buffer. An incomplete record stays in leftover. When a later chunk completes it, leftover is already on the island from the earlier append, so the full record is one contiguous region. A lazy child clones the parent's `P::Buf` and records absolute spans. It does not copy the LEN body. Decoded values still allocate through `A`. Typical generated `TaskLazy` decode is about 1.1× eager after the span scanner and catalog `merge_scanned` (Criterion `generated`, pinned CPU; 1.08–1.14 across runs; gaps under ~10% are noise). Skipping the packed length-prefix rematch does not move that bench — typical Task packed fields are tiny. Map ingest stays a span list, so neither rematch nor packed apply moves `map/decode_lazy`.
-
-**Encode and equality.** Encode of a finished preserve lazy message writes the ingested wire as-is. Discard and reject omit unrecognized tags and closed-enum unknowns of this message and keep the other records in ingest order. A child LEN blob is copied as stored, so a discard or reject child still contributes the unknown tags inside that blob. The child's own encode omits them. `into_eager` then encode is the form that matches an eager parent. Field order need not match an eager encode. After more than one `merge_from`, a preserve encode is the concatenated ingest. Discard and reject subtract this message's omitted records from that concatenation. `PartialEq` compares the eager messages when both sides build one. When both sides fail that build (unfinished input, `InvalidUtf8`, and the same class of error), it compares ingested body bytes, so a lazy value stays equal to itself and to a clone that holds the same body. One success and one failure is unequal. `Debug` prints the eager message, or a non-exhaustive stub when that build fails. `unknown_fields()` on a preserve lazy alias parses unrecognized tags and closed-enum unknowns from `_wire` (one source; the store copy of a closed-enum unknown is not also yielded). Discard and reject stay empty. Unknown tags on a preserve alias stay in the wire and appear on the eager message after `into_eager`.
-
-#### Eager and lazy semantic gaps
-
-A lazy alias is not a drop-in for the eager alias. The rows below are the behavioural gaps. A row whose last cell says it shipped is current behaviour, including the limit stated there. The other rows are future work. A later change may expose some of them as a generate-time or runtime option; the names in the last column are sketches, not a committed API. The UTF-8 rule stays fixed while that work is open: `VERIFY` fails the decode or the materialise, and the bad LEN is not diverted into unknown fields and is not dropped from a repeated field while its siblings are kept.
-
-| Gap | Eager | Lazy today | Future item |
-|---|---|---|---|
-| `VERIFY` timing | `decode` / `merge_from` returns `InvalidUtf8` | `decode` succeeds. The getter and `into_eager` return `InvalidUtf8`. `has_*` is presence only and can be true for a payload the getter rejects. Encode writes the bad bytes. | Option sketch `lazy_utf8=on_get` (default) or `on_ingest` (fail `merge_from`, matching eager). On-get keeps the check off the unread path. |
-| Repeated / map `VERIFY` | One bad element fails the merge | One bad element fails the whole getter. Earlier valid elements are not returned. | Same knob as the row above. Partial lists stay out of scope. |
-| Closed-enum unknown | Divert into the unknown store. The accessor is unset and returns the default. The parse succeeds. | Numericals materialise during the scan, so the accessor matches. The divert also appends the lazy unknown store, and the original tag remains in `_wire`. Preserve `unknown_fields()` reads that `_wire` record and not the store copy. Encode emits the tag once, from `_wire`, unless the store is discard or reject. | Enums only. The iterator reads `_wire`, not the store as well. |
-| `unknown_fields()` | Iterates the store | Preserve parses unrecognized tags and closed-enum unknowns from `_wire`. Discard and reject stay empty. | Shipped as that split. |
-| `DISCARD` | Encode omits unknown tags and closed-enum unknowns, including inside a child whose store discards | Encode omits those records of this message only and keeps the remaining ingested bytes in order. A nested message stays one LEN blob, so the child's unknowns are still emitted. `into_eager` still uses canonical field order and the child's own encode. | Shipped one level deep. Nested omission and `lazy_encode=canonical` are not done. |
-| `REJECT` | Well-formed unknown tag fails the merge | The message’s own scan calls `on_unrecognized_tag` and `decode` fails the same way. A lazy parent stores a reject child as a span and does not reject until that child is scanned (`child()`, `into_eager`). Infallible `Message::encode` / `encoded_len` on the deferred child records the span, drops the scan error, and writes the body with that tag omitted. Handwritten `TaskLazy` uses `Ok(())` for the unknown arm; that sample is preserve-only. | Nested reject during the parent’s `decode` is not done. |
-| Encode shape | Canonical field order. Merged scalars are emitted once. | Original order. A second `merge_from` concatenates. `PartialEq` can hold while the bytes differ. | Option sketch `lazy_encode=wire` (default) or `canonical`. |
-| `validate` | `LEGACY_REQUIRED` presence | The same presence check after `LazyMessage::ensure_scanned`. It does not UTF-8-check. Messages with no such fields use the `Message::validate` default (`Ok(())`). | Optional later: `validate` also forces `VERIFY` getters. |
-| Recursion limit | Nested merge counts depth and returns `RecursionLimitExceeded` | `decode` accepts a wire deeper than `RECURSION_LIMIT`. Spans are stored without a depth walk. `into_eager` still fails when the eager merge exceeds the limit. | Eager stack cap only. |
-| Getters | Infallible | `Result<_, DecodeError>` | [`MessageFallible`](#per-message-traits-not-yet-generated), already planned. |
-| Presence query | No `has_*`. `is_set` on a stored `VERIFY` string means the bytes were valid UTF-8. | `has_*` is wire presence. | Option sketch: `has_*` means present and successfully decoded. |
-| Mutation | `_mut` / `clear_*` | None. Mutate through `into_eager`. | Lazy mutation. Encode can no longer be pure `_wire` once a slot diverges from the blob. |
-| Follow-parent child | Eager `M` | `MLazy`. A `(puroro.child_parse)` pin is one concrete type on both aliases. | A shared fallible trait has to name both layouts or split. |
-| Incomplete input | `decode` fails. There is no live half-parsed value. | `push` without `finish` is a value. Getters return `UnfinishedMessage`. `finish` with leftover is `TruncatedMessage`. | Keep the split. `decode` `Ok` means the wire ended cleanly, not that every `VERIFY` string is valid. |
-
-**Rejected.** An earlier sketch gave each field its own scan of the parent (`Uninitialized` / `WireFound` / `Parsed`, plus a per-field cursor and `tag_ids_all`). Last-wins singular getters would each walk the whole stream, so v1 does not do that. There is no public "is this field loaded?" API, no lazy `_mut`, and no getter before `finish`.
-
-`TaskLazy` does not implement `task::MessageFallible`. Follow-parent fields change Rust type with the parent (`Point` versus `PointLazy`). It also does not implement an infallible per-message `task::Message`. Codec goes through [`Message`](#message), whose lazy `merge_from` is the ingest above and whose lazy `unknown_fields` reads `_wire` when the store preserves.
-
-#### `TaskView<'buf>` — superseded
-
-A separate borrowing message type is not part of the eager / lazy pair. Zero-copy is `TaskLazy<A, &'buf [u8]>` ([wire-buf](.cursor/plans/wire-buf.md)): `parse_in` / `parse`, singular / oneof string and bytes getters that return `'buf` without promoting `WireOrSso`. The archived `Address` spike remains in [`archive/address-view-spike`](archive/address-view-spike/) for history only.
-
-#### Relationship between implementations
-
-```
-task::Message (infallible trait, not emitted)
-    ↑ impl
-    Task<A>        (planned)
-
-task::MessageFallible (Result-returning trait, not emitted)
-    ↑ impl
-    Task<A>              (handwritten sample only, Error = Infallible)
-    TaskLazy<A>          (inherent Result getters; Bytes default)
-    TaskLazy<A, &'buf [u8]>  (parse_in / peek getters; sample and plugin)
-```
-
-Generic code that only reads fields is meant to use `task::MessageFallible` with `Task<A>` or `TaskLazy<A>`. Today only eager `Task` implements that trait. `TaskLazy` is a separate alias with its own inherent `Result` getters.
+Message-level lazy aliases (`NameLazy`) and `TaskView` were removed / superseded. The archived `Address` view spike remains in [`archive/address-view-spike`](archive/address-view-spike/) for history only. `(puroro.child_parse) = LAZY` / `(puroro.message_child_parse) = LAZY` remain reserved in [`proto/puroro/options.proto`](proto/puroro/options.proto) for future field-level lazy parsing (e.g. a field wrapper) and are currently rejected by codegen.
 
 ---
 
 ### Other future work
 
-- **Unknown-field preservation opt-out.** `(puroro.unknown_fields) = DISCARD` bakes [`DiscardUnknowns`](puroro-rt/src/unknown_fields.rs) on the eager alias. File-level / package default is not wired. The lazy alias's `unknown_fields()` iterator is empty for discard, and lazy encode omits those tags on this message only. A parent still copies a child LEN blob, unknowns included. A preserve lazy alias yields its own tags from `_wire`. The rest of the eager / lazy split, including this one, is listed under [eager / lazy semantic gaps](#eager-and-lazy-semantic-gaps).
+- **Unknown-field preservation opt-out.** `(puroro.unknown_fields) = DISCARD` bakes [`DiscardUnknowns`](puroro-rt/src/unknown_fields.rs). File-level / package default is not wired.
 - **Unknown-field reject-on-decode.** Shipped as `(puroro.unknown_fields) = REJECT` ([§4.9](#49-unknown-fields)). This failure is outside the protobuf spec. File-level / package default is not wired, same as Discard.
 - **Service / RPC stub codegen.** Shipped (v1): `protoc-gen-puroro` emits cfg-gated tonic client/server stubs (generated-crate feature `tonic`) wired to `puroro::tonic::PuroroCodec`. Unary and server-streaming loopback round-trips are covered by `puroro-codegen-tests` `grpc_helloworld`. Open follow-up (module-name clash guard) lives in [`.cursor/plans/service-rpc-stub-codegen.md`](.cursor/plans/service-rpc-stub-codegen.md) Future work.
 - **gRPC with custom allocators.** Not supported via tonic stubs (tonic’s `Default` codec construction and `Send + 'static` bounds). Separate companion (`puroro-rpc`, phases 2–5 + bidi + client-streaming): [`.cursor/plans/puroro-rpc.md`](.cursor/plans/puroro-rpc.md) (`AReq` / `AResp` independent, async unary and client-streaming with one response, async server-streaming / bidi `Response<Stream>`, handler futures not `Send`, convenience `h2`, `rpc::{…}_client` over `Channel`). Remaining: user-facing docs. Tonic posture: [plan decision](.cursor/plans/service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).

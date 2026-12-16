@@ -1,10 +1,9 @@
 //! Fallible read surface for [`Task`](crate::Task).
 //!
-//! Inherent `_mut` / `clear_*` stay off this trait. Eager [`Task`](crate::Task)
+//! Inherent `_mut` / `clear_*` stay off this trait. [`Task`](crate::Task)
 //! uses [`Infallible`](::core::convert::Infallible).
 
 use crate::Address;
-use crate::AddressLazy;
 use crate::Point;
 use crate::Task;
 use crate::enums::{Priority, Status};
@@ -36,7 +35,7 @@ pub trait MessageFallible {
     fn labels(&self) -> Result<&[impl Deref<Target = str>], Self::Error>;
     fn status(&self) -> Result<Optional<Status, impl HasDefault<Status>>, Self::Error>;
     fn priority(&self) -> Result<Optional<Priority, impl HasDefault<Priority>>, Self::Error>;
-    fn assignee(&self) -> Result<Option<&AddressLazy<Self::Alloc>>, Self::Error>;
+    fn assignee(&self) -> Result<Option<&Address<Self::Alloc>>, Self::Error>;
     fn done(&self) -> Result<bool, Self::Error>;
     fn flag(&self) -> Result<Optional<bool, impl HasDefault<bool>>, Self::Error>;
     fn watchers(&self) -> Result<&[Address<Self::Alloc>], Self::Error>;
@@ -100,7 +99,7 @@ impl<A: Allocator + Clone> MessageFallible for Task<A> {
         Ok(Task::priority(self))
     }
 
-    fn assignee(&self) -> Result<Option<&AddressLazy<Self::Alloc>>, Self::Error> {
+    fn assignee(&self) -> Result<Option<&Address<Self::Alloc>>, Self::Error> {
         Ok(Task::assignee(self))
     }
 

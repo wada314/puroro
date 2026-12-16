@@ -49,7 +49,7 @@ use ::core::time::Duration;
 use ::criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
 use ::puroro::{DecodeError, Message, WireType};
 use ::puroro_rt::decode::{decode_tag, decode_varint};
-use ::puroro_sample_generated::{Address, AddressLazy};
+use ::puroro_sample_generated::Address;
 use ::std::sync::LazyLock;
 
 use keep::iter_keep;
@@ -87,21 +87,6 @@ fn eager_all(msg: &Address) -> usize {
         + msg.city().get().len()
         + msg.postal_code().get() as usize
         + msg.latitude().get().to_bits() as usize
-}
-
-fn lazy_street(msg: &AddressLazy) -> usize {
-    msg.street().unwrap().get().len()
-}
-
-fn lazy_postal(msg: &AddressLazy) -> u32 {
-    msg.postal_code().unwrap().get()
-}
-
-fn lazy_all(msg: &AddressLazy) -> usize {
-    msg.street().unwrap().get().len()
-        + msg.city().unwrap().get().len()
-        + msg.postal_code().unwrap().get() as usize
-        + msg.latitude().unwrap().get().to_bits() as usize
 }
 
 fn view_street(view: &AddressView) -> usize {
@@ -206,10 +191,7 @@ fn skip_payload(wire_type: WireType, rest: &mut &[u8]) -> Result<(), DecodeError
 
 fn bench_payload(c: &mut Criterion, label: &str, bytes: &[u8]) {
     let eager = Address::<Global>::decode(bytes).unwrap();
-    let lazy = AddressLazy::decode(bytes).unwrap();
     let view = AddressView::parse(bytes).unwrap();
-    // Promote lazy strings before the steady-state reads.
-    black_box(lazy_all(&lazy));
 
     let mut group = c.benchmark_group(label);
     group.throughput(Throughput::Bytes(bytes.len() as u64));
@@ -238,29 +220,6 @@ fn bench_payload(c: &mut Criterion, label: &str, bytes: &[u8]) {
     group.bench_function("eager_read_all", |b| {
         b.iter(|| eager_all(black_box(&eager)))
     });
-
-    group.bench_function("lazy_decode", |b| {
-        b.iter(|| AddressLazy::decode(black_box(bytes)).unwrap())
-    });
-    group.bench_function("lazy_decode_keep", |b| {
-        iter_keep(b, || AddressLazy::decode(black_box(bytes)).unwrap())
-    });
-    group.bench_function("lazy_decode_read_street", |b| {
-        b.iter(|| {
-            let msg = AddressLazy::decode(black_box(bytes)).unwrap();
-            lazy_street(black_box(&msg))
-        })
-    });
-    group.bench_function("lazy_decode_read_postal", |b| {
-        b.iter(|| {
-            let msg = AddressLazy::decode(black_box(bytes)).unwrap();
-            lazy_postal(black_box(&msg))
-        })
-    });
-    group.bench_function("lazy_read_street", |b| {
-        b.iter(|| lazy_street(black_box(&lazy)))
-    });
-    group.bench_function("lazy_read_all", |b| b.iter(|| lazy_all(black_box(&lazy))));
 
     group.bench_function("view_parse", |b| {
         b.iter(|| AddressView::parse(black_box(bytes)).unwrap())

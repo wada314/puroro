@@ -1,49 +1,54 @@
 //! Sample of the accessors the plugin emits for message `example.Task`.
 //!
-//! Slots live on [`TaskFields`]. [`Task`] / [`TaskLazy`] are newtypes over
-//! [`puroro_rt::Record`]. Shell traits (`Clone`, `Message`, `LazyMessage`, …)
+//! Slots live on [`TaskFields`]. [`Task`] is a newtype over
+//! [`puroro_rt::Record`]. Shell traits (`Clone`, `Message`, …)
 //! come from [`puroro_rt::forward_record`]. This file uses short imports; real
 //! plugin output qualifies every path.
 
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::allocator_api2::vec::Vec as AllocVec;
-use ::core::marker::PhantomData;
+use ::bitvec::array::BitArray;
+use ::bitvec::order::Lsb0;
 use ::core::mem;
 use ::core::ops::{ControlFlow, Deref, DerefMut};
 use ::puroro::{
     DecodeBuf, DecodeError, HasDefault, MapMut, OneofView, OneofViewMut, Optional,
     RepeatedStringMut, WireType,
 };
-use ::puroro_rt::decode::{
-    LazyProfile, MessageScan, Owned, ScannedRecord, WireBuf, scanned_len_span, scanned_record_span,
-};
 use ::puroro_rt::{
-    BitPacked, Boxed, CloneRecordFields, Closed, ConstructRecordFields, Eager, EagerRecordFields,
-    Expanded, Explicit, FieldCloneIn, FieldDeallocate, FieldPairVisitor, FieldVisitor,
-    FieldVisitorMut, HasField, Implicit, Inline, Lazy, LazyRecordApply, LegacyRequired, MapField,
-    Message as MessagePresence, MessageCommon, OneofFieldMut, OneofFieldRef, OneofSlot, Open,
-    Packed, ProtoBool, ProtoBytes, ProtoEnum, ProtoInt32, ProtoMessage, ProtoString, Record,
+    BitPacked, Boxed, Closed, Expanded, Explicit, FieldCloneIn, FieldDeallocate, FieldPairVisitor,
+    FieldVisitor, FieldVisitorMut, HasField, Implicit, Inline, InlineOrHeap, LegacyRequired,
+    MapField, Message as MessagePresence, MessageCommon, OneofFieldMut, OneofFieldRef, OneofSlot,
+    Open, Packed, ProtoBool, ProtoBytes, ProtoEnum, ProtoInt32, ProtoMessage, ProtoString, Record,
     RecordFields, RepeatedField, SingularField, UnknownFields,
 };
 
 use crate::Address;
-use crate::AddressLazy;
 use crate::Point;
 use crate::enums::{Priority, Status};
 use crate::task::defaults::MaxRetriesDefault;
 use crate::task::notification::NotificationStorage;
 use crate::task::{
-    self, BIT_DONE_VALUE, BIT_FLAG, BIT_FLAG_VALUE, BIT_MAX_RETRIES, BIT_ORIGIN, BIT_OWNER_ID,
-    BIT_PAYLOAD, BIT_PRIORITY, BIT_TITLE, FIELD_ASSIGNEE, FIELD_ATTRIBUTES, FIELD_DONE,
-    FIELD_EMAIL_ADDRESS, FIELD_FLAG, FIELD_LABELS, FIELD_MAX_RETRIES, FIELD_ORIGIN, FIELD_OWNER_ID,
-    FIELD_PAYLOAD, FIELD_PHONE_NUMBER, FIELD_POSTAL, FIELD_PRIORITY, FIELD_SCORE, FIELD_SCORES,
-    FIELD_STATUS, FIELD_TAG_IDS, FIELD_TITLE, FIELD_URGENT, FIELD_VOTES, FIELD_WATCHERS,
-    FIELD_WEBHOOK_ID, Notification, NotificationCase,
+    BIT_DONE_VALUE, BIT_FLAG, BIT_FLAG_VALUE, BIT_MAX_RETRIES, BIT_ORIGIN, BIT_OWNER_ID,
+    BIT_OWNER_ID_SSO, BIT_PAYLOAD, BIT_PAYLOAD_SSO, BIT_PRIORITY, BIT_TITLE, BIT_TITLE_SSO,
+    FIELD_ASSIGNEE, FIELD_ATTRIBUTES, FIELD_DONE, FIELD_EMAIL_ADDRESS, FIELD_FLAG, FIELD_LABELS,
+    FIELD_MAX_RETRIES, FIELD_ORIGIN, FIELD_OWNER_ID, FIELD_PAYLOAD, FIELD_PHONE_NUMBER,
+    FIELD_POSTAL, FIELD_PRIORITY, FIELD_SCORE, FIELD_SCORES, FIELD_STATUS, FIELD_TAG_IDS,
+    FIELD_TITLE, FIELD_URGENT, FIELD_VOTES, FIELD_WATCHERS, FIELD_WEBHOOK_ID, Notification,
+    NotificationCase,
 };
 
-/// Field slots for `Task`. `L` is [`Eager`] or [`Lazy`].
-pub(crate) struct TaskFields<A: Allocator + Clone = Global, L: task::Layout<A> = Eager> {
-    title: SingularField<ProtoString, Explicit<{ BIT_TITLE }>, { FIELD_TITLE }, A, L::TitleLen>,
+type Bits = BitArray<[u8; 2], Lsb0>;
+
+/// Field slots for `Task`.
+pub(crate) struct TaskFields<A: Allocator + Clone = Global> {
+    title: SingularField<
+        ProtoString,
+        Explicit<{ BIT_TITLE }>,
+        { FIELD_TITLE },
+        A,
+        InlineOrHeap<{ BIT_TITLE_SSO }>,
+    >,
     score: SingularField<ProtoInt32, Implicit, { FIELD_SCORE }, A>,
     max_retries: SingularField<
         ProtoInt32,
@@ -58,13 +63,18 @@ pub(crate) struct TaskFields<A: Allocator + Clone = Global, L: task::Layout<A> =
         LegacyRequired<{ BIT_OWNER_ID }>,
         { FIELD_OWNER_ID },
         A,
-        L::OwnerIdLen,
+        InlineOrHeap<{ BIT_OWNER_ID_SSO }>,
     >,
-    payload:
-        SingularField<ProtoBytes, Explicit<{ BIT_PAYLOAD }>, { FIELD_PAYLOAD }, A, L::PayloadLen>,
+    payload: SingularField<
+        ProtoBytes,
+        Explicit<{ BIT_PAYLOAD }>,
+        { FIELD_PAYLOAD },
+        A,
+        InlineOrHeap<{ BIT_PAYLOAD_SSO }>,
+    >,
     tag_ids: RepeatedField<ProtoInt32, Packed, { FIELD_TAG_IDS }, A>,
     scores: RepeatedField<ProtoInt32, Expanded, { FIELD_SCORES }, A>,
-    labels: RepeatedField<ProtoString, Expanded, { FIELD_LABELS }, A, L::Repeated>,
+    labels: RepeatedField<ProtoString, Expanded, { FIELD_LABELS }, A>,
     status: SingularField<ProtoEnum<Status, Open>, Implicit, { FIELD_STATUS }, A>,
     priority: SingularField<
         ProtoEnum<Priority, Closed>,
@@ -72,12 +82,11 @@ pub(crate) struct TaskFields<A: Allocator + Clone = Global, L: task::Layout<A> =
         { FIELD_PRIORITY },
         A,
     >,
-    /// Pinned lazy child (`(puroro.child_parse) = LAZY`), on both aliases.
     assignee:
-        SingularField<ProtoMessage<L::AssigneeMsg>, MessagePresence, { FIELD_ASSIGNEE }, A, Boxed>,
-    /// Crate-visible so `task/lazy.rs` can read the group case. A oneof group
-    /// is not one field number, so [`HasField`] does not cover this slot.
-    pub(crate) notification: OneofSlot<NotificationStorage<A, L>>,
+        SingularField<ProtoMessage<Address<A>>, MessagePresence, { FIELD_ASSIGNEE }, A, Boxed>,
+    /// A oneof group is not one field number, so [`HasField`] does not cover
+    /// this slot.
+    pub(crate) notification: OneofSlot<NotificationStorage<A>>,
     done: SingularField<ProtoBool, Implicit, { FIELD_DONE }, A, BitPacked<{ BIT_DONE_VALUE }>>,
     flag: SingularField<
         ProtoBool,
@@ -86,17 +95,15 @@ pub(crate) struct TaskFields<A: Allocator + Clone = Global, L: task::Layout<A> =
         A,
         BitPacked<{ BIT_FLAG_VALUE }>,
     >,
-    watchers: RepeatedField<ProtoMessage<L::WatchersMsg>, Expanded, { FIELD_WATCHERS }, A>,
+    watchers: RepeatedField<ProtoMessage<Address<A>>, Expanded, { FIELD_WATCHERS }, A>,
     votes: RepeatedField<ProtoBool, Packed, { FIELD_VOTES }, A>,
-    attributes: MapField<ProtoString, ProtoInt32, { FIELD_ATTRIBUTES }, A, L::Map>,
-    origin:
-        SingularField<ProtoMessage<L::OriginMsg>, Explicit<{ BIT_ORIGIN }>, { FIELD_ORIGIN }, A>,
-    _layout: PhantomData<(A, L)>,
+    attributes: MapField<ProtoString, ProtoInt32, { FIELD_ATTRIBUTES }, A>,
+    origin: SingularField<ProtoMessage<Point<A>>, Explicit<{ BIT_ORIGIN }>, { FIELD_ORIGIN }, A>,
 }
 
 macro_rules! has_task_field {
     ($n:expr, $slot:ident, $ty:ty) => {
-        impl<A: Allocator + Clone, L: task::Layout<A>> HasField<{ $n }> for TaskFields<A, L> {
+        impl<A: Allocator + Clone> HasField<{ $n }> for TaskFields<A> {
             type Ref<'a>
                 = &'a $ty
             where
@@ -120,7 +127,13 @@ macro_rules! has_task_field {
 has_task_field!(
     FIELD_TITLE,
     title,
-    SingularField<ProtoString, Explicit<{ BIT_TITLE }>, { FIELD_TITLE }, A, L::TitleLen>
+    SingularField<
+        ProtoString,
+        Explicit<{ BIT_TITLE }>,
+        { FIELD_TITLE },
+        A,
+        InlineOrHeap<{ BIT_TITLE_SSO }>,
+    >
 );
 has_task_field!(FIELD_SCORE, score, SingularField<ProtoInt32, Implicit, { FIELD_SCORE }, A>);
 has_task_field!(
@@ -138,12 +151,24 @@ has_task_field!(
 has_task_field!(
     FIELD_OWNER_ID,
     owner_id,
-    SingularField<ProtoString, LegacyRequired<{ BIT_OWNER_ID }>, { FIELD_OWNER_ID }, A, L::OwnerIdLen>
+    SingularField<
+        ProtoString,
+        LegacyRequired<{ BIT_OWNER_ID }>,
+        { FIELD_OWNER_ID },
+        A,
+        InlineOrHeap<{ BIT_OWNER_ID_SSO }>,
+    >
 );
 has_task_field!(
     FIELD_PAYLOAD,
     payload,
-    SingularField<ProtoBytes, Explicit<{ BIT_PAYLOAD }>, { FIELD_PAYLOAD }, A, L::PayloadLen>
+    SingularField<
+        ProtoBytes,
+        Explicit<{ BIT_PAYLOAD }>,
+        { FIELD_PAYLOAD },
+        A,
+        InlineOrHeap<{ BIT_PAYLOAD_SSO }>,
+    >
 );
 has_task_field!(
     FIELD_TAG_IDS,
@@ -158,7 +183,7 @@ has_task_field!(
 has_task_field!(
     FIELD_LABELS,
     labels,
-    RepeatedField<ProtoString, Expanded, { FIELD_LABELS }, A, L::Repeated>
+    RepeatedField<ProtoString, Expanded, { FIELD_LABELS }, A>
 );
 has_task_field!(
     FIELD_STATUS,
@@ -173,7 +198,7 @@ has_task_field!(
 has_task_field!(
     FIELD_ASSIGNEE,
     assignee,
-    SingularField<ProtoMessage<L::AssigneeMsg>, MessagePresence, { FIELD_ASSIGNEE }, A, Boxed>
+    SingularField<ProtoMessage<Address<A>>, MessagePresence, { FIELD_ASSIGNEE }, A, Boxed>
 );
 has_task_field!(
     FIELD_DONE,
@@ -188,29 +213,29 @@ has_task_field!(
 has_task_field!(
     FIELD_WATCHERS,
     watchers,
-    RepeatedField<ProtoMessage<L::WatchersMsg>, Expanded, { FIELD_WATCHERS }, A>
+    RepeatedField<ProtoMessage<Address<A>>, Expanded, { FIELD_WATCHERS }, A>
 );
 has_task_field!(FIELD_VOTES, votes, RepeatedField<ProtoBool, Packed, { FIELD_VOTES }, A>);
 has_task_field!(
     FIELD_ATTRIBUTES,
     attributes,
-    MapField<ProtoString, ProtoInt32, { FIELD_ATTRIBUTES }, A, L::Map>
+    MapField<ProtoString, ProtoInt32, { FIELD_ATTRIBUTES }, A>
 );
 has_task_field!(
     FIELD_ORIGIN,
     origin,
-    SingularField<ProtoMessage<L::OriginMsg>, Explicit<{ BIT_ORIGIN }>, { FIELD_ORIGIN }, A>
+    SingularField<ProtoMessage<Point<A>>, Explicit<{ BIT_ORIGIN }>, { FIELD_ORIGIN }, A>
 );
 
 macro_rules! has_task_oneof {
     ($n:expr) => {
-        impl<A: Allocator + Clone, L: task::Layout<A>> HasField<{ $n }> for TaskFields<A, L> {
+        impl<A: Allocator + Clone> HasField<{ $n }> for TaskFields<A> {
             type Ref<'a>
-                = OneofFieldRef<'a, NotificationStorage<A, L>, { $n }>
+                = OneofFieldRef<'a, NotificationStorage<A>, { $n }>
             where
                 Self: 'a;
             type Mut<'a>
-                = OneofFieldMut<'a, NotificationStorage<A, L>, { $n }>
+                = OneofFieldMut<'a, NotificationStorage<A>, { $n }>
             where
                 Self: 'a;
 
@@ -231,72 +256,11 @@ has_task_oneof!(FIELD_WEBHOOK_ID);
 has_task_oneof!(FIELD_POSTAL);
 has_task_oneof!(FIELD_URGENT);
 
-/// Eager `Task`.
 pub struct Task<A: Allocator + Clone = Global> {
-    pub(crate) record: Record<TaskFields<A, Eager>, A, Eager, UnknownFields<A>>,
+    pub(crate) record: Record<TaskFields<A>, A, UnknownFields<A>>,
 }
 
-/// Lazy `Task`.
-///
-/// `P = Owned` is the owned island buffer (`Message::decode`). Zero-copy is
-/// `TaskLazy<A, Borrowed<'buf>>` via [`TaskLazy::parse_in`].
-pub struct TaskLazy<A: Allocator + Clone = Global, P: LazyProfile = Owned> {
-    #[allow(clippy::type_complexity)]
-    pub(crate) record: Record<TaskFields<A, Lazy<A, P>>, A, Lazy<A, P>, UnknownFields<A>>,
-}
-
-::puroro_rt::forward_record!(eager Task, TaskFields);
-::puroro_rt::forward_record!(lazy TaskLazy, TaskFields);
-
-impl<A: Allocator + Clone, L: task::Layout<A> + MessageScan<A>> RecordFields<A, L>
-    for TaskFields<A, L>
-{
-    type Bits = <L as task::Layout<A>>::Bits;
-    type Unknown = UnknownFields<A>;
-    type EagerMessage = Task<A>;
-
-    const EAGER_NAME: &'static str = "Task";
-    const LAZY_NAME: &'static str = "TaskLazy";
-    const FULL_NAME: &'static str = "example.Task";
-    const CHECKS_REQUIRED: bool = true;
-
-    fn empty_bits() -> Self::Bits {
-        <L as task::Layout<A>>::empty_bits()
-    }
-
-    fn visit_mut<V: FieldVisitorMut<MessageCommon<Self::Bits, A, Self::Unknown, L>>>(
-        &mut self,
-        v: &mut V,
-    ) -> ControlFlow<V::Break> {
-        v.visit("title", &mut self.title)?;
-        v.visit("score", &mut self.score)?;
-        v.visit("max_retries", &mut self.max_retries)?;
-        v.visit("owner_id", &mut self.owner_id)?;
-        v.visit("payload", &mut self.payload)?;
-        v.visit("tag_ids", &mut self.tag_ids)?;
-        v.visit("scores", &mut self.scores)?;
-        v.visit("labels", &mut self.labels)?;
-        v.visit("status", &mut self.status)?;
-        v.visit("priority", &mut self.priority)?;
-        v.visit("assignee", &mut self.assignee)?;
-        v.visit("notification", &mut self.notification)?;
-        v.visit("done", &mut self.done)?;
-        v.visit("flag", &mut self.flag)?;
-        v.visit("watchers", &mut self.watchers)?;
-        v.visit("votes", &mut self.votes)?;
-        v.visit("attributes", &mut self.attributes)?;
-        v.visit("origin", &mut self.origin)?;
-        ControlFlow::Continue(())
-    }
-
-    fn validate(
-        &self,
-        common: &MessageCommon<Self::Bits, A, Self::Unknown, L>,
-    ) -> Result<(), DecodeError> {
-        <Self as HasField<{ FIELD_OWNER_ID }>>::field(self).validate_required(common)?;
-        Ok(())
-    }
-}
+::puroro_rt::forward_record!(Task, TaskFields);
 
 macro_rules! clone_task_slot {
     ($self:ident, $dst:ident, $src:ident, $dst_common:ident, $alloc:ident, $name:ident) => {{
@@ -306,70 +270,26 @@ macro_rules! clone_task_slot {
     }};
 }
 
-macro_rules! impl_task_build_eager {
-    () => {
-        impl<A: Allocator + Clone> ConstructRecordFields<A, Eager> for TaskFields<A, Eager> {
-            fn new(alloc: A) -> Self {
-                Self {
-                    title: SingularField::new_in(alloc.clone()),
-                    score: SingularField::new_in(alloc.clone()),
-                    max_retries: SingularField::new_in(alloc.clone()),
-                    owner_id: SingularField::new_in(alloc.clone()),
-                    payload: SingularField::new_in(alloc.clone()),
-                    tag_ids: RepeatedField::new_in(alloc.clone()),
-                    scores: RepeatedField::new_in(alloc.clone()),
-                    labels: RepeatedField::new_in(alloc.clone()),
-                    status: SingularField::new_in(alloc.clone()),
-                    priority: SingularField::new_in(alloc.clone()),
-                    assignee: SingularField::new_in(alloc.clone()),
-                    notification: OneofSlot::new_in(alloc.clone()),
-                    done: SingularField::new_in(alloc.clone()),
-                    flag: SingularField::new_in(alloc.clone()),
-                    watchers: RepeatedField::new_in(alloc.clone()),
-                    votes: RepeatedField::new_in(alloc.clone()),
-                    attributes: MapField::new_in(alloc.clone()),
-                    origin: SingularField::new_in(alloc),
-                    _layout: PhantomData,
-                }
-            }
-        }
-
-        impl<A: Allocator + Clone> CloneRecordFields<A, Eager> for TaskFields<A, Eager> {
-            fn clone_fields(
-                &self,
-                dst: &mut Self,
-                src_common: &MessageCommon<Self::Bits, A, Self::Unknown, Eager>,
-                dst_common: &MessageCommon<Self::Bits, A, Self::Unknown, Eager>,
-                alloc: A,
-            ) {
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, title);
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, score);
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, max_retries);
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, owner_id);
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, payload);
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, tag_ids);
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, scores);
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, labels);
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, status);
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, priority);
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, assignee);
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, notification);
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, done);
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, flag);
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, watchers);
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, votes);
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, attributes);
-                clone_task_slot!(self, dst, src_common, dst_common, alloc, origin);
-            }
-        }
-    };
+macro_rules! merge_known_arm {
+    ($self:ident, $common:ident, $wire_type:ident, $buf:ident, $depth:ident, $n:expr) => {{
+        <Self as HasField<{ $n }>>::field_mut($self)
+            .bind_mut($common)
+            .merge($wire_type, $buf, $depth)?;
+        Ok(true)
+    }};
 }
 
-impl_task_build_eager!();
+impl<A: Allocator + Clone> RecordFields<A> for TaskFields<A> {
+    type Bits = Bits;
+    type Unknown = UnknownFields<A>;
 
-impl<A: Allocator + Clone, P: LazyProfile> ConstructRecordFields<A, Lazy<A, P>>
-    for TaskFields<A, Lazy<A, P>>
-{
+    const DEBUG_NAME: &'static str = "Task";
+    const FULL_NAME: &'static str = "example.Task";
+
+    fn empty_bits() -> Self::Bits {
+        BitArray::ZERO
+    }
+
     fn new(alloc: A) -> Self {
         Self {
             title: SingularField::new_in(alloc.clone()),
@@ -390,19 +310,14 @@ impl<A: Allocator + Clone, P: LazyProfile> ConstructRecordFields<A, Lazy<A, P>>
             votes: RepeatedField::new_in(alloc.clone()),
             attributes: MapField::new_in(alloc.clone()),
             origin: SingularField::new_in(alloc),
-            _layout: PhantomData,
         }
     }
-}
 
-impl<A: Allocator + Clone, P: LazyProfile> CloneRecordFields<A, Lazy<A, P>>
-    for TaskFields<A, Lazy<A, P>>
-{
     fn clone_fields(
         &self,
         dst: &mut Self,
-        src_common: &MessageCommon<Self::Bits, A, Self::Unknown, Lazy<A, P>>,
-        dst_common: &MessageCommon<Self::Bits, A, Self::Unknown, Lazy<A, P>>,
+        src_common: &MessageCommon<Self::Bits, A, Self::Unknown>,
+        dst_common: &MessageCommon<Self::Bits, A, Self::Unknown>,
         alloc: A,
     ) {
         clone_task_slot!(self, dst, src_common, dst_common, alloc, title);
@@ -424,19 +339,8 @@ impl<A: Allocator + Clone, P: LazyProfile> CloneRecordFields<A, Lazy<A, P>>
         clone_task_slot!(self, dst, src_common, dst_common, alloc, attributes);
         clone_task_slot!(self, dst, src_common, dst_common, alloc, origin);
     }
-}
 
-macro_rules! merge_known_arm {
-    ($self:ident, $common:ident, $wire_type:ident, $buf:ident, $depth:ident, $n:expr) => {{
-        <Self as HasField<{ $n }>>::field_mut($self)
-            .bind_mut($common)
-            .merge($wire_type, $buf, $depth)?;
-        Ok(true)
-    }};
-}
-
-impl<A: Allocator + Clone> EagerRecordFields<A> for TaskFields<A, Eager> {
-    fn visit_fields<V: FieldVisitor<MessageCommon<Self::Bits, A, Self::Unknown, Eager>>>(
+    fn visit_fields<V: FieldVisitor<MessageCommon<Self::Bits, A, Self::Unknown>>>(
         &self,
         v: &mut V,
     ) -> ControlFlow<V::Break> {
@@ -461,7 +365,7 @@ impl<A: Allocator + Clone> EagerRecordFields<A> for TaskFields<A, Eager> {
         ControlFlow::Continue(())
     }
 
-    fn visit_pairs<V: FieldPairVisitor<MessageCommon<Self::Bits, A, Self::Unknown, Eager>>>(
+    fn visit_pairs<V: FieldPairVisitor<MessageCommon<Self::Bits, A, Self::Unknown>>>(
         &self,
         other: &Self,
         v: &mut V,
@@ -487,9 +391,34 @@ impl<A: Allocator + Clone> EagerRecordFields<A> for TaskFields<A, Eager> {
         ControlFlow::Continue(())
     }
 
+    fn visit_mut<V: FieldVisitorMut<MessageCommon<Self::Bits, A, Self::Unknown>>>(
+        &mut self,
+        v: &mut V,
+    ) -> ControlFlow<V::Break> {
+        v.visit("title", &mut self.title)?;
+        v.visit("score", &mut self.score)?;
+        v.visit("max_retries", &mut self.max_retries)?;
+        v.visit("owner_id", &mut self.owner_id)?;
+        v.visit("payload", &mut self.payload)?;
+        v.visit("tag_ids", &mut self.tag_ids)?;
+        v.visit("scores", &mut self.scores)?;
+        v.visit("labels", &mut self.labels)?;
+        v.visit("status", &mut self.status)?;
+        v.visit("priority", &mut self.priority)?;
+        v.visit("assignee", &mut self.assignee)?;
+        v.visit("notification", &mut self.notification)?;
+        v.visit("done", &mut self.done)?;
+        v.visit("flag", &mut self.flag)?;
+        v.visit("watchers", &mut self.watchers)?;
+        v.visit("votes", &mut self.votes)?;
+        v.visit("attributes", &mut self.attributes)?;
+        v.visit("origin", &mut self.origin)?;
+        ControlFlow::Continue(())
+    }
+
     fn merge_known<B: DecodeBuf>(
         &mut self,
-        common: &mut MessageCommon<Self::Bits, A, Self::Unknown, Eager>,
+        common: &mut MessageCommon<Self::Bits, A, Self::Unknown>,
         field_number: u32,
         wire_type: WireType,
         buf: &mut B,
@@ -531,148 +460,13 @@ impl<A: Allocator + Clone> EagerRecordFields<A> for TaskFields<A, Eager> {
             _ => Ok(false),
         }
     }
-}
 
-impl<A: Allocator + Clone, P: LazyProfile> LazyRecordApply<A, P> for TaskFields<A, Lazy<A, P>> {
-    fn apply_record(
-        &mut self,
-        common: &mut MessageCommon<Self::Bits, A, Self::Unknown, Lazy<A, P>>,
-        rec: &ScannedRecord,
-        origin: usize,
-        _depth: usize,
+    fn validate(
+        &self,
+        common: &MessageCommon<Self::Bits, A, Self::Unknown>,
     ) -> Result<(), DecodeError> {
-        match rec.field_number.as_u32() {
-            FIELD_TITLE => {
-                let span = scanned_len_span(origin, rec)?;
-                <Self as HasField<{ FIELD_TITLE }>>::field_mut(self).store_len_span(span, common);
-                Ok(())
-            }
-            FIELD_OWNER_ID => {
-                let span = scanned_len_span(origin, rec)?;
-                <Self as HasField<{ FIELD_OWNER_ID }>>::field_mut(self)
-                    .store_len_span(span, common);
-                Ok(())
-            }
-            FIELD_PAYLOAD => {
-                let span = scanned_len_span(origin, rec)?;
-                <Self as HasField<{ FIELD_PAYLOAD }>>::field_mut(self).store_len_span(span, common);
-                Ok(())
-            }
-            FIELD_ASSIGNEE => {
-                let span = scanned_len_span(origin, rec)?;
-                let root = common.lazy.scan.wire_buf().clone();
-                <Self as HasField<{ FIELD_ASSIGNEE }>>::field_mut(self)
-                    .merge_shared(&root, span, common)
-            }
-            FIELD_ORIGIN => {
-                let span = scanned_len_span(origin, rec)?;
-                let root = common.lazy.scan.wire_buf().clone();
-                <Self as HasField<{ FIELD_ORIGIN }>>::field_mut(self)
-                    .merge_shared(&root, span, common)
-            }
-            FIELD_WATCHERS => {
-                let span = scanned_len_span(origin, rec)?;
-                let root = common.lazy.scan.wire_buf().clone();
-                <Self as HasField<{ FIELD_WATCHERS }>>::field_mut(self)
-                    .merge_shared(&root, span, common)
-            }
-            FIELD_EMAIL_ADDRESS => {
-                let span = scanned_len_span(origin, rec)?;
-                <Self as HasField<{ FIELD_EMAIL_ADDRESS }>>::field_mut(self)
-                    .variant(common)
-                    .store_len_span(span, common);
-                Ok(())
-            }
-            FIELD_PHONE_NUMBER => {
-                let span = scanned_len_span(origin, rec)?;
-                <Self as HasField<{ FIELD_PHONE_NUMBER }>>::field_mut(self)
-                    .variant(common)
-                    .store_len_span(span, common);
-                Ok(())
-            }
-            FIELD_WEBHOOK_ID => <Self as HasField<{ FIELD_WEBHOOK_ID }>>::field_mut(self)
-                .variant(common)
-                .bind_mut(common)
-                .merge_scanned(&rec.value),
-            FIELD_POSTAL => {
-                let span = scanned_len_span(origin, rec)?;
-                let root = common.lazy.scan.wire_buf().clone();
-                <Self as HasField<{ FIELD_POSTAL }>>::field_mut(self)
-                    .variant(common)
-                    .merge_shared(&root, span, common)
-            }
-            FIELD_URGENT => <Self as HasField<{ FIELD_URGENT }>>::field_mut(self)
-                .variant(common)
-                .bind_mut(common)
-                .merge_scanned(&rec.value),
-            FIELD_LABELS => {
-                let span = scanned_len_span(origin, rec)?;
-                <Self as HasField<{ FIELD_LABELS }>>::field_mut(self).store_span(
-                    span,
-                    common.lazy.scan.wire(),
-                    common,
-                )
-            }
-            FIELD_ATTRIBUTES => {
-                let span = scanned_len_span(origin, rec)?;
-                <Self as HasField<{ FIELD_ATTRIBUTES }>>::field_mut(self).store_span(
-                    span,
-                    common.lazy.scan.wire(),
-                    common,
-                )
-            }
-            FIELD_SCORE => <Self as HasField<{ FIELD_SCORE }>>::field_mut(self)
-                .bind_mut(common)
-                .merge_scanned(&rec.value),
-            FIELD_MAX_RETRIES => <Self as HasField<{ FIELD_MAX_RETRIES }>>::field_mut(self)
-                .bind_mut(common)
-                .merge_scanned(&rec.value),
-            FIELD_TAG_IDS => {
-                let wire = common.lazy.scan.wire_buf().clone();
-                <Self as HasField<{ FIELD_TAG_IDS }>>::field_mut(self)
-                    .bind_mut(common)
-                    .merge_scanned(rec, wire.as_bytes(), origin)
-            }
-            FIELD_SCORES => {
-                let wire = common.lazy.scan.wire_buf().clone();
-                <Self as HasField<{ FIELD_SCORES }>>::field_mut(self)
-                    .bind_mut(common)
-                    .merge_scanned(rec, wire.as_bytes(), origin)
-            }
-            FIELD_STATUS => {
-                let span = scanned_record_span(origin, rec)?;
-                if <Self as HasField<{ FIELD_STATUS }>>::field_mut(self)
-                    .bind_mut(common)
-                    .merge_scanned_at(&rec.value, Some(span))?
-                {
-                    common.lazy.record_policy_span(span);
-                }
-                Ok(())
-            }
-            FIELD_PRIORITY => {
-                let span = scanned_record_span(origin, rec)?;
-                if <Self as HasField<{ FIELD_PRIORITY }>>::field_mut(self)
-                    .bind_mut(common)
-                    .merge_scanned_at(&rec.value, Some(span))?
-                {
-                    common.lazy.record_policy_span(span);
-                }
-                Ok(())
-            }
-            FIELD_DONE => <Self as HasField<{ FIELD_DONE }>>::field_mut(self)
-                .bind_mut(common)
-                .merge_scanned(&rec.value),
-            FIELD_FLAG => <Self as HasField<{ FIELD_FLAG }>>::field_mut(self)
-                .bind_mut(common)
-                .merge_scanned(&rec.value),
-            FIELD_VOTES => {
-                let wire = common.lazy.scan.wire_buf().clone();
-                <Self as HasField<{ FIELD_VOTES }>>::field_mut(self)
-                    .bind_mut(common)
-                    .merge_scanned(rec, wire.as_bytes(), origin)
-            }
-            _ => common.note_unrecognized_record(rec, origin),
-        }
+        <Self as HasField<{ FIELD_OWNER_ID }>>::field(self).validate_required(common)?;
+        Ok(())
     }
 }
 
@@ -735,7 +529,7 @@ impl<A: Allocator + Clone> Task<A> {
         self.record.field::<{ FIELD_PRIORITY }>().optional()
     }
 
-    pub fn assignee(&self) -> Option<&AddressLazy<A, Owned>> {
+    pub fn assignee(&self) -> Option<&Address<A>> {
         self.record.field::<{ FIELD_ASSIGNEE }>().get()
     }
 
@@ -773,7 +567,7 @@ impl<A: Allocator + Clone> Task<A> {
         Case = NotificationCase,
         Ref = Notification<&'a str, &'a str, i32, &'a Address<A>, bool>,
     > + 'a {
-        ::puroro_rt::OneofView::<NotificationStorage<A, Eager>>::new(
+        ::puroro_rt::OneofView::<NotificationStorage<A>>::new(
             &self.record.fields.notification,
             &self.record.common,
         )
@@ -892,12 +686,12 @@ impl<A: Allocator + Clone> Task<A> {
         self.record.field_mut::<{ FIELD_PRIORITY }>().clear();
     }
 
-    pub fn assignee_mut(&mut self) -> &mut AddressLazy<A, Owned> {
+    pub fn assignee_mut(&mut self) -> &mut Address<A> {
         self.record.field_mut::<{ FIELD_ASSIGNEE }>().get_mut()
     }
 
     pub fn set_assignee(&mut self, src: Address<A>) {
-        *self.assignee_mut() = src.into_lazy();
+        *self.assignee_mut() = src;
     }
 
     pub fn clear_assignee(&mut self) {
@@ -958,7 +752,7 @@ impl<A: Allocator + Clone> Task<A> {
 
     /// Bound mutable view of the oneof group (always available, including when unset).
     pub fn notification_mut<'a>(&'a mut self) -> impl OneofViewMut<Case = NotificationCase> + 'a {
-        ::puroro_rt::OneofViewMut::<NotificationStorage<A, Eager>>::new(
+        ::puroro_rt::OneofViewMut::<NotificationStorage<A>>::new(
             &mut self.record.fields.notification,
             &mut self.record.common,
         )
@@ -992,12 +786,5 @@ impl<A: Allocator + Clone> Task<A> {
 
     pub fn urgent_mut(&mut self) -> impl DerefMut<Target = bool> + '_ {
         self.record.field_mut::<{ FIELD_URGENT }>().value_mut()
-    }
-
-    /// Encodes `self` and rebuilds it as the lazy alias.
-    pub fn into_lazy(self) -> TaskLazy<A> {
-        TaskLazy {
-            record: Record::encode_lazy(self.record),
-        }
     }
 }

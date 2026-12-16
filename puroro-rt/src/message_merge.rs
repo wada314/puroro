@@ -33,10 +33,9 @@ pub trait MessageMerge {
     /// length-delimited body that fits in one chunk is passed to
     /// [`Self::merge_from_slice`] as a subslice.
     ///
-    /// Eager messages return [`DecodeError::RecursionLimitExceeded`] when
+    /// Messages return [`DecodeError::RecursionLimitExceeded`] when
     /// `depth >= `[`puroro::RECURSION_LIMIT`]. That check runs before a group
-    /// body is read, so the matching end-group stays in `buf`. Lazy ingest
-    /// ignores `depth` except to forward `depth + 1` into an eager-pinned child.
+    /// body is read, so the matching end-group stays in `buf`.
     fn merge_from_with_depth<B: DecodeBuf>(
         &mut self,
         buf: &mut B,

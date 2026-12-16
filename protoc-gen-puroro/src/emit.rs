@@ -6,8 +6,9 @@
 //! target selection, forest install, layout) lives in [`mod@crate::generate`].
 
 use crate::descriptor::{ProtoFqn, UnknownFieldsPolicy};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::field_kind::{MessageStoragePlan, plan_fields};
+use crate::module_tree::layout::RESERVED_ROOT_NAMES;
 use crate::module_tree::{
     ModuleForest, ModuleNode, ModuleOrigin, nested_root_alias, type_name_to_module_ident,
 };
@@ -36,8 +37,6 @@ mod defaults;
 mod docs;
 mod enumeration;
 mod field_emit;
-mod layout;
-mod lazy;
 mod message;
 mod oneof;
 mod parse;
@@ -116,11 +115,7 @@ pub(crate) struct TonicEmitOptions {
     pub build_server: bool,
 }
 
-fn prepare_message(
-    message: &Message<'_>,
-    storage: &MessageStoragePlan,
-    emit_lazy: bool,
-) -> Result<PreparedMessage> {
+fn prepare_message(message: &Message<'_>, storage: &MessageStoragePlan) -> Result<PreparedMessage> {
     let type_name = message.name().to_ident(RustIdentKind::Type)?;
     let module_name = type_name_to_module_ident(message.name())?;
     let field_plan = plan_fields(message, storage)?;
@@ -132,7 +127,6 @@ fn prepare_message(
         &module_name,
         full_name,
         message.comments(),
-        emit_lazy,
     )?;
 
     let nested_enums = message
@@ -142,7 +136,7 @@ fn prepare_message(
     let nested = message
         .nested_messages()
         .filter(|m| !m.is_map_entry())
-        .map(|m| prepare_message(m, storage, emit_lazy))
+        .map(|m| prepare_message(m, storage))
         .collect::<Result<Vec<_>>>()?;
 
     Ok(PreparedMessage {
@@ -164,7 +158,6 @@ fn prepare_enum(enumeration: &Enum<'_>) -> Result<PreparedEnum> {
 pub(crate) fn prepare_file(
     file: &File<'_>,
     storage: &MessageStoragePlan,
-    emit_lazy: bool,
     tonic: Option<TonicEmitOptions>,
     emit_rpc: bool,
 ) -> Result<PreparedFile> {
@@ -205,7 +198,7 @@ pub(crate) fn prepare_file(
         enums: file.enums().map(prepare_enum).collect::<Result<Vec<_>>>()?,
         messages: file
             .messages()
-            .map(|m| prepare_message(m, storage, emit_lazy))
+            .map(|m| prepare_message(m, storage))
             .collect::<Result<Vec<_>>>()?,
         service_items,
     })
@@ -243,10 +236,19 @@ fn glob_reexports(parent: &str, nested_mods: &[Ident], feature: &str) -> Vec<Ite
 impl ModuleForest {
     pub(crate) fn install_file(&mut self, prepared: PreparedFile) -> Result<()> {
         let package = self.ensure_package(&prepared.package)?;
+        let is_root = package.name().is_none();
         for e in prepared.enums {
             package.install_enum(e);
         }
         for message in prepared.messages {
+            if is_root {
+                let companion = message.module_name.to_string();
+                if RESERVED_ROOT_NAMES.contains(&companion.as_str()) {
+                    return Err(Error::Codegen(format!(
+                        "`{companion}` is reserved at the generated crate root"
+                    )));
+                }
+            }
             package.install_message(message);
         }
         package.append_items(prepared.service_items);

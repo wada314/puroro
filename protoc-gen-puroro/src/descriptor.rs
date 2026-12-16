@@ -363,10 +363,11 @@ pub const CHILD_PARSE_OPTION_NUMBER: u32 = 51404;
 
 /// `(puroro.child_parse)` — eager vs lazy storage of a nested message.
 ///
-/// [`Unspecified`](Self::Unspecified) (and an absent option) follows the
-/// parent layout. [`Eager`](Self::Eager) and [`Lazy`](Self::Lazy) pin the
-/// child on both parent aliases. A message-level value is the default for
-/// fields declared on that message, not for every use of the type.
+/// [`Unspecified`](Self::Unspecified) (and an absent option) defaults to eager
+/// parsing. [`Eager`](Self::Eager) selects eager parsing; [`Lazy`](Self::Lazy)
+/// is reserved for upcoming field-level lazy parsing and is currently rejected
+/// by codegen. A message-level value is the default for fields declared on
+/// that message, not for every use of the type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, TryFrom)]
 #[try_from(repr)]
 #[repr(i32)]

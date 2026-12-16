@@ -3,7 +3,7 @@
 //! | Submodule | Contents |
 //! |---|---|
 //! | [`entry`] | map-entry wire encode / decode (`key=1`, `value=2`) |
-//! | [`field`] | [`MapField<K, V, FIELD, A, L>`] — `K: MapKey`, `V: RepeatedElement`; `L` is [`MapReady`] or [`MapSpans`] |
+//! | [`field`] | [`MapField<K, V, FIELD, A>`] — `K: MapKey`, `V: RepeatedElement` |
 //!
 //! Borrowed keys become stored [`RepeatedElement::Element`] values via
 //! [`ToOwnedIn`](::unmanaged::ToOwnedIn) on `RefView` (copy scalars / `str`).
@@ -11,9 +11,7 @@
 pub(crate) mod entry;
 pub(crate) mod field;
 
-#[cfg(feature = "lazy")]
-pub use field::MapSpans;
-pub use field::{MapField, MapFieldMut, MapFieldRef, MapLayout, MapReady};
+pub use field::{MapField, MapFieldMut, MapFieldRef};
 
 use crate::fields::wire::{
     ProtoBool, ProtoFixed32, ProtoFixed64, ProtoInt32, ProtoInt64, ProtoSFixed32, ProtoSFixed64,

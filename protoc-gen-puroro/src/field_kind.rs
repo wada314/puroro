@@ -312,19 +312,10 @@ pub fn sso_bit_const(proto_name: &ProtoIdent) -> Result<Ident> {
         .to_ident(RustIdentKind::Const)
 }
 
-/// `BIT_TITLE_LAZY_KIND` — start of the 2-bit `WireOrSso` arm (this bit and the next).
-pub fn lazy_kind_bit_const(proto_name: &ProtoIdent) -> Result<Ident> {
-    proto_name
-        .with_prefix("BIT_")
-        .with_suffix("_LAZY_KIND")
-        .to_ident(RustIdentKind::Const)
-}
-
 /// How a nested message is stored relative to its parent.
 ///
 /// Field option wins, then the enclosing message option, otherwise
-/// [`Follow`](Self::Follow) (eager parent stores the eager child, lazy parent
-/// stores the lazy child).
+/// [`Follow`](Self::Follow).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolvedChildParse {
     Follow,

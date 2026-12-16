@@ -89,10 +89,6 @@ The `[dependencies]` in that `Cargo.toml` are the crates `lib.rs` calls. The plu
 
 `title` above is an editions string, so it is `&str`. Proto3 rejects `[default = …]`.
 
-### Experimental lazy aliases
-
-By default the plugin emits only the eager message (`Shelf`). Pass `--puroro_opt=lazy=true` (alone or comma-combined with `crate_name=…`) to also emit experimental `ShelfLazy` and to enable `puroro-rt`'s `lazy` feature in the generated `Cargo.toml`. Lazy design is not settled; API and behaviour may change. `(puroro.child_parse) = LAZY` also requires that opt-in. Details: [DESIGN.md §8](DESIGN.md#tasklaya--lazy-parse-timing).
-
 ## proto2
 
 A proto2 `string` is `&[u8]` unless you pass `--puroro_opt=proto2_utf8=verify`. Combine it with the crate name as `crate_name=bookstore,proto2_utf8=verify`.

@@ -4,9 +4,6 @@
 //! - `V: `[`RepeatedElement`] — value marker (same element types as repeated)
 //!
 //! On the wire each entry is a LEN message with `key = 1` and `value = 2`.
-//!
-//! [`MapReady`] (the default `L`) stores a `HashMap` as entries arrive.
-//! [`MapSpans`] stores entry-LEN offsets and builds that `HashMap` on first get.
 
 use ::core::borrow::Borrow;
 use ::core::fmt::{Debug, Formatter, Result as FmtResult};
@@ -22,13 +19,9 @@ use ::unmanaged::{CloneIn, ToOwnedIn};
 
 use super::MapKey;
 use crate::decode;
-#[cfg(feature = "lazy")]
-use crate::decode::WireSpan;
 use crate::encode::{self, field_number_const};
 use crate::fields::shared::field_inspect::{FieldCloneIn, FieldDebug, FieldEncode, FieldPartialEq};
 use crate::fields::shared::{FieldDeallocate, MessageCommon, MessageCommonAlloc};
-#[cfg(feature = "lazy")]
-use crate::fields::span_list::SpanList;
 use crate::fields::wire::repeated_element::{
     RepeatedElement, RepeatedElementMerge, RepeatedElementMut,
 };
@@ -36,113 +29,29 @@ use crate::message_encode::EncodeCtx;
 
 use super::entry::{decode_map_entry, encode_map_entry, entry_payload_len};
 
-/// How a [`MapField`] holds entries.
-///
-/// [`MapReady`] is a `HashMap`. [`MapSpans`] is an offset list plus an optional
-/// materialised map. Unlike oneof's ingest `L`, this parameter changes the
-/// field's own storage.
-pub trait MapLayout<K: MapKey, V: RepeatedElement, const FIELD: u32, A: Allocator> {
-    /// Payload stored on [`MapField`].
-    type Storage;
-
-    /// Empty storage using `alloc` (HashMap hasher or the span vec).
-    fn new_storage(alloc: A) -> Self::Storage;
-
-    /// Release `storage` through `common`'s allocator.
-    fn deallocate_storage<C: MessageCommonAlloc<Alloc = A>>(
-        storage: &mut Self::Storage,
-        common: &C,
-    );
-}
-
-/// Eager map: the `HashMap` is the field. Entries land during `merge`.
-pub struct MapReady;
-
-/// Lazy map: entry-LEN offsets during the parent scan; `HashMap` on first get.
-#[cfg(feature = "lazy")]
-pub struct MapSpans;
-
-impl<K, V, const FIELD: u32, A> MapLayout<K, V, FIELD, A> for MapReady
-where
-    K: MapKey,
-    V: RepeatedElement,
-    A: Allocator,
-{
-    type Storage = HashMap<K::Element<A>, V::Element<A>, DefaultHashBuilder, A>;
-
-    #[inline]
-    fn new_storage(alloc: A) -> Self::Storage {
-        HashMap::with_hasher_in(DefaultHashBuilder::default(), alloc)
-    }
-
-    #[inline]
-    fn deallocate_storage<C: MessageCommonAlloc<Alloc = A>>(
-        storage: &mut Self::Storage,
-        common: &C,
-    ) {
-        let alloc = common.alloc();
-        for (k, v) in storage.drain() {
-            // SAFETY: message allocator owns key / value payloads.
-            unsafe {
-                K::deallocate_element(k, alloc);
-                V::deallocate_element(v, alloc);
-            }
-        }
-    }
-}
-
-#[cfg(feature = "lazy")]
-impl<K, V, const FIELD: u32, A> MapLayout<K, V, FIELD, A> for MapSpans
-where
-    K: MapKey,
-    V: RepeatedElement,
-    A: Allocator,
-{
-    type Storage = SpanList<MapField<K, V, FIELD, A>, A>;
-
-    #[inline]
-    fn new_storage(alloc: A) -> Self::Storage {
-        SpanList::new(alloc)
-    }
-
-    #[inline]
-    fn deallocate_storage<C: MessageCommonAlloc<Alloc = A>>(
-        storage: &mut Self::Storage,
-        common: &C,
-    ) {
-        if let Some(mut map) = storage.take_ready() {
-            FieldDeallocate::deallocate(&mut map, common);
-        }
-    }
-}
-
 /// Map field: key marker `K`, value marker `V`, field number `FIELD`, allocator `A`.
 ///
-/// `L` is the field layout: [`MapReady`] (default) or [`MapSpans`]. Eager
-/// messages keep a `HashMap` of elements (unlike `UnmanagedVec` fields). Wire
-/// order is unspecified. Lazy messages keep entry-LEN offsets until the first
-/// getter.
-pub struct MapField<K, V, const FIELD: u32, A, L = MapReady>
+/// Stores a `HashMap` of elements (unlike `UnmanagedVec` fields). Wire order is
+/// unspecified.
+pub struct MapField<K, V, const FIELD: u32, A>
 where
     K: MapKey,
     V: RepeatedElement,
     A: Allocator,
-    L: MapLayout<K, V, FIELD, A>,
 {
-    storage: L::Storage,
+    storage: HashMap<K::Element<A>, V::Element<A>, DefaultHashBuilder, A>,
 }
 
-impl<K, V, const FIELD: u32, A, L> MapField<K, V, FIELD, A, L>
+impl<K, V, const FIELD: u32, A> MapField<K, V, FIELD, A>
 where
     K: MapKey,
     V: RepeatedElement,
     A: Allocator,
-    L: MapLayout<K, V, FIELD, A>,
 {
-    /// Creates an empty map using `alloc` for the layout's storage.
+    /// Creates an empty map using `alloc` for the map's storage.
     pub fn new_in(alloc: A) -> Self {
         Self {
-            storage: L::new_storage(alloc),
+            storage: HashMap::with_hasher_in(DefaultHashBuilder::default(), alloc),
         }
     }
 }
@@ -228,71 +137,23 @@ where
     }
 }
 
-#[cfg(feature = "lazy")]
-impl<K, V, const FIELD: u32, A> MapField<K, V, FIELD, A, MapSpans>
+impl<K, V, const FIELD: u32, A, C> FieldDeallocate<C> for MapField<K, V, FIELD, A>
 where
     K: MapKey,
     V: RepeatedElement,
     A: Allocator,
-{
-    /// Record one map-entry LEN. If already materialised, merge it now.
-    pub fn store_span<Cx: MessageCommonAlloc<Alloc = A>>(
-        &mut self,
-        span: WireSpan,
-        wire: &[u8],
-        common: &Cx,
-    ) -> Result<(), DecodeError>
-    where
-        A: Clone,
-        K: RepeatedElementMerge<A>,
-        V: RepeatedElementMerge<A>,
-        K::Element<A>: Eq + Hash,
-    {
-        self.storage.store_span(span, |map, span| {
-            let payload = span.slice(wire)?;
-            map.merge_entry_body(&mut &payload[..], common.clone_alloc(), 0)
-        })
-    }
-
-    /// Materialise on first call, then return the catalog map view.
-    pub fn bind<'a, Cx: MessageCommonAlloc<Alloc = A>>(
-        &'a self,
-        wire: &'a [u8],
-        common: &'a Cx,
-    ) -> Result<MapFieldRef<'a, K, V, FIELD, A, Cx>, DecodeError>
-    where
-        A: Clone,
-        K: RepeatedElementMerge<A>,
-        V: RepeatedElementMerge<A>,
-        K::Element<A>: Eq + Hash,
-    {
-        // SAFETY: callers only `bind` after the parent stream is finished, and
-        // never overlap it with `store_span` (`&mut self`).
-        let ready = unsafe {
-            self.storage.materialize(
-                common,
-                || MapField::new_in(common.clone_alloc()),
-                |map, span| {
-                    let payload = span.slice(wire)?;
-                    map.merge_entry_body(&mut &payload[..], common.clone_alloc(), 0)
-                },
-            )?
-        };
-        Ok(ready.bind(common))
-    }
-}
-
-impl<K, V, const FIELD: u32, A, L, C> FieldDeallocate<C> for MapField<K, V, FIELD, A, L>
-where
-    K: MapKey,
-    V: RepeatedElement,
-    A: Allocator,
-    L: MapLayout<K, V, FIELD, A>,
     C: MessageCommonAlloc<Alloc = A>,
 {
     #[inline]
     fn deallocate(&mut self, common: &C) {
-        L::deallocate_storage(&mut self.storage, common);
+        let alloc = common.alloc();
+        for (k, v) in self.storage.drain() {
+            // SAFETY: message allocator owns key / value payloads.
+            unsafe {
+                K::deallocate_element(k, alloc);
+                V::deallocate_element(v, alloc);
+            }
+        }
     }
 }
 
@@ -387,27 +248,6 @@ where
                 .map(|(k, v)| (k.clone_in(alloc.clone()), v.clone_in(alloc.clone()))),
         );
         Self { storage: out }
-    }
-}
-
-#[cfg(feature = "lazy")]
-impl<K, V, const FIELD: u32, A, Cx> FieldCloneIn<Cx> for MapField<K, V, FIELD, A, MapSpans>
-where
-    K: MapKey,
-    V: RepeatedElement,
-    A: Allocator + Clone,
-    K::Element<A>: CloneIn<A> + Eq + Hash,
-    V::Element<A>: CloneIn<A>,
-    Cx: MessageCommonAlloc<Alloc = A>,
-{
-    fn clone_field(&self, common: &Cx, alloc: A) -> Self {
-        // SAFETY: `ready` is written only through `&mut self` (`store_span` / `bind`).
-        // `clone_field` shares `self` and does not overlap those borrows.
-        let ready = unsafe { self.storage.ready_ref() };
-        let ready = ready.map(|map| map.clone_field(common, alloc.clone()));
-        Self {
-            storage: SpanList::from_parts(self.storage.spans().clone(), ready),
-        }
     }
 }
 
@@ -650,8 +490,6 @@ mod tests {
     use super::super::entry::encode_map_entry;
     use super::MapField;
     use crate::decode::decode_tag;
-    #[cfg(feature = "lazy")]
-    use crate::decode::decode_varint;
     use crate::encode::{encode_tag, encode_varint, encode_varint_field, field_number_const};
     use crate::fields::shared::field_inspect::FieldEncode;
     use crate::fields::shared::{FieldDeallocate, MessageCommon};
@@ -856,75 +694,6 @@ mod tests {
 
         assert_eq!(field.len(), 1);
         assert_eq!(field.bind(&common).get("k").map(|s| &**s), Some("new"));
-        field.deallocate(&common);
-    }
-
-    #[cfg(feature = "lazy")]
-    #[test]
-    fn map_spans_materialise_last_wins_and_later_store() {
-        use super::MapSpans;
-        use crate::decode::WireSpan;
-
-        type TestCommon = MessageCommon<BitArray<[u8; 1], Lsb0>, Global>;
-
-        fn encode_map_entry_body(common: &mut TestCommon, key: i32, value: i32) -> BytesMut {
-            let mut src = MapField::<ProtoInt32, ProtoInt32, 7, _>::new_in(Global);
-            src.bind_mut(common).insert(key, value);
-            let mut framed = BytesMut::new();
-            src.encode_raw(common, &mut EncodeCtx::new(), &mut framed);
-            src.deallocate(common);
-            // Drop the field tag + length prefix; store_span wants the entry body.
-            let mut rest = framed.as_ref();
-            let _ = decode_tag(&mut rest).unwrap();
-            let len = decode_varint(&mut rest).unwrap() as usize;
-            BytesMut::from(&rest[..len])
-        }
-
-        let mut common = TestCommon::new_in(BitArray::ZERO, Global);
-        let mut field = MapField::<ProtoInt32, ProtoInt32, 7, _, MapSpans>::new_in(Global);
-
-        let first = encode_map_entry_body(&mut common, 1, 10);
-        let second = encode_map_entry_body(&mut common, 1, 11);
-        let other = encode_map_entry_body(&mut common, 2, 20);
-        let mut wire = BytesMut::new();
-        wire.extend_from_slice(&first);
-        let first_span = WireSpan {
-            offset: 0,
-            len: first.len(),
-        };
-        wire.extend_from_slice(&second);
-        let second_span = WireSpan {
-            offset: first.len(),
-            len: second.len(),
-        };
-        wire.extend_from_slice(&other);
-        let other_span = WireSpan {
-            offset: first.len() + second.len(),
-            len: other.len(),
-        };
-
-        field.store_span(first_span, &wire, &common).unwrap();
-        field.store_span(second_span, &wire, &common).unwrap();
-        field.store_span(other_span, &wire, &common).unwrap();
-
-        assert_eq!(field.bind(&wire, &common).unwrap().get(&1), Some(&11));
-        assert_eq!(field.bind(&wire, &common).unwrap().get(&2), Some(&20));
-
-        let late = encode_map_entry_body(&mut common, 2, 99);
-        let late_off = wire.len();
-        wire.extend_from_slice(&late);
-        field
-            .store_span(
-                WireSpan {
-                    offset: late_off,
-                    len: late.len(),
-                },
-                &wire,
-                &common,
-            )
-            .unwrap();
-        assert_eq!(field.bind(&wire, &common).unwrap().get(&2), Some(&99));
-
         field.deallocate(&common);
     }
 }
