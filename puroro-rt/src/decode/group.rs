@@ -5,7 +5,7 @@
 //! end-group must match the start-group currently open. A depth counter that
 //! ignores those numbers is not used.
 //!
-//! [`measure_group`] reports byte ranges for the scanner and the unknown-field
+//! [`measure_group`] reports byte ranges for the unknown-field
 //! iterator. [`skip_group`] and [`copy_group`] advance a [`Buf`](bytes::Buf).
 //! Copying writes the raw interior and the end tag. It does not re-encode
 //! fields. A known group is parsed in place by
@@ -145,20 +145,6 @@ pub(crate) fn copy_group<B: Buf>(
         emit(bytes);
         Ok(())
     })
-}
-
-/// Copies one group body into `emit`, excluding the matching end tag.
-///
-/// The start tag is already consumed and is not copied. `emit` must copy the
-/// bytes before it returns. The slice is borrowed from `buf`'s current chunk.
-/// `Err` from `emit` stops the walk at the byte already consumed.
-#[cfg(feature = "lazy")]
-pub(crate) fn copy_group_body<B: Buf>(
-    field_number: FieldNumber,
-    buf: &mut B,
-    emit: impl FnMut(&[u8]) -> Result<(), DecodeError>,
-) -> Result<(), DecodeError> {
-    walk_group(field_number, buf, false, emit)
 }
 
 fn walk_group<B: Buf>(

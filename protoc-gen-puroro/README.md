@@ -16,13 +16,12 @@ protoc --puroro_out=out -I . shelf.proto
 
 ### Options (`--puroro_opt`)
 
-Comma-separated `key=value` pairs (a bare `lazy` also works):
+Comma-separated `key=value` pairs:
 
 | Option | Default | Meaning |
 |---|---|---|
 | `crate_name` | `generated` | `[package] name` in the generated `Cargo.toml` |
 | `proto2_utf8` | `none` | proto2 string views: `none` → `&[u8]`, `verify` → `&str` |
-| `lazy` | off | Experimental: emit `NameLazy` and enable `puroro-rt/lazy` |
 | `tonic` | on when services exist | Emit `pub mod tonic` stubs + package glob re-exports; `false` suppresses |
 | `tonic_client` | on | Emit `{service}_client` under `tonic` when `tonic` is on |
 | `tonic_server` | on | Emit `{service}_server` under `tonic` when `tonic` is on |

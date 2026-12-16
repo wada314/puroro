@@ -55,8 +55,8 @@ message KeepParent {
   RejectChild child = 1;
 }
 
-// Discard is one message deep. A parent encode copies this child's LEN blob,
-// including tags the child itself would omit.
+// Discard is per-message: decoding a DiscardChild drops its own unknown tags
+// regardless of the parent's unknown-field policy.
 message DiscardChild {
   option (puroro.unknown_fields) = UNKNOWN_FIELDS_DISCARD;
   optional int32 n = 1;

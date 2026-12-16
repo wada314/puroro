@@ -1,201 +1,53 @@
 //! Unified repeated field wrapper — generic over element marker and encode policy.
 //!
-//! [`RepeatedReady`] (the default `L`) stores elements in an allocator-less
-//! [`UnmanagedVec`] wrapped in [`ManuallyDrop`]. Growth and release borrow the
-//! message allocator. [`RepeatedSpans`] stores element-LEN offsets and builds
-//! that vec on first get.
+//! Stores elements in an allocator-less [`UnmanagedVec`] wrapped in
+//! [`ManuallyDrop`]. Growth and release borrow the message allocator.
 
 use ::core::fmt::{Debug, Formatter, Result as FmtResult};
 use ::core::marker::PhantomData;
 use ::core::mem::ManuallyDrop;
 
 use ::allocator_api2::alloc::Allocator;
-#[cfg(feature = "lazy")]
-use ::allocator_api2::vec::Vec as AllocVec;
 use ::bytes::BufMut;
 use ::puroro::{DecodeBuf, DecodeError, WireType};
 use ::unmanaged::CloneIn;
 use ::unmanaged::DeallocateIn;
-#[cfg(feature = "lazy")]
-use ::unmanaged::UnmanagedString;
 use ::unmanaged::UnmanagedVec;
 use ::unmanaged::vec::VecGuard;
 
-#[cfg(feature = "lazy")]
-use crate::decode::{LazyMessage, LazyProfile, ScannedRecord, ScannedValue, WireSpan};
 use crate::encode::field_number_const;
-#[cfg(feature = "lazy")]
-use crate::fields::shared::DefaultIn;
 use crate::fields::shared::field_inspect::{FieldCloneIn, FieldDebug, FieldEncode, FieldPartialEq};
 use crate::fields::shared::{FieldDeallocate, MessageCommon, MessageCommonAlloc};
-#[cfg(feature = "lazy")]
-use crate::fields::span_list::SpanList;
-#[cfg(feature = "lazy")]
-use crate::fields::wire::len::{ProtoBytes, ProtoString, ProtoStringUnchecked};
-#[cfg(feature = "lazy")]
-use crate::fields::wire::numerical::{Numerical, NumericalType};
-#[cfg(feature = "lazy")]
-use crate::fields::wire::proto_group::ProtoGroup;
-#[cfg(feature = "lazy")]
-use crate::fields::wire::proto_message::ProtoMessage;
 use crate::fields::wire::repeated_element::{
     RepeatedElement, RepeatedElementMerge, RepeatedElementMut, RepeatedVecMut,
 };
-#[cfg(feature = "lazy")]
-use crate::fields::wire::wire_payload::CopyWirePayload;
 use crate::message_encode::EncodeCtx;
-#[cfg(feature = "lazy")]
-use crate::message_encode::MessageEncode;
 
 use super::container::RepeatedElementsMut;
 use super::encoding::RepeatedEncoding;
 
-/// How a [`RepeatedField`] holds elements.
-///
-/// [`RepeatedReady`] is the element vec. [`RepeatedSpans`] is an offset list
-/// plus an optional materialised vec. Unlike oneof's ingest `L`, this
-/// parameter changes the field's own storage.
-pub trait RepeatedLayout<T, E, const FIELD: u32, A>
-where
-    T: RepeatedElement,
-    E: RepeatedEncoding<T, A>,
-    A: Allocator,
-{
-    /// Payload stored on [`RepeatedField`].
-    type Storage;
-
-    /// Empty storage using `alloc` (element vec or the span vec).
-    fn new_storage(alloc: A) -> Self::Storage;
-
-    /// Release `storage` through `common`'s allocator.
-    fn deallocate_storage<C>(storage: &mut Self::Storage, common: &C)
-    where
-        C: MessageCommonAlloc<Alloc = A>,
-        T::Element<A>: DeallocateIn<A>;
-}
-
-/// Eager repeated: the element vec is the field. Occurrences land during `merge`.
-pub struct RepeatedReady;
-
-/// Lazy repeated LEN: element-LEN offsets during the parent scan; vec on first get.
-#[cfg(feature = "lazy")]
-pub struct RepeatedSpans;
-
-impl<T, E, const FIELD: u32, A> RepeatedLayout<T, E, FIELD, A> for RepeatedReady
-where
-    T: RepeatedElement,
-    E: RepeatedEncoding<T, A>,
-    A: Allocator,
-{
-    type Storage = ManuallyDrop<UnmanagedVec<T::Element<A>, A>>;
-
-    #[inline]
-    fn new_storage(alloc: A) -> Self::Storage {
-        ManuallyDrop::new(UnmanagedVec::new(alloc))
-    }
-
-    #[inline]
-    fn deallocate_storage<C>(storage: &mut Self::Storage, common: &C)
-    where
-        C: MessageCommonAlloc<Alloc = A>,
-        T::Element<A>: DeallocateIn<A>,
-    {
-        // SAFETY: called once; `&common.alloc` is interchangeable with the
-        // clones that grew the buffer. Reconstructs `Vec<T, &A>` for the free.
-        let v = unsafe { ManuallyDrop::take(storage) };
-        unsafe { v.deallocate(common.alloc()) };
-    }
-}
-
-#[cfg(feature = "lazy")]
-impl<T, E, const FIELD: u32, A> RepeatedLayout<T, E, FIELD, A> for RepeatedSpans
-where
-    T: RepeatedElement,
-    E: RepeatedEncoding<T, A>,
-    A: Allocator,
-{
-    type Storage = SpanList<RepeatedField<T, E, FIELD, A>, A>;
-
-    #[inline]
-    fn new_storage(alloc: A) -> Self::Storage {
-        SpanList::new(alloc)
-    }
-
-    #[inline]
-    fn deallocate_storage<C>(storage: &mut Self::Storage, common: &C)
-    where
-        C: MessageCommonAlloc<Alloc = A>,
-        T::Element<A>: DeallocateIn<A>,
-    {
-        if let Some(mut field) = storage.take_ready() {
-            FieldDeallocate::deallocate(&mut field, common);
-        }
-    }
-}
-
-#[cfg(feature = "lazy")]
-/// Decode a scanned LEN **body** (length prefix already consumed).
-pub trait DecodeLenBody<A: Allocator>: RepeatedElement {
-    fn decode_len_body(bytes: &[u8], alloc: A) -> Result<Self::Element<A>, DecodeError>;
-}
-
-#[cfg(feature = "lazy")]
-impl<A: Allocator + Clone> DecodeLenBody<A> for ProtoString {
-    fn decode_len_body(bytes: &[u8], alloc: A) -> Result<UnmanagedString<A>, DecodeError> {
-        let mut vec = AllocVec::with_capacity_in(bytes.len(), alloc.clone());
-        vec.extend_from_slice(bytes);
-        match UnmanagedString::from_utf8(UnmanagedVec::from_vec(vec)) {
-            Ok(s) => Ok(s),
-            Err(v) => {
-                // SAFETY: `alloc` owns the buffer produced above.
-                unsafe { v.deallocate(&alloc) };
-                Err(DecodeError::InvalidUtf8)
-            }
-        }
-    }
-}
-
-#[cfg(feature = "lazy")]
-impl<A: Allocator + Clone> DecodeLenBody<A> for ProtoBytes {
-    fn decode_len_body(bytes: &[u8], alloc: A) -> Result<UnmanagedVec<u8, A>, DecodeError> {
-        let mut vec = AllocVec::with_capacity_in(bytes.len(), alloc);
-        vec.extend_from_slice(bytes);
-        Ok(UnmanagedVec::from_vec(vec))
-    }
-}
-
-#[cfg(feature = "lazy")]
-impl<A: Allocator + Clone> DecodeLenBody<A> for ProtoStringUnchecked {
-    fn decode_len_body(bytes: &[u8], alloc: A) -> Result<UnmanagedVec<u8, A>, DecodeError> {
-        ProtoBytes::decode_len_body(bytes, alloc)
-    }
-}
-
 /// Repeated field parametrised by type marker `T`, encode policy `E`, and allocator `A`.
 ///
-/// Parameter order: `T`, `E`, `FIELD`, `A`, `L`. `L` is [`RepeatedReady`]
-/// (default) or [`RepeatedSpans`].
-pub struct RepeatedField<T, E, const FIELD: u32, A, L = RepeatedReady>
+/// Parameter order: `T`, `E`, `FIELD`, `A`.
+pub struct RepeatedField<T, E, const FIELD: u32, A>
 where
     T: RepeatedElement,
     E: RepeatedEncoding<T, A>,
     A: Allocator,
-    L: RepeatedLayout<T, E, FIELD, A>,
 {
-    storage: L::Storage,
+    storage: ManuallyDrop<UnmanagedVec<T::Element<A>, A>>,
     _encoding: PhantomData<E>,
 }
 
-impl<T, E, const FIELD: u32, A, L> RepeatedField<T, E, FIELD, A, L>
+impl<T, E, const FIELD: u32, A> RepeatedField<T, E, FIELD, A>
 where
     T: RepeatedElement,
     E: RepeatedEncoding<T, A>,
     A: Allocator,
-    L: RepeatedLayout<T, E, FIELD, A>,
 {
     pub fn new_in(alloc: A) -> Self {
         Self {
-            storage: L::new_storage(alloc),
+            storage: ManuallyDrop::new(UnmanagedVec::new(alloc)),
             _encoding: PhantomData,
         }
     }
@@ -236,19 +88,21 @@ where
     }
 }
 
-impl<T, E, const FIELD: u32, A, L, C> FieldDeallocate<C> for RepeatedField<T, E, FIELD, A, L>
+impl<T, E, const FIELD: u32, A, C> FieldDeallocate<C> for RepeatedField<T, E, FIELD, A>
 where
     T: RepeatedElement,
     E: RepeatedEncoding<T, A>,
     A: Allocator,
-    L: RepeatedLayout<T, E, FIELD, A>,
     C: MessageCommonAlloc<Alloc = A>,
     T::Element<A>: DeallocateIn<A>,
 {
     /// Releases every element (when heap-backed) and the backing buffer.
     #[inline]
     fn deallocate(&mut self, common: &C) {
-        L::deallocate_storage(&mut self.storage, common);
+        // SAFETY: called once; `&common.alloc` is interchangeable with the
+        // clones that grew the buffer. Reconstructs `Vec<T, &A>` for the free.
+        let v = unsafe { ManuallyDrop::take(&mut self.storage) };
+        unsafe { v.deallocate(common.alloc()) };
     }
 }
 
@@ -390,47 +244,6 @@ where
     }
 }
 
-#[cfg(feature = "lazy")]
-impl<'f, 'c, C, E, const FIELD: u32, A, Cx> RepeatedFieldMut<'f, 'c, Numerical<C>, E, FIELD, A, Cx>
-where
-    C: NumericalType,
-    E: RepeatedEncoding<Numerical<C>, A>,
-    A: Allocator + Clone,
-    Cx: MessageCommonAlloc<Alloc = A>,
-{
-    /// Appends a scanner numeric, or packed bodies from the island payload.
-    ///
-    /// Expanded occurrences use the already-decoded value. Packed LEN uses
-    /// [`ScannedRecord::len_span`] — the length prefix is not read again.
-    pub fn merge_scanned(
-        self,
-        rec: &ScannedRecord,
-        wire: &[u8],
-        origin: usize,
-    ) -> Result<(), DecodeError> {
-        match rec.value {
-            ScannedValue::Len { .. } => {
-                let mut payload = rec.len_span(origin)?.slice(wire)?;
-                let alloc = self.common.clone_alloc();
-                // SAFETY: an owned clone of the message allocator owns this vector.
-                let mut g = unsafe { self.field.storage.with_alloc(alloc) };
-                Numerical::<C>::merge_packed_buf(&mut payload, |elem| {
-                    g.push(elem);
-                })
-            }
-            _ => {
-                let elem: <Numerical<C> as RepeatedElement>::Element<A> =
-                    C::from_wire_body(C::WireBody::from_scanned(&rec.value)?)?;
-                let alloc = self.common.clone_alloc();
-                // SAFETY: an owned clone of the message allocator owns this vector.
-                let mut g = unsafe { self.field.storage.with_alloc(alloc) };
-                g.push(elem);
-                Ok(())
-            }
-        }
-    }
-}
-
 impl<T, E, const FIELD: u32, A> RepeatedField<T, E, FIELD, A>
 where
     T: RepeatedElement,
@@ -473,130 +286,6 @@ where
         // buffer.
         let mut g = unsafe { self.storage.with_alloc(alloc) };
         g.push(elem);
-    }
-}
-
-#[cfg(feature = "lazy")]
-impl<T, E, const FIELD: u32, A> RepeatedField<T, E, FIELD, A, RepeatedSpans>
-where
-    T: RepeatedElement,
-    E: RepeatedEncoding<T, A>,
-    A: Allocator,
-{
-    /// Record one element LEN. If already materialised, append it now.
-    pub fn store_span<Cx: MessageCommonAlloc<Alloc = A>>(
-        &mut self,
-        span: WireSpan,
-        wire: &[u8],
-        common: &Cx,
-    ) -> Result<(), DecodeError>
-    where
-        A: Clone,
-        T: DecodeLenBody<A>,
-    {
-        self.storage.store_span(span, |field, span| {
-            append_span(field, span, wire, common.clone_alloc())
-        })
-    }
-
-    /// Materialise on first call, then return the catalog repeated view.
-    pub fn bind<'a, Cx: MessageCommonAlloc<Alloc = A>>(
-        &'a self,
-        wire: &'a [u8],
-        common: &'a Cx,
-    ) -> Result<RepeatedFieldRef<'a, T, E, FIELD, A, Cx>, DecodeError>
-    where
-        A: Clone,
-        T: DecodeLenBody<A>,
-        T::Element<A>: DeallocateIn<A>,
-    {
-        // SAFETY: callers only `bind` after the parent stream is finished, and
-        // never overlap it with `store_span` (`&mut self`).
-        let ready = unsafe {
-            self.storage.materialize(
-                common,
-                || RepeatedField::new_in(common.clone_alloc()),
-                |field, span| append_span(field, span, wire, common.clone_alloc()),
-            )?
-        };
-        Ok(ready.bind(common))
-    }
-}
-
-#[cfg(feature = "lazy")]
-fn append_span<T, E, const FIELD: u32, A>(
-    field: &mut RepeatedField<T, E, FIELD, A>,
-    span: WireSpan,
-    wire: &[u8],
-    alloc: A,
-) -> Result<(), DecodeError>
-where
-    T: DecodeLenBody<A>,
-    E: RepeatedEncoding<T, A>,
-    A: Allocator + Clone,
-{
-    let payload = span.slice(wire)?;
-    let elem = T::decode_len_body(payload, alloc.clone())?;
-    field.push_in(elem, alloc);
-    Ok(())
-}
-
-#[cfg(feature = "lazy")]
-impl<M, E, const FIELD: u32, A> RepeatedField<ProtoMessage<M>, E, FIELD, A>
-where
-    M: MessageEncode + DefaultIn<A>,
-    E: RepeatedEncoding<ProtoMessage<M>, A>,
-    A: Allocator + Clone,
-{
-    /// Append one still-lazy child that records `span` on the island-root buffer.
-    ///
-    /// Does not walk the child's tags. The child's first field getter parses
-    /// stored regions. Distinct from singular last-wins: each occurrence is a
-    /// new list element (same as eager repeated message).
-    pub fn merge_shared<Cx, Prof>(
-        &mut self,
-        root: &Prof::Buf,
-        span: WireSpan,
-        common: &Cx,
-    ) -> Result<(), DecodeError>
-    where
-        Cx: MessageCommonAlloc<Alloc = A>,
-        Prof: LazyProfile,
-        M: LazyMessage<A, Prof>,
-    {
-        let mut child = M::default_in(common.clone_alloc());
-        child.merge_shared(root, span)?;
-        self.push_in(child, common.clone_alloc());
-        Ok(())
-    }
-}
-
-#[cfg(feature = "lazy")]
-impl<M, E, const FIELD: u32, A> RepeatedField<ProtoGroup<M>, E, FIELD, A>
-where
-    M: MessageEncode + DefaultIn<A>,
-    E: RepeatedEncoding<ProtoGroup<M>, A>,
-    A: Allocator + Clone,
-{
-    /// Append one still-lazy child that records the group body on the island.
-    ///
-    /// `span` is the interior only. Distinct from singular last-wins: each
-    /// occurrence is a new list element.
-    pub fn merge_shared<Cx, Prof>(
-        &mut self,
-        root: &Prof::Buf,
-        span: WireSpan,
-        common: &Cx,
-    ) -> Result<(), DecodeError>
-    where
-        Cx: MessageCommonAlloc<Alloc = A>,
-        Prof: LazyProfile,
-        M: LazyMessage<A, Prof>,
-    {
-        let mut child = M::default_in(common.clone_alloc());
-        child.merge_shared(root, span)?;
-        self.push_in(child, common.clone_alloc());
-        Ok(())
     }
 }
 
@@ -676,186 +365,5 @@ where
             storage: ManuallyDrop::new(self.storage.clone_in(alloc)),
             _encoding: PhantomData,
         }
-    }
-}
-
-#[cfg(feature = "lazy")]
-impl<T, E, const FIELD: u32, A, Cx> FieldCloneIn<Cx>
-    for RepeatedField<T, E, FIELD, A, RepeatedSpans>
-where
-    T: RepeatedElement,
-    E: RepeatedEncoding<T, A>,
-    A: Allocator + Clone,
-    T::Element<A>: CloneIn<A>,
-    Cx: MessageCommonAlloc<Alloc = A>,
-{
-    fn clone_field(&self, common: &Cx, alloc: A) -> Self {
-        // SAFETY: `ready` is written only through `&mut self` (`store_span` / `bind`).
-        // `clone_field` shares `self` and does not overlap those borrows.
-        let ready = unsafe { self.storage.ready_ref() };
-        let ready = ready.map(|field| field.clone_field(common, alloc.clone()));
-        Self {
-            storage: SpanList::from_parts(self.storage.spans().clone(), ready),
-            _encoding: PhantomData,
-        }
-    }
-}
-
-#[cfg(all(test, feature = "lazy"))]
-mod tests {
-    use super::super::Expanded;
-    use super::{RepeatedField, RepeatedSpans};
-    use crate::decode::{ScannedRecord, WireSpan};
-    use crate::fields::shared::{FieldDeallocate, MessageCommon};
-    use crate::fields::wire::ProtoString;
-    use ::allocator_api2::alloc::Global;
-    use ::bitvec::array::BitArray;
-    use ::bitvec::order::Lsb0;
-    use ::puroro::DecodeError;
-
-    type TestCommon = MessageCommon<BitArray<[u8; 1], Lsb0>, Global>;
-
-    #[test]
-    fn repeated_spans_materialise_append_and_later_store() {
-        let common = TestCommon::new_in(BitArray::ZERO, Global);
-        let mut field = RepeatedField::<ProtoString, Expanded, 8, _, RepeatedSpans>::new_in(Global);
-
-        let mut wire = b"urgentdocs".to_vec();
-        field
-            .store_span(WireSpan { offset: 0, len: 6 }, &wire, &common)
-            .unwrap();
-        field
-            .store_span(WireSpan { offset: 6, len: 4 }, &wire, &common)
-            .unwrap();
-
-        let first = field.bind(&wire, &common).unwrap().as_slice();
-        assert_eq!(first.len(), 2);
-        assert_eq!(&*first[0], "urgent");
-        assert_eq!(&*first[1], "docs");
-
-        let late_off = wire.len();
-        wire.extend_from_slice(b"more");
-        field
-            .store_span(
-                WireSpan {
-                    offset: late_off,
-                    len: 4,
-                },
-                &wire,
-                &common,
-            )
-            .unwrap();
-        let after = field.bind(&wire, &common).unwrap().as_slice();
-        assert_eq!(after.len(), 3);
-        assert_eq!(&*after[2], "more");
-
-        field.deallocate(&common);
-    }
-
-    #[test]
-    fn repeated_spans_invalid_utf8_is_sticky() {
-        let common = TestCommon::new_in(BitArray::ZERO, Global);
-        let mut field = RepeatedField::<ProtoString, Expanded, 8, _, RepeatedSpans>::new_in(Global);
-        let wire = [b'o', b'k', 0xff, 0xfe];
-        field
-            .store_span(WireSpan { offset: 0, len: 2 }, &wire, &common)
-            .unwrap();
-        field
-            .store_span(WireSpan { offset: 2, len: 2 }, &wire, &common)
-            .unwrap();
-        assert_eq!(
-            field.bind(&wire, &common).err(),
-            Some(DecodeError::InvalidUtf8)
-        );
-        assert_eq!(
-            field.bind(&wire, &common).err(),
-            Some(DecodeError::InvalidUtf8)
-        );
-        field.deallocate(&common);
-    }
-
-    #[test]
-    fn proto_int32_merge_scanned_appends_without_wire() {
-        use crate::ProtoInt32;
-        use crate::decode::{ScannedRecord, ScannedValue};
-        use ::protobuf_core::{FieldNumber, Varint};
-
-        let mut common = TestCommon::new_in(BitArray::ZERO, Global);
-        let mut field = RepeatedField::<ProtoInt32, Expanded, 1, Global>::new_in(Global);
-        let rec = ScannedRecord {
-            field_number: FieldNumber::try_new(1).unwrap(),
-            start: 0,
-            len: 2,
-            tag_len: 1,
-            value: ScannedValue::Varint(Varint::from_int32(7)),
-        };
-        field
-            .bind_mut(&mut common)
-            .merge_scanned(&rec, &[], 0)
-            .expect("merge_scanned");
-        assert_eq!(field.as_slice(), &[7]);
-        field.deallocate(&common);
-    }
-
-    fn packed_len_record(payload_len: usize, rec_len: usize) -> ScannedRecord {
-        use crate::decode::ScannedValue;
-        use ::protobuf_core::FieldNumber;
-
-        ScannedRecord {
-            field_number: FieldNumber::try_new(1).unwrap(),
-            start: 0,
-            len: rec_len,
-            tag_len: 1,
-            value: ScannedValue::Len { payload_len },
-        }
-    }
-
-    #[test]
-    fn proto_int32_merge_scanned_packed_uses_payload_span() {
-        use super::super::Packed;
-        use crate::ProtoInt32;
-
-        let mut common = TestCommon::new_in(BitArray::ZERO, Global);
-        let mut field = RepeatedField::<ProtoInt32, Packed, 1, Global>::new_in(Global);
-        // tag (field 1, LEN) + length 2 + varints 1, 2
-        let wire = [0x0a, 0x02, 0x01, 0x02];
-        field
-            .bind_mut(&mut common)
-            .merge_scanned(&packed_len_record(2, 4), &wire, 0)
-            .expect("packed merge_scanned");
-        assert_eq!(field.as_slice(), &[1, 2]);
-        field.deallocate(&common);
-    }
-
-    #[test]
-    fn proto_int32_merge_scanned_empty_packed_appends_nothing() {
-        use super::super::Packed;
-        use crate::ProtoInt32;
-
-        let mut common = TestCommon::new_in(BitArray::ZERO, Global);
-        let mut field = RepeatedField::<ProtoInt32, Packed, 1, Global>::new_in(Global);
-        let wire = [0x0a, 0x00];
-        field
-            .bind_mut(&mut common)
-            .merge_scanned(&packed_len_record(0, 2), &wire, 0)
-            .expect("empty packed");
-        assert!(field.as_slice().is_empty());
-        field.deallocate(&common);
-    }
-
-    #[test]
-    fn proto_fixed32_merge_scanned_packed_rejects_odd_len() {
-        use super::super::Packed;
-        use crate::ProtoFixed32;
-
-        let mut common = TestCommon::new_in(BitArray::ZERO, Global);
-        let mut field = RepeatedField::<ProtoFixed32, Packed, 1, Global>::new_in(Global);
-        let wire = [0x0a, 0x03, 1, 2, 3];
-        let err = field
-            .bind_mut(&mut common)
-            .merge_scanned(&packed_len_record(3, 5), &wire, 0)
-            .expect_err("odd packed fixed32");
-        assert_eq!(err, DecodeError::TruncatedMessage);
-        field.deallocate(&common);
     }
 }

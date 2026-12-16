@@ -17,11 +17,10 @@
 //! `DESIGN.md` § "Path qualification".
 //!
 //! **Module layout.** Message structs are public at this crate root
-//! (`Task` / `TaskLazy`, `Address` / `AddressLazy`,
-//! `Point` / `PointLazy`, `School`, `Student`, `Marker`, `Gate`) — the parent of their
+//! (`Task`, `Address`, `Point`, `School`, `Student`, `Marker`, `Gate`) — the parent of their
 //! snake_case companion modules (`address`, `task`, `school`, `student`,
 //! `point`, `marker`, `gate`) which hold `FIELD_*` / `BIT_*`, defaults, oneofs, and
-//! message-local traits (`Layout`, `MessageFallible`). Those items omit the
+//! message-local traits (`MessageFallible`). Those items omit the
 //! message name and are not re-exported beside the struct.
 //! Production output follows the same rule under the protobuf `package`
 //! module, and re-exports this runtime as `puroro` at the crate root. This
@@ -64,11 +63,11 @@ mod school_type;
 mod student_type;
 mod task_type;
 
-pub use address_type::{Address, AddressLazy};
+pub use address_type::Address;
 pub use enums::{Priority, Status};
 pub use gate_type::Gate;
 pub use marker_type::Marker;
-pub use point_type::{Point, PointLazy};
+pub use point_type::Point;
 pub use school_type::School;
 pub use student_type::Student;
-pub use task_type::{Task, TaskLazy};
+pub use task_type::Task;

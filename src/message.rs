@@ -7,16 +7,13 @@ use ::bytes::{Buf, BufMut};
 use crate::error::DecodeError;
 use crate::unknown::UnknownField;
 
-/// Stack cap for eager nested-message merge.
+/// Stack cap for nested-message merge.
 ///
-/// This is not a limit in the Protocol Buffers encoding. Eager merge is
+/// This is not a limit in the Protocol Buffers encoding. Nested-message merge is
 /// recursive, so this bounds that call stack, matching the common protobuf
 /// C++ default of 100. Root messages start at depth `0`. Entering a child
-/// increments depth; when `depth >= RECURSION_LIMIT`, eager merge returns
+/// increments depth; when `depth >= RECURSION_LIMIT`, merge returns
 /// [`DecodeError::RecursionLimitExceeded`].
-///
-/// Lazy ingest does not apply it. A lazy [`Message::decode`] of a deeper wire
-/// succeeds. `into_eager` merges through this eager path and still fails here.
 pub const RECURSION_LIMIT: usize = 100;
 
 /// Implemented by every generated message type (C++ `MessageLite`-like surface).
@@ -145,8 +142,7 @@ pub trait Message: Sized {
     /// Checks `LEGACY_REQUIRED` fields.
     ///
     /// The default is [`Ok`]. A message that declares such fields checks
-    /// them. A lazy message scans stored regions before those checks. A lazy
-    /// message with no such fields does not scan.
+    /// them.
     fn validate(&self) -> Result<(), DecodeError> {
         Ok(())
     }

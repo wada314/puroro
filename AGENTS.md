@@ -22,9 +22,7 @@ Draft pull requests #101 and #102 are leftover environment-setup changes from Au
 
 Library users of generated messages depend on the generated crate. The plugin re-exports the runtime as `<crate>::puroro`. Do not surface `puroro-rt` types in public generated signatures. The root module names `puroro` and `descriptors` are reserved. Accepted and rejected proto names: [`DESIGN.md`](DESIGN.md#allowed-and-disallowed-names).
 
-Lazy decode is **experimental and opt-in**. The plugin emits `NameLazy` only with `--puroro_opt=lazy=true` (also enables `puroro-rt`'s `lazy` feature). `(puroro.child_parse) = LAZY` requires that opt-in. `sample-generated` keeps hand-written lazy aliases with `puroro-rt/lazy` enabled. Do not treat lazy as stable public API.
-
-Lazy `RecordScanner` emits `ScannedRecord` / `ScannedValue`. LEN is a span into `_wire`, not a `protobuf_core::Field` / owned payload. Do not copy complete LEN bodies into the scan record. Numerical apply uses catalog `merge_scanned` (`CopyWirePayload::from_scanned`). Do not re-encode a scanned numeric into a wire body and merge that. Packed LEN uses the scanned `payload_len` (`merge_packed_buf`); do not re-read the length prefix. Do not re-land island-first leftover-as-offset / `push_bytes` ingest: it did not move typical decode and duplicated leftover state.
+Experimental message-level lazy decoding (`NameLazy` / `puroro-rt/lazy`) has been removed; `(puroro.child_parse) = LAZY` / `(puroro.message_child_parse) = LAZY` stay in `proto/puroro/options.proto` reserved for future field-level `Lazy<M>` and are rejected by `protoc-gen-puroro`.
 
 ## Setup
 
@@ -78,7 +76,7 @@ Fix new fmt/clippy issues. Do not silence lints unless this repo already does fo
 
 ## Groups
 
-Unknown `SGroup` is preserved, skipped, or rejected through the matching `EGroup`. A known group is `ProtoGroup<M>`: the child reads the caller's buffer from the consumed start tag until that field number's end tag. Do not copy the interior into a side buffer. Encode writes start tag + body + end tag with no length prefix. A lazy child records the group body span (no start/end tags) via `merge_shared`, same island model as LEN. `protoc-gen-puroro` emits `ProtoGroup` for `TYPE_GROUP` and for non-map `message_encoding=DELIMITED`. Synthetic map-entry key/value fields stay length-prefixed even when the file sets `DELIMITED`.
+Unknown `SGroup` is preserved, skipped, or rejected through the matching `EGroup`. A known group is `ProtoGroup<M>`: the child reads the caller's buffer from the consumed start tag until that field number's end tag. Do not copy the interior into a side buffer. Encode writes start tag + body + end tag with no length prefix. `protoc-gen-puroro` emits `ProtoGroup` for `TYPE_GROUP` and for non-map `message_encoding=DELIMITED`. Synthetic map-entry key/value fields stay length-prefixed even when the file sets `DELIMITED`.
 
 ## Unknown-field reject
 
@@ -93,7 +91,7 @@ Singular `string` / `bytes` SSO stores `[MaybeUninit<u8>; INLINE_CAP]` plus a le
 - Crate landing page (GitHub repository root and the crates.io page): [`README.md`](README.md). It tells most users to use Google's `google-protobuf` instead.
 - Public API: [`DESIGN.md`](DESIGN.md)
 - Generated-code internals: [`IMPLEMENTATION.md`](IMPLEMENTATION.md)
-- Topic locks (lazy decode, SSO bools, superseded sharing): [`.cursor/plans/`](.cursor/plans/)
+- Topic locks (SSO bools, superseded sharing, RPC): [`.cursor/plans/`](.cursor/plans/)
 - Workflow rules: [`.cursor/rules/`](.cursor/rules/)
 
 There is no `AI_REFERENCES.md` on this branch. Do not revive the `scratch3` `doc/` tree; current decisions live in the files above.

@@ -22,7 +22,7 @@ where
     n = n.wrapping_add(m.status()?.is_set() as usize);
     n = n.wrapping_add(m.priority()?.is_set() as usize);
     if let Some(addr) = m.assignee()? {
-        n = n.wrapping_add(addr.street().unwrap().get().len());
+        n = n.wrapping_add(addr.street().get().len());
     }
     n = n.wrapping_add(m.done()? as usize);
     n = n.wrapping_add(m.flag()?.is_set() as usize);
@@ -44,9 +44,9 @@ where
 }
 
 #[test]
-fn eager_task_readable_through_fallible_trait() {
+fn task_readable_through_fallible_trait() {
     let mut task = Task::new();
-    task.title_mut().set("lazy-step-1");
+    task.title_mut().set("fallible-step-1");
     *task.score_mut() = 3;
     *task.max_retries_mut() = 2;
     task.owner_id_mut().set("owner");
@@ -75,7 +75,7 @@ fn eager_task_readable_through_fallible_trait() {
         task::MessageFallible::title(&task)
             .unwrap_or_else(|e| match e {})
             .get(),
-        "lazy-step-1"
+        "fallible-step-1"
     );
     assert_eq!(
         task::MessageFallible::notification(&task)

@@ -8,8 +8,6 @@
 //! on the bound view (`optional`, `value`, `get`, `as_slice`, …).
 
 use ::allocator_api2::alloc::Allocator;
-#[cfg(feature = "lazy")]
-use ::puroro::{DecodeError, HasDefault, Optional};
 
 use super::map::{MapField, MapFieldMut, MapFieldRef, MapKey};
 use super::oneof::{OneofGroup, OneofSlot, OneofVariantRef};
@@ -22,17 +20,9 @@ use super::shared::{
     AddressableSlot, MessageBindingMut, MessageCommon, MessageCommonAlloc, UnknownStore,
     ValueLayout,
 };
-#[cfg(feature = "lazy")]
-use super::shared::{BitStorage, MessageCommonSharedBits};
 use super::singular::{SingularField, SingularFieldMut, SingularFieldRef};
-#[cfg(feature = "lazy")]
-use super::wire::lazy_len::{LazyBytesGet, LazyStringGet};
-#[cfg(feature = "lazy")]
-use super::wire::len::{BytesLikeLenCodec, LenScalar};
 use super::wire::repeated_element::RepeatedElement;
 use super::wire::singular_type::SingularType;
-#[cfg(feature = "lazy")]
-use crate::ProtoString;
 
 /// Map protobuf field number `N` to the value generated code reads and writes.
 ///
@@ -62,7 +52,7 @@ pub trait HasField<const N: u32> {
 /// Bind a field projection to message common state for reading.
 ///
 /// Implemented for the projections [`HasField`] returns from `*Fields` when
-/// `bind` takes only `common`. A wire buffer is a different method.
+/// `bind` takes only `common`.
 pub trait BindField<'a, Cx: ?Sized> {
     /// View produced by binding `self` to `common`.
     type Bound;
@@ -97,78 +87,16 @@ impl<'a, E, const N: u32> OneofFieldRef<'a, E, N> {
     /// The result has the same inherent `optional` / `get` methods as a
     /// directly stored singular field's bound view.
     #[inline]
-    pub fn bind<Pb, A, U, L>(
+    pub fn bind<Pb, A, U>(
         self,
-        common: &'a MessageCommon<Pb, A, U, L>,
-    ) -> OneofVariantRef<'a, <E as OneofVariant<N>>::Value, Pb, A, U, L>
+        common: &'a MessageCommon<Pb, A, U>,
+    ) -> OneofVariantRef<'a, <E as OneofVariant<N>>::Value, Pb, A, U>
     where
         A: Allocator,
         U: UnknownStore<A>,
         E: OneofVariant<N>,
     {
         self.slot.bind(common).variant_of::<N>()
-    }
-}
-
-#[cfg(feature = "lazy")]
-impl<'a, E, const N: u32, A, Len, D> OneofFieldRef<'a, E, N>
-where
-    A: Allocator + Clone,
-    Len: LazyStringGet<A> + 'a,
-    E: OneofVariant<
-            N,
-            Value = SingularField<ProtoString, super::shared::field_presence::Oneof, N, A, Len, D>,
-        >,
-{
-    /// Layout-directed UTF-8 read of variant `N`.
-    #[inline]
-    pub fn profile_str<Pb, U, L>(
-        self,
-        common: &'a MessageCommon<Pb, A, U, L>,
-        wire: &'a [u8],
-    ) -> Result<Optional<&'a str, D>, DecodeError>
-    where
-        U: UnknownStore<A>,
-        Pb: BitStorage,
-        D: HasDefault<&'a str> + 'a,
-        MessageCommon<Pb, A, U, L>: MessageCommonSharedBits,
-    {
-        match self.bind(common).as_field() {
-            Some(field) => field.profile_str(common, wire),
-            None => Ok(Optional::new(None)),
-        }
-    }
-}
-
-#[cfg(feature = "lazy")]
-impl<'a, E, const N: u32, C, A, Len, D> OneofFieldRef<'a, E, N>
-where
-    C: BytesLikeLenCodec,
-    A: Allocator + Clone,
-    Len: LazyBytesGet<C, A> + 'a,
-    E: OneofVariant<
-            N,
-            Value = SingularField<LenScalar<C>, super::shared::field_presence::Oneof, N, A, Len, D>,
-        >,
-{
-    /// Layout-directed bytes read of variant `N`.
-    #[inline]
-    pub fn profile_bytes<Pb, U, L>(
-        self,
-        common: &'a MessageCommon<Pb, A, U, L>,
-        wire: &'a [u8],
-    ) -> Result<Optional<&'a [u8], D>, DecodeError>
-    where
-        U: UnknownStore<A>,
-        Pb: BitStorage,
-        C: 'a,
-        D: HasDefault<&'a [u8]> + 'a,
-        MessageCommon<Pb, A, U, L>: MessageCommonSharedBits,
-    {
-        match self.bind(common).as_field() {
-            Some(field) => field.profile_bytes(common, wire),
-            None => Ok(Optional::new(None)),
-        }
     }
 }
 
@@ -187,16 +115,16 @@ impl<'a, E, const N: u32> OneofFieldMut<'a, E, N> {
     /// Install variant `N` if needed and return its stored field.
     ///
     /// The result is the same `&mut SingularField` a directly stored field
-    /// would be, so `store_len_span` / `bind_mut` resolve as inherent methods.
+    /// would be, so `bind_mut` resolves as an inherent method.
     #[inline]
-    pub fn variant<'c, Pb, A, U, L>(
+    pub fn variant<'c, Pb, A, U>(
         self,
-        common: &'c mut MessageCommon<Pb, A, U, L>,
+        common: &'c mut MessageCommon<Pb, A, U>,
     ) -> &'a mut <E as OneofVariant<N>>::Value
     where
         A: Allocator + Clone,
         U: UnknownStore<A>,
-        E: OneofVariant<N> + OneofGroup<Bits = Pb, Alloc = A, Unknown = U, Layout = L>,
+        E: OneofVariant<N> + OneofGroup<Bits = Pb, Alloc = A, Unknown = U>,
         <E as OneofVariant<N>>::Value: super::oneof::OneofInstall<A>,
     {
         self.slot.bind_mut(common).variant_mut::<N>()
@@ -204,9 +132,9 @@ impl<'a, E, const N: u32> OneofFieldMut<'a, E, N> {
 
     /// Install variant `N` if needed and bind it for mutation.
     #[inline]
-    pub fn bind_mut<'c, T, L, D, Pb, A, U, Ly>(
+    pub fn bind_mut<'c, T, L, D, Pb, A, U>(
         self,
-        common: &'c mut MessageCommon<Pb, A, U, Ly>,
+        common: &'c mut MessageCommon<Pb, A, U>,
     ) -> SingularFieldMut<
         'a,
         'c,
@@ -216,7 +144,7 @@ impl<'a, E, const N: u32> OneofFieldMut<'a, E, N> {
         A,
         L,
         D,
-        MessageCommon<Pb, A, U, Ly>,
+        MessageCommon<Pb, A, U>,
     >
     where
         A: Allocator + Clone,
@@ -226,10 +154,10 @@ impl<'a, E, const N: u32> OneofFieldMut<'a, E, N> {
         E: OneofVariant<
                 N,
                 Value = SingularField<T, super::shared::field_presence::Oneof, N, A, L, D>,
-            > + OneofGroup<Bits = Pb, Alloc = A, Unknown = U, Layout = Ly>,
+            > + OneofGroup<Bits = Pb, Alloc = A, Unknown = U>,
         SingularField<T, super::shared::field_presence::Oneof, N, A, L, D>:
             super::oneof::OneofInstall<A>,
-        MessageCommon<Pb, A, U, Ly>: super::shared::MessageBindingMut<A>,
+        MessageCommon<Pb, A, U>: super::shared::MessageBindingMut<A>,
     {
         let field: &'a mut SingularField<T, super::shared::field_presence::Oneof, N, A, L, D> =
             self.variant(common);
@@ -337,40 +265,39 @@ where
     }
 }
 
-impl<'a, E, const N: u32, Pb, A, U, L> BindField<'a, MessageCommon<Pb, A, U, L>>
+impl<'a, E, const N: u32, Pb, A, U> BindField<'a, MessageCommon<Pb, A, U>>
     for OneofFieldRef<'a, E, N>
 where
     A: Allocator + 'a,
     U: UnknownStore<A> + 'a,
     Pb: 'a,
-    L: 'a,
     E: OneofVariant<N>,
 {
-    type Bound = OneofVariantRef<'a, <E as OneofVariant<N>>::Value, Pb, A, U, L>;
+    type Bound = OneofVariantRef<'a, <E as OneofVariant<N>>::Value, Pb, A, U>;
 
     #[inline]
-    fn bind_field(self, common: &'a MessageCommon<Pb, A, U, L>) -> Self::Bound {
+    fn bind_field(self, common: &'a MessageCommon<Pb, A, U>) -> Self::Bound {
         OneofFieldRef::bind(self, common)
     }
 }
 
-impl<'a, 'c, E, const N: u32, Pb, A, U, Ly> BindFieldMut<'a, 'c, MessageCommon<Pb, A, U, Ly>>
+impl<'a, 'c, E, const N: u32, Pb, A, U> BindFieldMut<'a, 'c, MessageCommon<Pb, A, U>>
     for OneofFieldMut<'a, E, N>
 where
     A: Allocator + Clone,
     U: UnknownStore<A>,
-    E: OneofVariant<N> + OneofGroup<Bits = Pb, Alloc = A, Unknown = U, Layout = Ly>,
+    E: OneofVariant<N> + OneofGroup<Bits = Pb, Alloc = A, Unknown = U>,
     <E as OneofVariant<N>>::Value: super::oneof::OneofInstall<A>,
-    &'a mut <E as OneofVariant<N>>::Value: BindFieldMut<'a, 'c, MessageCommon<Pb, A, U, Ly>>,
+    &'a mut <E as OneofVariant<N>>::Value: BindFieldMut<'a, 'c, MessageCommon<Pb, A, U>>,
 {
     type Bound = <&'a mut <E as OneofVariant<N>>::Value as BindFieldMut<
         'a,
         'c,
-        MessageCommon<Pb, A, U, Ly>,
+        MessageCommon<Pb, A, U>,
     >>::Bound;
 
     #[inline]
-    fn bind_field_mut(self, common: &'c mut MessageCommon<Pb, A, U, Ly>) -> Self::Bound {
+    fn bind_field_mut(self, common: &'c mut MessageCommon<Pb, A, U>) -> Self::Bound {
         let field: &'a mut <E as OneofVariant<N>>::Value = self.variant(common);
         BindFieldMut::bind_field_mut(field, common)
     }

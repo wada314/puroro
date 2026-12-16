@@ -27,9 +27,6 @@ pub trait HasDefault<T: Copy> {
 /// default: absence would be `None`, and a value such as `[default = "foo"]`
 /// would be gone. Use [`is_set`](Self::is_set) for presence and
 /// [`get`](Self::get) for the value (explicit or default).
-///
-/// On `TaskLazy`, the getter returns `Err` before constructing `Optional` if
-/// semantic decode fails; use `has_*()` for wire presence without validation.
 pub struct Optional<T: Copy, D: HasDefault<T>> {
     value: Option<T>,
     _phantom: PhantomData<D>,

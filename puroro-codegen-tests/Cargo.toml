@@ -30,8 +30,7 @@ bitvec = "1"
 bytes = "1"
 futures = { version = "0.3", default-features = false, features = ["std"], optional = true }
 puroro = { path = ".." }
-# Fixtures that set `puroro_opt` to `lazy=true` need the experimental feature.
-puroro-rt = { path = "../puroro-rt", features = ["lazy"] }
+puroro-rt = { path = "../puroro-rt" }
 puroro-rpc = { path = "../puroro-rpc", optional = true }
 tonic = { version = "0.14", optional = true }
 # Loopback `Server` / `Channel` for the grpc_helloworld unary round-trip.

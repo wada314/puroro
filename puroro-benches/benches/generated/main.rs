@@ -2,15 +2,13 @@
 //!
 //! Covers the holes that hand-written `ser_de` does not:
 //! - decode a realistic generated message, then read one field vs all fields
-//! - the same access pattern on [`TaskLazy`] (scan + materialise)
-//! - `map<string, int32>` encode / decode / lookup (eager and lazy)
+//! - `map<string, int32>` encode / decode / lookup
 //! - unknown-field preserve (`Point`) vs discard (`Marker`)
 //! - `encode_to_vec` (length + alloc + write) vs `encode` into a reused buffer
 //! - `decode` includes `Drop`; `decode_keep` uses [`keep::iter_keep`] so only parse is timed
 //! - oneof `notification` encode / decode / `case` / variant switch
 //!
-//! `assignee` is pinned lazy (`AddressLazy`) on both aliases; `watchers` /
-//! `origin` follow the parent layout.
+//! `watchers` / `origin` inline or box using the parent allocator.
 //!
 //! Run:
 //! ```text
@@ -23,18 +21,16 @@ mod keep;
 mod payloads;
 
 use ::allocator_api2::alloc::Global;
-use ::criterion::{BatchSize, BenchmarkId, Criterion, Throughput, black_box, criterion_group};
+use ::criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group};
 use ::puroro::{Message, StringMut};
-use ::puroro_rt::decode::LazyMessage;
-use ::puroro_sample_generated::{Marker, Point, Task, TaskLazy};
+use ::puroro_sample_generated::{Marker, Point, Task};
 
 use keep::iter_keep;
 
 use payloads::{
     MAP_BYTES, MAP_LEN, ONEOF_EMAIL_BYTES, ONEOF_POSTAL_BYTES, ONEOF_WEBHOOK_BYTES, TYPICAL_BYTES,
-    UNKNOWN_BYTES, UNKNOWN_LEN, lookup_map, lookup_map_lazy, map_heavy_task, oneof_email_task,
-    oneof_postal_task, oneof_webhook_task, read_all, read_all_lazy, read_one, read_one_lazy,
-    read_oneof_case, switch_oneof, typical_task,
+    UNKNOWN_BYTES, UNKNOWN_LEN, lookup_map, map_heavy_task, oneof_email_task, oneof_postal_task,
+    oneof_webhook_task, read_all, read_one, read_oneof_case, switch_oneof, typical_task,
 };
 
 fn bench_task(c: &mut Criterion) {
@@ -76,58 +72,6 @@ fn bench_task(c: &mut Criterion) {
     group.finish();
 }
 
-fn bench_task_lazy(c: &mut Criterion) {
-    let mut group = c.benchmark_group("task_lazy");
-    group.throughput(Throughput::Bytes(TYPICAL_BYTES.len() as u64));
-    let bytes = TYPICAL_BYTES.as_slice();
-    let decoded = TaskLazy::<Global>::decode(bytes).expect("typical lazy decode");
-
-    group.bench_function("decode", |b| {
-        b.iter(|| TaskLazy::<Global>::decode(black_box(bytes)).unwrap())
-    });
-    group.bench_function("decode_keep", |b| {
-        iter_keep(b, || TaskLazy::<Global>::decode(black_box(bytes)).unwrap())
-    });
-    group.bench_function("decode_read_one", |b| {
-        b.iter(|| {
-            let task = TaskLazy::<Global>::decode(black_box(bytes)).unwrap();
-            read_one_lazy(black_box(&task))
-        })
-    });
-    group.bench_function("decode_read_all", |b| {
-        b.iter(|| {
-            let task = TaskLazy::<Global>::decode(black_box(bytes)).unwrap();
-            read_all_lazy(black_box(&task))
-        })
-    });
-    group.bench_function("read_one", |b| {
-        b.iter(|| read_one_lazy(black_box(&decoded)))
-    });
-    group.bench_function("read_all", |b| {
-        b.iter(|| read_all_lazy(black_box(&decoded)))
-    });
-    group.bench_function("encode", |b| {
-        b.iter(|| LazyMessage::encode_to_vec(black_box(&decoded)).unwrap())
-    });
-    group.bench_function("encode_reuse", |b| {
-        let mut buf = Vec::with_capacity(TYPICAL_BYTES.len());
-        b.iter(|| {
-            buf.clear();
-            LazyMessage::encode(black_box(&decoded), &mut buf).unwrap();
-            black_box(buf.len())
-        })
-    });
-    // Setup (decode) is excluded; this is the replay-into-eager conversion.
-    group.bench_function("into_eager", |b| {
-        b.iter_batched(
-            || TaskLazy::<Global>::decode(bytes).unwrap(),
-            |task| black_box(task.into_eager().unwrap()),
-            BatchSize::SmallInput,
-        )
-    });
-    group.finish();
-}
-
 fn bench_map(c: &mut Criterion) {
     let mut group = c.benchmark_group("map");
     group.throughput(Throughput::Elements(MAP_LEN as u64));
@@ -140,13 +84,6 @@ fn bench_map(c: &mut Criterion) {
     });
     group.bench_function("encode", |b| b.iter(|| black_box(&encoded).encode_to_vec()));
     group.bench_function("lookup", |b| b.iter(|| lookup_map(black_box(&decoded))));
-    group.bench_function("decode_lazy", |b| {
-        b.iter(|| TaskLazy::<Global>::decode(black_box(bytes)).unwrap())
-    });
-    group.bench_function("lookup_lazy", |b| {
-        let decoded = TaskLazy::<Global>::decode(bytes).expect("map lazy decode");
-        b.iter(|| lookup_map_lazy(black_box(&decoded)))
-    });
     group.finish();
 }
 
@@ -223,14 +160,7 @@ fn bench_oneof(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(
-    benches,
-    bench_task,
-    bench_task_lazy,
-    bench_map,
-    bench_unknown,
-    bench_oneof
-);
+criterion_group!(benches, bench_task, bench_map, bench_unknown, bench_oneof);
 
 fn main() {
     payloads::assert_payloads();

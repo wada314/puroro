@@ -60,12 +60,12 @@ enum UnknownFieldsPolicy {
   UNKNOWN_FIELDS_REJECT = 3;
 }
 
-// Whether a nested message is stored eager or lazy.
+// Controls eager vs lazy parsing for a message field.
 //
-// Unset and `CHILD_PARSE_UNSPECIFIED` follow the parent: an eager parent
-// stores the eager child, a lazy parent stores the lazy child. `EAGER` and
-// `LAZY` pin that child on both parent aliases. Orthogonal to
-// `message_layout` (inline vs boxed).
+// Unset, `CHILD_PARSE_UNSPECIFIED`, and `CHILD_PARSE_EAGER` parse the child
+// eagerly. `CHILD_PARSE_LAZY` is reserved for future field-level lazy
+// parsing and is currently rejected by codegen. Orthogonal to `message_layout`
+// (inline vs boxed).
 //
 // On a message, this is the default for fields declared on that message.
 // It does not force every embedding of that type elsewhere. A field option

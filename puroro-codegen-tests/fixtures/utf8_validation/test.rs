@@ -1,6 +1,6 @@
 //! Editions `utf8_validation=VERIFY` vs `NONE` on string fields.
 
-use crate::utf8_validation::{Utf8Fields, Utf8FieldsLazy};
+use crate::utf8_validation::Utf8Fields;
 use puroro::{BytesMut, DecodeError, Message, StringMut};
 
 fn len_field(number: u32, payload: &[u8]) -> Vec<u8> {
@@ -26,18 +26,6 @@ fn verify_accepts_valid_utf8_round_trip() {
 
     let decoded: Utf8Fields = Utf8Fields::decode(&msg.encode_to_vec()[..]).expect("decode");
     assert_eq!(decoded.verified().get(), "こんにちは");
-}
-
-#[test]
-fn verify_lazy_fails_on_getter_not_decode() {
-    let wire = len_field(1, &[0xff]);
-    let lazy: Utf8FieldsLazy = Utf8FieldsLazy::decode(&wire[..]).expect("lazy decode Ok");
-    assert_eq!(lazy.verified().err(), Some(DecodeError::InvalidUtf8));
-    assert_eq!(lazy.verified().err(), Some(DecodeError::InvalidUtf8));
-    assert_eq!(
-        lazy.clone().into_eager().err(),
-        Some(DecodeError::InvalidUtf8)
-    );
 }
 
 #[test]

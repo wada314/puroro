@@ -262,7 +262,7 @@ fn list_fixture_cases(fixtures_src: &Path) -> Vec<FixtureCase> {
     cases
 }
 
-/// Optional plugin parameter file (`lazy=true`, `crate_name=…`, …).
+/// Optional plugin parameter file (`rpc=true`, `crate_name=…`, …).
 ///
 /// One line, comma-separated keys as for `--puroro_opt`. Blank / `#` lines are
 /// ignored; the first non-empty content line is used.

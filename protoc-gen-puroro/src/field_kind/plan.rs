@@ -19,12 +19,6 @@ pub struct MessageFieldPlan<'a> {
     /// Bits consumed in `MessageCommon` (presence + bool values + string / bytes
     /// SSO heap bits; SSO bit set means heap arm).
     bit_count: usize,
-    /// Eager [`bit_count`](Self::bit_count) plus 2 bits per lazy `WireOrSso` arm.
-    ///
-    /// Equal to `bit_count` when the message has no singular / oneof string or
-    /// bytes field. Lazy messages use `InteriorBitArray` only when this is
-    /// larger.
-    lazy_bit_count: usize,
     /// `(puroro.unknown_fields)` baked into `MessageCommon`.
     unknown_fields: UnknownFieldsPolicy,
 }
@@ -43,11 +37,9 @@ pub struct PlannedField<'a> {
     /// e.g. `FIELD_TITLE`
     field_const: Ident,
     kind: FieldKind<'a>,
-    /// `(puroro.child_parse)` for this field. Only message-typed fields read it.
+    /// `(puroro.child_parse)` for this field (retained for upcoming field-level `Lazy<M>`).
+    #[allow(dead_code)]
     child_parse: ResolvedChildParse,
-    /// Start index of the lazy 2-bit `WireOrSso` arm. Singular / oneof
-    /// `string` / `bytes` only (including heap-pinned eager slots).
-    lazy_kind_bit: Option<usize>,
 }
 
 /// `OneofSlot` group: variants keep individual [`FieldKind`]s with [`PlannedPresence::Oneof`].
@@ -66,13 +58,6 @@ impl<'a> MessageFieldPlan<'a> {
 
     pub fn bit_count(&self) -> usize {
         self.bit_count
-    }
-
-    /// Bits the lazy message's `InteriorBitArray` must cover.
-    ///
-    /// Same as [`bit_count`](Self::bit_count) when no field stores a lazy LEN arm.
-    pub fn lazy_bit_count(&self) -> usize {
-        self.lazy_bit_count
     }
 
     /// `(puroro.unknown_fields)` for this message (`Unspecified` preserves).
@@ -102,13 +87,9 @@ impl<'a> PlannedField<'a> {
         &self.kind
     }
 
+    #[allow(dead_code)]
     pub fn child_parse(&self) -> ResolvedChildParse {
         self.child_parse
-    }
-
-    /// First of the two lazy `WireOrSso` kind bits, if this field has an arm.
-    pub fn lazy_kind_bit(&self) -> Option<usize> {
-        self.lazy_kind_bit
     }
 }
 
@@ -158,22 +139,6 @@ pub fn plan_fields<'a>(
             )));
         }
     }
-
-    // Lazy `WireOrSso` arms sit after the eager bits, in field-number order.
-    // Two bits each. Repeated / map LEN fields do not take an arm.
-    let mut kind_at = next_bit;
-    let mut numbers: Vec<i32> = planned_by_number.keys().copied().collect();
-    numbers.sort_unstable();
-    for number in numbers {
-        let planned = planned_by_number
-            .get_mut(&number)
-            .expect("number taken from the map");
-        if singular_len_slot(planned.kind()) {
-            planned.lazy_kind_bit = Some(kind_at);
-            kind_at += 2;
-        }
-    }
-    let lazy_bit_count = kind_at;
 
     // Second pass: struct member order (oneof groups collapse to one slot).
     let oneofs: Vec<_> = message.oneofs().collect();
@@ -247,21 +212,8 @@ pub fn plan_fields<'a>(
     Ok(MessageFieldPlan {
         members,
         bit_count: next_bit,
-        lazy_bit_count,
         unknown_fields: message.unknown_fields(),
     })
-}
-
-fn singular_len_slot(kind: &FieldKind<'_>) -> bool {
-    match kind {
-        FieldKind::Singular { wire, .. } => {
-            matches!(
-                wire,
-                WireTypeKind::String { .. } | WireTypeKind::Bytes { .. }
-            )
-        }
-        FieldKind::Repeated { .. } | FieldKind::Map { .. } => false,
-    }
 }
 
 fn plan_field<'a>(
@@ -368,7 +320,6 @@ fn plan_field<'a>(
         field_const,
         kind,
         child_parse: resolve_child_parse(owner, field),
-        lazy_kind_bit: None,
     })
 }
 
@@ -512,9 +463,7 @@ mod tests {
         let msg = message(&set, "Address");
         let plan = plan_fields(msg, &plan_message_storage(&set)).unwrap();
         // street/city: presence + SSO heap bit each; postal_code/latitude: presence only.
-        // Lazy kind bits follow immediately: street 6, city 8. Two bits each.
         assert_eq!(plan.bit_count(), 6);
-        assert_eq!(plan.lazy_bit_count(), 10);
         assert_eq!(bit_array_byte_len(6), 1);
         assert_eq!(plan.members().len(), 4);
 
@@ -541,12 +490,6 @@ mod tests {
             }
             other => panic!("unexpected kind: {other:?}"),
         }
-        assert_eq!(street.lazy_kind_bit(), Some(6));
-
-        let MessageMember::Field(city) = &plan.members()[1] else {
-            panic!("expected field");
-        };
-        assert_eq!(city.lazy_kind_bit(), Some(8));
 
         let MessageMember::Field(postal) = &plan.members()[2] else {
             panic!("expected field");
@@ -561,7 +504,6 @@ mod tests {
             } => assert_eq!(bit_const, "BIT_POSTAL_CODE"),
             other => panic!("unexpected kind: {other:?}"),
         }
-        assert_eq!(postal.lazy_kind_bit(), None);
     }
 
     #[test]

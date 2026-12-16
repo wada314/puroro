@@ -2,20 +2,19 @@
 //! [`Student`](crate::Student) (`ProtoMessage` + `Inline`). Getters return
 //! `Option<&Student>` / `&mut Student`.
 //!
-//! This sample has no lazy alias. Slots live on [`SchoolFields`]; [`School`]
+//! Slots live on [`SchoolFields`]; [`School`]
 //! is a newtype over [`puroro_rt::Record`].
 
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bitvec::array::BitArray;
 use ::bitvec::order::Lsb0;
-use ::core::marker::PhantomData;
 use ::core::mem;
 use ::core::ops::ControlFlow;
 use ::puroro::{DecodeBuf, DecodeError, HasDefault, Optional, WireType};
 use ::puroro_rt::{
-    CloneRecordFields, ConstructRecordFields, Eager, EagerRecordFields, Explicit, FieldCloneIn,
-    FieldDeallocate, FieldPairVisitor, FieldVisitor, FieldVisitorMut, HasField, InlineOrHeap,
-    MessageCommon, ProtoMessage, ProtoString, Record, RecordFields, SingularField, UnknownFields,
+    Explicit, FieldCloneIn, FieldDeallocate, FieldPairVisitor, FieldVisitor, FieldVisitorMut,
+    HasField, InlineOrHeap, MessageCommon, ProtoMessage, ProtoString, Record, RecordFields,
+    SingularField, UnknownFields,
 };
 
 use crate::Student;
@@ -23,8 +22,7 @@ use crate::school::{BIT_NAME, BIT_NAME_SSO, BIT_STUDENT, FIELD_NAME, FIELD_STUDE
 
 type Bits = BitArray<[u8; 1], Lsb0>;
 
-/// Eager-only sample; `L` matches generated `*Fields<A, L>` shape.
-pub(crate) struct SchoolFields<A: Allocator + Clone = Global, L = Eager> {
+pub(crate) struct SchoolFields<A: Allocator + Clone = Global> {
     name: SingularField<
         ProtoString,
         Explicit<{ BIT_NAME }>,
@@ -34,10 +32,9 @@ pub(crate) struct SchoolFields<A: Allocator + Clone = Global, L = Eager> {
     >,
     student:
         SingularField<ProtoMessage<Student<A>>, Explicit<{ BIT_STUDENT }>, { FIELD_STUDENT }, A>,
-    _layout: PhantomData<L>,
 }
 
-impl<A: Allocator + Clone, L> HasField<{ FIELD_NAME }> for SchoolFields<A, L> {
+impl<A: Allocator + Clone> HasField<{ FIELD_NAME }> for SchoolFields<A> {
     type Ref<'a>
         = &'a SingularField<
         ProtoString,
@@ -68,7 +65,7 @@ impl<A: Allocator + Clone, L> HasField<{ FIELD_NAME }> for SchoolFields<A, L> {
     }
 }
 
-impl<A: Allocator + Clone, L> HasField<{ FIELD_STUDENT }> for SchoolFields<A, L> {
+impl<A: Allocator + Clone> HasField<{ FIELD_STUDENT }> for SchoolFields<A> {
     type Ref<'a>
         =
         &'a SingularField<ProtoMessage<Student<A>>, Explicit<{ BIT_STUDENT }>, { FIELD_STUDENT }, A>
@@ -94,63 +91,45 @@ impl<A: Allocator + Clone, L> HasField<{ FIELD_STUDENT }> for SchoolFields<A, L>
 }
 
 pub struct School<A: Allocator + Clone = Global> {
-    pub(crate) record: Record<SchoolFields<A, Eager>, A, Eager, UnknownFields<A>>,
+    pub(crate) record: Record<SchoolFields<A>, A, UnknownFields<A>>,
 }
 
-::puroro_rt::forward_record!(eager School, SchoolFields);
+::puroro_rt::forward_record!(School, SchoolFields);
 
-impl<A: Allocator + Clone> RecordFields<A, Eager> for SchoolFields<A, Eager> {
+impl<A: Allocator + Clone> RecordFields<A> for SchoolFields<A> {
     type Bits = Bits;
     type Unknown = UnknownFields<A>;
-    type EagerMessage = School<A>;
 
-    const EAGER_NAME: &'static str = "School";
-    const LAZY_NAME: &'static str = "School";
+    const DEBUG_NAME: &'static str = "School";
     const FULL_NAME: &'static str = "example.School";
 
     fn empty_bits() -> Self::Bits {
         BitArray::ZERO
     }
 
-    fn visit_mut<V: FieldVisitorMut<MessageCommon<Self::Bits, A, Self::Unknown, Eager>>>(
-        &mut self,
-        v: &mut V,
-    ) -> ControlFlow<V::Break> {
-        v.visit("name", &mut self.name)?;
-        v.visit("student", &mut self.student)?;
-        ControlFlow::Continue(())
-    }
-}
-
-impl<A: Allocator + Clone> ConstructRecordFields<A, Eager> for SchoolFields<A, Eager> {
     fn new(alloc: A) -> Self {
         Self {
             name: SingularField::new_in(alloc.clone()),
             student: SingularField::new_in(alloc),
-            _layout: PhantomData,
         }
     }
-}
 
-impl<A: Allocator + Clone> CloneRecordFields<A, Eager> for SchoolFields<A, Eager> {
     fn clone_fields(
         &self,
         dst: &mut Self,
-        src_common: &MessageCommon<Self::Bits, A, Self::Unknown, Eager>,
-        dst_common: &MessageCommon<Self::Bits, A, Self::Unknown, Eager>,
+        src_common: &MessageCommon<Self::Bits, A, Self::Unknown>,
+        dst_common: &MessageCommon<Self::Bits, A, Self::Unknown>,
         alloc: A,
     ) {
         let new = FieldCloneIn::clone_field(&self.name, src_common, alloc.clone());
         let mut old = mem::replace(&mut dst.name, new);
         FieldDeallocate::deallocate(&mut old, dst_common);
-        let new = FieldCloneIn::clone_field(&self.student, src_common, alloc.clone());
+        let new = FieldCloneIn::clone_field(&self.student, src_common, alloc);
         let mut old = mem::replace(&mut dst.student, new);
         FieldDeallocate::deallocate(&mut old, dst_common);
     }
-}
 
-impl<A: Allocator + Clone> EagerRecordFields<A> for SchoolFields<A, Eager> {
-    fn visit_fields<V: FieldVisitor<MessageCommon<Self::Bits, A, Self::Unknown, Eager>>>(
+    fn visit_fields<V: FieldVisitor<MessageCommon<Self::Bits, A, Self::Unknown>>>(
         &self,
         v: &mut V,
     ) -> ControlFlow<V::Break> {
@@ -159,7 +138,7 @@ impl<A: Allocator + Clone> EagerRecordFields<A> for SchoolFields<A, Eager> {
         ControlFlow::Continue(())
     }
 
-    fn visit_pairs<V: FieldPairVisitor<MessageCommon<Self::Bits, A, Self::Unknown, Eager>>>(
+    fn visit_pairs<V: FieldPairVisitor<MessageCommon<Self::Bits, A, Self::Unknown>>>(
         &self,
         other: &Self,
         v: &mut V,
@@ -169,9 +148,18 @@ impl<A: Allocator + Clone> EagerRecordFields<A> for SchoolFields<A, Eager> {
         ControlFlow::Continue(())
     }
 
+    fn visit_mut<V: FieldVisitorMut<MessageCommon<Self::Bits, A, Self::Unknown>>>(
+        &mut self,
+        v: &mut V,
+    ) -> ControlFlow<V::Break> {
+        v.visit("name", &mut self.name)?;
+        v.visit("student", &mut self.student)?;
+        ControlFlow::Continue(())
+    }
+
     fn merge_known<B: DecodeBuf>(
         &mut self,
-        common: &mut MessageCommon<Self::Bits, A, Self::Unknown, Eager>,
+        common: &mut MessageCommon<Self::Bits, A, Self::Unknown>,
         field_number: u32,
         wire_type: WireType,
         buf: &mut B,

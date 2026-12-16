@@ -22,9 +22,8 @@
 //! | [`shared`] | `MessageCommon`, presence / visitors / value layout |
 //! | [`wire`] | `SingularType`, markers, repeated-element traits |
 //! | [`singular`] | `SingularField` (+ bound views) |
-//! | [`repeated`] | `RepeatedField` (`RepeatedReady` / `RepeatedSpans`), `Packed` / `Expanded` |
-//! | [`map`] | `MapField` (`MapReady` / `MapSpans`), `MapKey` |
-//! | [`span_list`] | lazy offset list shared by repeated LEN and map fields |
+//! | [`repeated`] | `RepeatedField`, `Packed` / `Expanded` |
+//! | [`map`] | `MapField`, `MapKey` |
 //! | [`oneof`] | `OneofSlot`, `OneofView` |
 //! | [`oneof_variant`] | `OneofVariant` (field-number dispatch) |
 
@@ -35,6 +34,4 @@ pub(crate) mod repeated;
 pub(crate) mod shared;
 pub(crate) mod singular;
 pub(crate) mod slot_index;
-#[cfg(feature = "lazy")]
-pub(crate) mod span_list;
 pub(crate) mod wire;

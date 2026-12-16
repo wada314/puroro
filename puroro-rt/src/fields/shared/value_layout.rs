@@ -74,9 +74,7 @@ pub trait ValueLayout<T: SingularType, A: Allocator>: Copy {
         Cx: MessageBindingMut<A>;
 }
 
-/// Infallible slot view. Kept off [`ValueLayout`] so layouts that need an
-/// island buffer ([`WireOrSso`](crate::WireOrSso) / [`crate::SpanOnly`]) read
-/// via `profile_str` / `profile_bytes` instead of returning a dummy empty view.
+/// Infallible slot view. Kept off [`ValueLayout`] so read bounds stay minimal.
 pub trait ValueLayoutGet<T: SingularType, A: Allocator>: ValueLayout<T, A> {
     fn get<'a, Cx>(slot: &'a Self::Slot, common: &'a Cx) -> T::View<'a, A>
     where
@@ -121,8 +119,7 @@ pub trait ValueLayoutClone<T: SingularType, A: Allocator + Clone>: ValueLayout<T
         Cx: MessageBindingMut<A>;
 }
 
-/// `_mut` handle for a layout. Kept off [`ValueLayout`] so read-only layouts
-/// ([`WireOrSso`](crate::WireOrSso)) do not provide a placeholder mutator.
+/// `_mut` handle for a layout.
 pub trait ValueLayoutMut<T: SingularType, A: Allocator>: ValueLayout<T, A> {
     /// Mutable handle returned by `_mut` accessors (`&mut i32`, SSO mutator,
     /// bit handle, …).

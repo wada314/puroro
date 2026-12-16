@@ -1,4 +1,4 @@
-//! Field facts quoted by the message, lazy, and oneof renderers.
+//! Field facts quoted by the message and oneof renderers.
 //!
 //! [`emit_member`] turns a [`crate::field_kind::MessageMember`] into owned
 //! `quote!` inputs. Rendering those inputs into items lives in
@@ -6,19 +6,16 @@
 
 use super::defaults;
 use super::docs;
-use super::layout::{LayoutAssoc, LayoutAssocKind, LenAccess, MessageApply, MessageFraming};
 use super::oneof::{OneofEmit, OneofVariantEmit};
-use super::type_path::{fqn_to_enum_root_path, fqn_to_message_lazy_path, fqn_to_message_root_path};
+use super::type_path::{fqn_to_enum_root_path, fqn_to_message_root_path};
 use crate::default_value::CustomDefault;
 use crate::descriptor::features::EnumType;
 use crate::error::{Error, Result};
 use crate::field_kind::{
     FieldKind, MessageMember, PlannedField, PlannedLayout, PlannedOneof, PlannedPresence,
-    RepeatedEncodingKind, ResolvedChildParse, StringCatalogMarker, WireTypeKind,
-    lazy_kind_bit_const,
+    RepeatedEncodingKind, StringCatalogMarker, WireTypeKind,
 };
 use crate::proto_ident::{ProtoIdent, RustIdentKind};
-use crate::resolved::Message as ResolvedMessage;
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::{format_ident, quote};
 use ::syn::{Attribute, Item, Lifetime, Type, parse_quote};
@@ -55,7 +52,7 @@ pub(super) struct ScalarEmit {
     /// Value / SSO-heap bit — `Some((BIT_DONE_VALUE, 1))`, `Some((BIT_TITLE_SSO, 2))`;
     /// `None` if the payload is a normal `Inline` field.
     pub(super) value_bit: Option<(Ident, usize)>,
-    /// Eager, lazy, and (for messages) oneof getters share this shape.
+    /// Shared with oneof variants.
     pub(super) getter_shape: GetterShape,
     /// `validate_required` — `LegacyRequired` scalars and inlined required messages.
     pub(super) required: bool,
@@ -69,14 +66,6 @@ pub(super) struct ScalarEmit {
     pub(super) custom_default: Option<(CustomDefault, Vec<Item>)>,
     /// `_mut` return: `DerefMut` vs `StringMut` / `BytesMut` (SSO).
     pub(super) mut_style: SingularMutStyle,
-    /// `mod layout` associated type, when the slot differs by ingest.
-    pub(super) layout: Option<LayoutAssoc>,
-    /// Lazy apply for a singular message. `None` when this is not a message.
-    pub(super) message_apply: Option<MessageApply>,
-    /// Eager type accepted by `set_*` when the field is a `LAZY` pin.
-    pub(super) set_eager: Option<Type>,
-    /// `BIT_*_LAZY_KIND` and its index, when this slot has a `WireOrSso` arm.
-    pub(super) lazy_kind_const: Option<(Ident, usize)>,
 }
 
 pub(super) struct RepeatedEmit {
@@ -98,10 +87,6 @@ pub(super) struct RepeatedEmit {
     pub(super) style: RepeatedAccessorStyle,
     /// `as_slice` element — `i32`, `Address<A>`, `impl Deref<Target = str>`.
     pub(super) slice_elem_ty: Type,
-    /// Repeated string / bytes (`RepeatedReady` vs `RepeatedSpans`).
-    pub(super) layout: Option<LayoutAssoc>,
-    /// Lazy apply for a repeated message. `None` for non-messages.
-    pub(super) message_apply: Option<MessageApply>,
 }
 
 pub(super) struct MapEmit {
@@ -125,8 +110,6 @@ pub(super) struct MapEmit {
     pub(super) value_view: Type,
     /// Pin `MutTarget` for string / bytes values — `::puroro::String<A>`, `Vec<u8, A>`.
     pub(super) mut_target: Option<Type>,
-    /// `MapReady` vs `MapSpans`, plus a follow-parent value message when there is one.
-    pub(super) layouts: Vec<LayoutAssoc>,
 }
 
 #[derive(Clone, Copy)]
@@ -177,9 +160,6 @@ impl SingularMutStyle {
 }
 
 /// How a singular field or oneof variant is read.
-///
-/// A len slot (string / bytes) still has an eager arm: lazy getters call
-/// `profile_str` / `profile_bytes`, and eager getters use [`LenEagerRead`].
 #[derive(Clone, Copy)]
 pub(super) enum GetterShape {
     /// `.value()` → `implicit_ty`.
@@ -188,48 +168,9 @@ pub(super) enum GetterShape {
     Optional,
     /// `.get()` / `.get_mut()`.
     Message,
-    /// Lazy len read. Eager side is `eager`.
-    Len {
-        eager: LenEagerRead,
-        access: LenAccess,
-    },
-}
-
-/// Eager getter used by a [`GetterShape::Len`] slot.
-#[derive(Clone, Copy)]
-pub(super) enum LenEagerRead {
-    Value,
-    Optional,
-}
-
-/// Eager projection of [`GetterShape`], with the len arm collapsed.
-#[derive(Clone, Copy)]
-pub(super) enum EagerGetter {
-    Value,
-    Optional,
-    Message,
 }
 
 impl GetterShape {
-    pub(super) fn eager(self) -> EagerGetter {
-        match self {
-            Self::Value => EagerGetter::Value,
-            Self::Optional => EagerGetter::Optional,
-            Self::Message => EagerGetter::Message,
-            Self::Len { eager, .. } => match eager {
-                LenEagerRead::Value => EagerGetter::Value,
-                LenEagerRead::Optional => EagerGetter::Optional,
-            },
-        }
-    }
-
-    pub(super) fn len_access(self) -> Option<LenAccess> {
-        match self {
-            Self::Len { access, .. } => Some(access),
-            Self::Value | Self::Optional | Self::Message => None,
-        }
-    }
-
     pub(super) fn is_message(self) -> bool {
         matches!(self, Self::Message)
     }
@@ -278,14 +219,6 @@ fn scalar_getter_shape(wire: &WireTypeKind<'_>, presence: &PlannedPresence) -> G
         PlannedPresence::Explicit { .. } | PlannedPresence::LegacyRequired { .. }
     );
     let is_enum = matches!(wire, WireTypeKind::Enum { .. });
-    if let Some(access) = len_access(wire) {
-        let eager = if explicit || is_enum {
-            LenEagerRead::Optional
-        } else {
-            LenEagerRead::Value
-        };
-        return GetterShape::Len { eager, access };
-    }
     if wire.is_nested_message() {
         return GetterShape::Message;
     }
@@ -297,12 +230,7 @@ fn scalar_getter_shape(wire: &WireTypeKind<'_>, presence: &PlannedPresence) -> G
 }
 
 fn oneof_getter_shape(wire: &WireTypeKind<'_>) -> GetterShape {
-    if let Some(access) = len_access(wire) {
-        GetterShape::Len {
-            eager: LenEagerRead::Optional,
-            access,
-        }
-    } else if wire.is_nested_message() {
+    if wire.is_nested_message() {
         GetterShape::Message
     } else {
         GetterShape::Optional
@@ -401,9 +329,9 @@ fn emit_oneof(o: &PlannedOneof<'_>) -> Result<OneofEmit> {
 fn emit_field(field: &PlannedField<'_>, companion: &Ident) -> Result<FieldEmit> {
     let name_ident = field.name().to_ident(RustIdentKind::Field)?;
     Ok(match field.kind() {
-        FieldKind::Map { .. } => FieldEmit::Map(Box::new(emit_map(field, name_ident, companion)?)),
+        FieldKind::Map { .. } => FieldEmit::Map(Box::new(emit_map(field, name_ident)?)),
         FieldKind::Repeated { .. } => {
-            FieldEmit::Repeated(Box::new(emit_repeated(field, name_ident, companion)?))
+            FieldEmit::Repeated(Box::new(emit_repeated(field, name_ident)?))
         }
         FieldKind::Singular { .. } => {
             FieldEmit::Singular(Box::new(emit_scalar(field, name_ident, companion)?))
@@ -426,20 +354,12 @@ fn emit_oneof_variant(field: &PlannedField<'_>, index: usize) -> Result<OneofVar
         )));
     };
 
-    let plan = plan_singular(
-        field,
-        wire,
-        layout,
-        custom_default.as_ref(),
-        SingularSite::Oneof,
-    )?;
+    let plan = plan_singular(wire, layout, custom_default.as_ref(), SingularSite::Oneof)?;
     let variant_name = field.name().to_ident(RustIdentKind::Type)?;
     let field_alias = field
         .name()
         .with_suffix("Field")
         .to_ident(RustIdentKind::Type)?;
-    // A len slot or a follow-parent child mentions `Layout`. A concrete pin does not.
-    let generic_layout = plan.layout.is_some();
     Ok(OneofVariantEmit {
         name,
         proto_name: field.name().clone(),
@@ -458,18 +378,10 @@ fn emit_oneof_variant(field: &PlannedField<'_>, index: usize) -> Result<OneofVar
         optional_ty: plan.optional_ty,
         custom_default: plan.custom_default,
         getter_shape: oneof_getter_shape(wire),
-        message_apply: plan.message_apply,
-        layout: plan.layout,
-        lazy_kind: plan.lazy_kind,
-        generic_layout,
     })
 }
 
-fn emit_repeated(
-    field: &PlannedField<'_>,
-    name_ident: Ident,
-    companion: &Ident,
-) -> Result<RepeatedEmit> {
+fn emit_repeated(field: &PlannedField<'_>, name_ident: Ident) -> Result<RepeatedEmit> {
     let FieldKind::Repeated { wire, encoding } = field.kind() else {
         return Err(Error::internal(format!(
             "field `{}` is not repeated",
@@ -492,36 +404,8 @@ fn emit_repeated(
         WireTypeKind::Bytes { .. } => RepeatedAccessorStyle::Bytes,
         _ => RepeatedAccessorStyle::Slice,
     };
-    let mut marker = catalog.marker;
-    let mut slice_elem_ty = catalog.views.slice_elem;
-    let mut layout = None;
-    let mut message_apply = None;
-    if let Some(child) = wire.as_nested_message() {
-        // A message element is not a span list. Follow-parent only changes
-        // the element type; storage stays `RepeatedReady`.
-        let framing = message_framing(wire);
-        let pin = resolve_child_pin(name, child, field.child_parse(), FollowLazyBuf::ShareParent)?;
-        message_apply = Some(pin.repeated_apply(framing));
-        if let Some(assoc) = pin.follow() {
-            layout = Some(assoc.clone());
-        }
-        if let Some(ty) = pin.field_marker(companion, framing) {
-            marker = ty;
-        }
-        if let Some((_, lazy)) = pin.lazy_pin() {
-            slice_elem_ty = lazy.clone();
-        }
-    } else if len_access(wire).is_some() {
-        let assoc = assoc_ident(name, "Repeated")?;
-        layout = Some(LayoutAssoc {
-            assoc,
-            kind: LayoutAssocKind::Repeated {
-                marker: marker.clone(),
-                encoding: encoding_ty.clone(),
-                field_const: field_const.clone(),
-            },
-        });
-    }
+    let marker = catalog.marker;
+    let slice_elem_ty = catalog.views.slice_elem;
 
     Ok(RepeatedEmit {
         name: name_ident,
@@ -533,12 +417,10 @@ fn emit_repeated(
         encoding_ty,
         style,
         slice_elem_ty,
-        layout,
-        message_apply,
     })
 }
 
-fn emit_map(field: &PlannedField<'_>, name_ident: Ident, companion: &Ident) -> Result<MapEmit> {
+fn emit_map(field: &PlannedField<'_>, name_ident: Ident) -> Result<MapEmit> {
     let FieldKind::Map { key, value } = field.kind() else {
         return Err(Error::internal(format!(
             "field `{}` is not a map",
@@ -553,43 +435,8 @@ fn emit_map(field: &PlannedField<'_>, name_ident: Ident, companion: &Ident) -> R
     let key_view = key_wire.views.map_value;
     let key_marker = key_wire.marker;
     let value_wire = wire_catalog(value)?;
-    let mut value_marker = value_wire.marker;
-    let mut map_value_bound = value_marker.clone();
-    let mut value_view = value_wire.views.map_value;
-    let mut layouts = Vec::new();
-    if let Some(child) = value.as_nested_message() {
-        // Map values materialise through `Message`, so the lazy alias stays
-        // on the Bytes default rather than sharing the parent's `P`. Group
-        // map values are rejected in `plan_map_field`.
-        let framing = message_framing(value);
-        let pin = resolve_child_pin(name, child, field.child_parse(), FollowLazyBuf::OwnedBytes)?;
-        if let Some(assoc) = pin.follow() {
-            let assoc_name = &assoc.assoc;
-            // The `Layout` bound names the assoc on `Self`. The field
-            // marker names it on the message's `L` parameter.
-            let marker_path = nested_marker_path(framing);
-            map_value_bound = parse_quote! { #marker_path<Self::#assoc_name> };
-            layouts.push(assoc.clone());
-        }
-        if let Some((_, lazy)) = pin.lazy_pin() {
-            value_view = lazy.clone();
-        }
-        if let Some(ty) = pin.field_marker(companion, framing) {
-            value_marker = ty;
-        }
-        if pin.lazy_pin().is_some() {
-            map_value_bound = value_marker.clone();
-        }
-    }
-    let map_assoc = assoc_ident(name, "Map")?;
-    layouts.push(LayoutAssoc {
-        assoc: map_assoc,
-        kind: LayoutAssocKind::Map {
-            key: key_marker.clone(),
-            value: map_value_bound,
-            field_const: field_const.clone(),
-        },
-    });
+    let value_marker = value_wire.marker;
+    let value_view = value_wire.views.map_value;
     Ok(MapEmit {
         name: name_ident,
         proto_name: name.clone(),
@@ -601,7 +448,6 @@ fn emit_map(field: &PlannedField<'_>, name_ident: Ident, companion: &Ident) -> R
         key_view,
         value_view,
         mut_target: value_wire.views.map_value_mut,
-        layouts,
     })
 }
 
@@ -653,7 +499,6 @@ fn emit_scalar(
     };
 
     let plan = plan_singular(
-        field,
         wire,
         layout,
         custom_default,
@@ -678,15 +523,11 @@ fn emit_scalar(
         optional_ty: plan.optional_ty,
         custom_default: plan.custom_default,
         mut_style: plan.mut_style,
-        layout: plan.layout,
-        message_apply: plan.message_apply,
-        set_eager: plan.set_eager,
-        lazy_kind_const: plan.lazy_kind,
     })
 }
 
 /// Message field versus oneof variant. The planning steps match; the module
-/// that owns `BIT_*` and `Layout` does not.
+/// that owns `BIT_*` does not.
 #[derive(Clone, Copy)]
 enum SingularSite<'a> {
     /// Field on the message impl. Paths are `#companion::BIT_*`.
@@ -695,8 +536,8 @@ enum SingularSite<'a> {
     Oneof,
 }
 
-/// Facts shared by [`emit_scalar`] and [`emit_oneof_variant`] after wire,
-/// layout, lazy-kind, and child-pin resolution.
+/// Facts shared by [`emit_scalar`] and [`emit_oneof_variant`] after wire and
+/// layout resolution.
 struct SingularPlan {
     layout_ty: Option<Type>,
     value_bit: Option<(Ident, usize)>,
@@ -706,22 +547,15 @@ struct SingularPlan {
     optional_ty: Type,
     custom_default: Option<(CustomDefault, Vec<Item>)>,
     mut_style: SingularMutStyle,
-    layout: Option<LayoutAssoc>,
-    message_apply: Option<MessageApply>,
-    /// Eager alias for `set_*`. Only a message field pinned to the lazy child.
-    set_eager: Option<Type>,
-    lazy_kind: Option<(Ident, usize)>,
 }
 
 fn plan_singular(
-    field: &PlannedField<'_>,
     wire: &WireTypeKind<'_>,
     layout: &PlannedLayout,
     custom_default: Option<&CustomDefault>,
     site: SingularSite<'_>,
 ) -> Result<SingularPlan> {
-    let name = field.name();
-    let (mut layout_ty, value_bit) = planned_layout_ty(
+    let (layout_ty, value_bit) = planned_layout_ty(
         layout,
         |ident| match site {
             // Oneof modules sit under the companion, so bits are `super::`.
@@ -732,60 +566,12 @@ fn plan_singular(
     );
 
     let catalog = wire_catalog(wire)?;
-    let mut marker = catalog.marker;
-    let mut mut_target = catalog.views.mut_target;
-    let mut set_eager = None;
-    let mut layout_assoc = None;
-    let mut message_apply = None;
-    let mut lazy_kind = None;
-
-    if let Some(kind_bit) = field.lazy_kind_bit() {
-        let kind_ident = lazy_kind_bit_const(name)?;
-        lazy_kind = Some((kind_ident.clone(), kind_bit));
-        // A message field's eager arm is written inside `mod layout`, which
-        // already sits under the companion, so that arm names `super::BIT_*`.
-        // A oneof variant's `layout_ty` was built with `super::` above.
-        let eager_layout = match site {
-            SingularSite::Field { .. } => singular_len_eager(name, layout)?,
-            SingularSite::Oneof => layout_ty
-                .clone()
-                .unwrap_or_else(|| parse_quote! { ::puroro_rt::Inline }),
-        };
-        let assoc = wire_or_sso_assoc(name, &marker, &kind_ident, eager_layout, len_access(wire))?;
-        if let SingularSite::Field { companion } = site {
-            let assoc_name = assoc.assoc.clone();
-            layout_ty = Some(parse_quote! { <L as #companion::Layout<A>>::#assoc_name });
-        }
-        layout_assoc = Some(assoc);
-    }
-
-    if let Some(child) = wire.as_nested_message() {
-        let framing = message_framing(wire);
-        let pin = resolve_child_pin(name, child, field.child_parse(), FollowLazyBuf::ShareParent)?;
-        message_apply = Some(pin.singular_apply(framing));
-        if let Some(assoc) = pin.follow() {
-            layout_assoc = Some(assoc.clone());
-        }
-        let child_marker = match site {
-            SingularSite::Field { companion } => pin.field_marker(companion, framing),
-            SingularSite::Oneof => pin.oneof_marker(framing),
-        };
-        if let Some(ty) = child_marker {
-            marker = ty;
-        }
-        if let Some((eager, lazy)) = pin.lazy_pin() {
-            if matches!(site, SingularSite::Field { .. }) {
-                set_eager = Some(eager.clone());
-            }
-            mut_target = lazy.clone();
-        }
-    }
 
     Ok(SingularPlan {
         layout_ty,
         value_bit,
-        marker,
-        mut_target,
+        marker: catalog.marker,
+        mut_target: catalog.views.mut_target,
         implicit_ty: catalog.views.implicit,
         optional_ty: catalog.views.optional,
         custom_default: match custom_default {
@@ -793,204 +579,7 @@ fn plan_singular(
             None => None,
         },
         mut_style: SingularMutStyle::from_layout(wire, layout),
-        layout: layout_assoc,
-        message_apply,
-        set_eager,
-        lazy_kind,
     })
-}
-
-fn len_access(wire: &WireTypeKind<'_>) -> Option<LenAccess> {
-    match wire {
-        WireTypeKind::String { utf8 } => match StringCatalogMarker::from_utf8(*utf8) {
-            StringCatalogMarker::ProtoString => Some(LenAccess::Str),
-            StringCatalogMarker::ProtoStringUnchecked => Some(LenAccess::Bytes),
-        },
-        WireTypeKind::Bytes { .. } => Some(LenAccess::Bytes),
-        _ => None,
-    }
-}
-
-/// `Inline` or `InlineOrHeap<{ super::BIT_* }>`, the eager arm of a `WireOrSso` slot.
-fn singular_len_eager(field_name: &ProtoIdent, layout: &PlannedLayout) -> Result<Type> {
-    match layout {
-        PlannedLayout::Inline => Ok(parse_quote! { ::puroro_rt::Inline }),
-        PlannedLayout::InlineOrHeap { bit_const, .. } => {
-            let ident = bit_const;
-            Ok(parse_quote! { ::puroro_rt::InlineOrHeap<{ super::#ident }> })
-        }
-        PlannedLayout::Boxed | PlannedLayout::BitPacked { .. } => Err(Error::internal(format!(
-            "field `{field_name}` has a lazy kind bit but is not a string or bytes slot"
-        ))),
-    }
-}
-
-fn wire_or_sso_assoc(
-    field_name: &ProtoIdent,
-    marker: &Type,
-    kind_ident: &Ident,
-    eager: Type,
-    access: Option<LenAccess>,
-) -> Result<LayoutAssoc> {
-    let lazy = match access {
-        Some(LenAccess::Str) => {
-            parse_quote! { <P as ::puroro_rt::decode::LazyProfile>::StringLen<A, { super::#kind_ident }> }
-        }
-        Some(LenAccess::Bytes) | None => {
-            parse_quote! { <P as ::puroro_rt::decode::LazyProfile>::BytesLen<A, { super::#kind_ident }> }
-        }
-    };
-    Ok(LayoutAssoc {
-        assoc: assoc_ident(field_name, "Len")?,
-        kind: LayoutAssocKind::SingularLen {
-            marker: marker.clone(),
-            eager,
-            lazy,
-        },
-    })
-}
-
-fn assoc_ident(name: &ProtoIdent, suffix: &str) -> Result<Ident> {
-    name.with_suffix(suffix).to_ident(RustIdentKind::Type)
-}
-
-/// How a follow-parent lazy child stores its island buffer.
-enum FollowLazyBuf {
-    /// Share the parent's `P` (`NameLazy<A, P>`): singular / repeated / oneof.
-    ShareParent,
-    /// Own a `Bytes` island (`NameLazy<A>`): map values materialise via `Message`.
-    OwnedBytes,
-}
-
-fn child_type_pair(
-    message: &ResolvedMessage<'_>,
-    follow_lazy: FollowLazyBuf,
-) -> Result<(Type, Type)> {
-    let eager = fqn_to_message_root_path(message)?;
-    let lazy = fqn_to_message_lazy_path(message)?;
-    let lazy_ty = match follow_lazy {
-        FollowLazyBuf::ShareParent => parse_quote! { #lazy<A, P> },
-        FollowLazyBuf::OwnedBytes => parse_quote! { #lazy<A> },
-    };
-    Ok((parse_quote! { #eager<A> }, lazy_ty))
-}
-
-/// Nested message pin, resolved once for every singular / repeated / map / oneof use.
-enum ChildPin {
-    /// Child type is a `Layout` associated type and follows the parent alias.
-    Follow(Box<LayoutAssoc>),
-    /// Pinned to the lazy alias on both parents. Slot type is still a `Layout`
-    /// associated type so the lazy parent can use `NameLazy<A, P>`.
-    Lazy {
-        /// Eager child accepted by `set_*` (`Name` → `into_lazy`).
-        set_from: Box<Type>,
-        /// Eager parent's mut/get view (`NameLazy<A>` / Bytes default).
-        view: Box<Type>,
-        layout: Box<LayoutAssoc>,
-    },
-    /// Pinned to the eager alias. The wire marker from [`wire_catalog`] stays.
-    Eager { eager: Box<Type> },
-}
-
-fn resolve_child_pin(
-    field_name: &ProtoIdent,
-    child: &ResolvedMessage<'_>,
-    pin: ResolvedChildParse,
-    follow_lazy: FollowLazyBuf,
-) -> Result<ChildPin> {
-    let (eager, lazy) = child_type_pair(child, follow_lazy)?;
-    Ok(match pin {
-        ResolvedChildParse::Follow => {
-            let assoc = assoc_ident(field_name, "Msg")?;
-            ChildPin::Follow(Box::new(LayoutAssoc {
-                assoc,
-                kind: LayoutAssocKind::Child { eager, lazy },
-            }))
-        }
-        ResolvedChildParse::Lazy => {
-            let eager_path = fqn_to_message_root_path(child)?;
-            let lazy_path = fqn_to_message_lazy_path(child)?;
-            let assoc = assoc_ident(field_name, "Msg")?;
-            ChildPin::Lazy {
-                set_from: Box::new(parse_quote! { #eager_path<A> }),
-                view: Box::new(parse_quote! { #lazy_path<A> }),
-                layout: Box::new(LayoutAssoc {
-                    assoc,
-                    kind: LayoutAssocKind::Child {
-                        // Eager parent stores `NameLazy<A>` (Bytes).
-                        eager: parse_quote! { #lazy_path<A> },
-                        // Lazy parent stores `NameLazy<A, P>`.
-                        lazy: parse_quote! { #lazy_path<A, P> },
-                    },
-                }),
-            }
-        }
-        ResolvedChildParse::Eager => ChildPin::Eager {
-            eager: Box::new(eager),
-        },
-    })
-}
-
-impl ChildPin {
-    fn singular_apply(&self, framing: MessageFraming) -> MessageApply {
-        match self {
-            Self::Follow(_) | Self::Lazy { .. } => MessageApply::Shared(framing),
-            Self::Eager { .. } => MessageApply::EagerSingular(framing),
-        }
-    }
-
-    fn repeated_apply(&self, framing: MessageFraming) -> MessageApply {
-        match self {
-            Self::Follow(_) | Self::Lazy { .. } => MessageApply::Shared(framing),
-            Self::Eager { eager } => MessageApply::EagerRepeated {
-                child: eager.clone(),
-                framing,
-            },
-        }
-    }
-
-    /// Marker on the message impl. `layout` is `#companion::Layout<A>`.
-    /// `None` for an eager pin: keep the marker from [`wire_catalog`].
-    fn field_marker(&self, layout: &Ident, framing: MessageFraming) -> Option<Type> {
-        match self {
-            Self::Follow(assoc) | Self::Lazy { layout: assoc, .. } => {
-                let name = &assoc.assoc;
-                let marker = nested_marker_path(framing);
-                Some(parse_quote! { #marker<<L as #layout::Layout<A>>::#name> })
-            }
-            Self::Eager { .. } => None,
-        }
-    }
-
-    /// Marker inside a oneof module. The follow-parent path names `super::Layout`
-    /// because the type alias has no `L: Layout<A>` bound.
-    fn oneof_marker(&self, framing: MessageFraming) -> Option<Type> {
-        match self {
-            Self::Follow(assoc) | Self::Lazy { layout: assoc, .. } => {
-                let name = &assoc.assoc;
-                let marker = nested_marker_path(framing);
-                Some(parse_quote! {
-                    #marker<<L as super::Layout<A>>::#name>
-                })
-            }
-            Self::Eager { .. } => None,
-        }
-    }
-
-    fn follow(&self) -> Option<&LayoutAssoc> {
-        match self {
-            Self::Follow(assoc) | Self::Lazy { layout: assoc, .. } => Some(assoc),
-            Self::Eager { .. } => None,
-        }
-    }
-
-    /// Eager `set_*` source and mut/get view when the field is a lazy pin.
-    fn lazy_pin(&self) -> Option<(&Type, &Type)> {
-        match self {
-            Self::Lazy { set_from, view, .. } => Some((set_from.as_ref(), view.as_ref())),
-            Self::Follow(_) | Self::Eager { .. } => None,
-        }
-    }
 }
 
 /// Catalog marker plus the Rust types quoted into generated signatures.
@@ -1092,7 +681,11 @@ fn wire_catalog(wire: &WireTypeKind<'_>) -> Result<WireCatalog> {
         WireTypeKind::Message(m) | WireTypeKind::Group(m) => {
             let path = fqn_to_message_root_path(m)?;
             let ty: Type = parse_quote! { #path<A> };
-            let marker_path = nested_marker_path(message_framing(wire));
+            let marker_path: Type = if wire.is_group() {
+                parse_quote! { ::puroro_rt::ProtoGroup }
+            } else {
+                parse_quote! { ::puroro_rt::ProtoMessage }
+            };
             WireCatalog {
                 marker: parse_quote! { #marker_path<#ty> },
                 views: WireViews {
@@ -1106,21 +699,6 @@ fn wire_catalog(wire: &WireTypeKind<'_>) -> Result<WireCatalog> {
             }
         }
     })
-}
-
-fn message_framing(wire: &WireTypeKind<'_>) -> MessageFraming {
-    if wire.is_group() {
-        MessageFraming::Group
-    } else {
-        MessageFraming::LengthPrefixed
-    }
-}
-
-fn nested_marker_path(framing: MessageFraming) -> Type {
-    match framing {
-        MessageFraming::LengthPrefixed => parse_quote! { ::puroro_rt::ProtoMessage },
-        MessageFraming::Group => parse_quote! { ::puroro_rt::ProtoGroup },
-    }
 }
 
 /// Rust types projected from a proto wire kind for generated signatures.

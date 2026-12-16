@@ -5,15 +5,14 @@
 //! unknown-field handling.
 
 use ::allocator_api2::alloc::Global;
+use ::bytes::Buf;
 use ::puroro::{
-    BytesMut, MapMut, MapRef, Message, OneofView, OneofViewMut, RepeatedStringMut,
+    BytesMut, MapMut, MapRef, Message, OneofView, OneofViewMut, RepeatedStringMut, ScopedBuf,
     String as AllocString, StringMut, UnknownPayload,
 };
-use ::puroro_rt::INLINE_CAP;
-use ::puroro_rt::Varint;
-use ::puroro_rt::decode::LazyMessage;
 use ::puroro_rt::encode::{encode_varint_field, field_number_const};
-use ::puroro_sample_generated::task::{Notification, NotificationCase};
+use ::puroro_rt::{INLINE_CAP, MessageMerge, Varint};
+use ::puroro_sample_generated::task::{FIELD_SCORE, Notification, NotificationCase};
 use ::puroro_sample_generated::{Address, Point, Priority, Status, Task};
 
 /// Appends `v` as a base-128 varint (test helper; mirrors wire encoding).
@@ -196,10 +195,10 @@ fn task_fields_roundtrip() {
         Some(Notification::EmailAddress(s)) if s == "a@example.com"
     ));
     let a = decoded.assignee().unwrap();
-    assert_eq!(a.street().unwrap().get(), "1 Main St");
-    assert_eq!(a.city().unwrap().get(), "Tokyo");
-    assert_eq!(a.postal_code().unwrap().get(), 1000001);
-    assert!((a.latitude().unwrap().get() - 35.6812).abs() < 1e-9);
+    assert_eq!(a.street().get(), "1 Main St");
+    assert_eq!(a.city().get(), "Tokyo");
+    assert_eq!(a.postal_code().get(), 1000001);
+    assert!((a.latitude().get() - 35.6812).abs() < 1e-9);
     assert_eq!(decoded.watchers().len(), 1);
     assert_eq!(
         decoded.watchers().first().unwrap().street().get(),
@@ -891,33 +890,6 @@ fn inlined_origin_unknown_stays_inside_child_len() {
     assert!(!top_level_has_varint_field(&cleared, 99));
 }
 
-#[test]
-fn eager_parent_lazy_assignee_roundtrip() {
-    let mut task = Task::new();
-    task.owner_id_mut().set("u");
-    let mut addr = Address::new();
-    addr.street_mut().set("1 Island");
-    addr.city_mut().set("Kyoto");
-    task.set_assignee(addr);
-
-    let bytes = task.encode_to_vec();
-    let decoded: Task = Task::decode(&bytes[..]).unwrap();
-    let child = decoded.assignee().unwrap();
-    assert_eq!(child.street().unwrap().get(), "1 Island");
-    assert_eq!(child.city().unwrap().get(), "Kyoto");
-
-    let again: Task = Task::decode(&decoded.encode_to_vec()[..]).unwrap();
-    assert_eq!(
-        again.assignee().unwrap().street().unwrap().get(),
-        "1 Island"
-    );
-
-    let body = LazyMessage::encode_to_vec(child).unwrap();
-    let eager: Address = Address::decode(&body[..]).unwrap();
-    assert_eq!(eager.street().get(), "1 Island");
-    assert_eq!(eager.city().get(), "Kyoto");
-}
-
 /// Decodes a base-128 varint at `bytes[i..]`. Returns `(value, bytes_consumed)`.
 fn decode_u64_varint_at(bytes: &[u8], i: usize) -> Option<(u64, usize)> {
     let mut v = 0u64;
@@ -1005,4 +977,61 @@ fn top_level_has_varint_field(bytes: &[u8], field_number: u32) -> bool {
         }
     }
     false
+}
+
+/// One-byte chunks used to force a group that does not fit in `Buf::chunk`.
+struct OneByte<'a> {
+    rest: &'a [u8],
+}
+
+impl Buf for OneByte<'_> {
+    fn remaining(&self) -> usize {
+        self.rest.len()
+    }
+
+    fn chunk(&self) -> &[u8] {
+        let n = 1.min(self.rest.len());
+        &self.rest[..n]
+    }
+
+    fn advance(&mut self, cnt: usize) {
+        self.rest = &self.rest[cnt..];
+    }
+}
+
+fn group_with_score(score: i32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    encode_varint_field(
+        field_number_const::<FIELD_SCORE>(),
+        Varint::from_int32(score),
+        &mut bytes,
+    );
+    // End-group for field 9. The trailing byte is not part of the group.
+    encode_u64_varint(9u64 << 3 | 4, &mut bytes);
+    bytes.push(0x99);
+    bytes
+}
+
+#[test]
+fn merge_group_reads_record_in_place() {
+    let bytes = group_with_score(4);
+    let group = field_number_const::<9>();
+
+    let mut contiguous = Task::new();
+    {
+        let mut rest = &bytes[..];
+        let mut buf = ScopedBuf::new(&mut rest);
+        MessageMerge::merge_group(&mut contiguous, &mut buf, group, 0).unwrap();
+        assert_eq!(buf.chunk(), &[0x99]);
+    }
+    assert_eq!(contiguous.score(), 4);
+
+    let mut chunked_task = Task::new();
+    {
+        let mut chunked = OneByte { rest: &bytes };
+        let mut buf = ScopedBuf::new(&mut chunked);
+        MessageMerge::merge_group(&mut chunked_task, &mut buf, group, 0).unwrap();
+        assert_eq!(buf.chunk(), &[0x99]);
+    }
+    assert_eq!(chunked_task.score(), 4);
 }

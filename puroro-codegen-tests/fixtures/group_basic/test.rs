@@ -1,7 +1,7 @@
-//! Proto2 `group` fields: singular + repeated, eager and lazy.
+//! Proto2 `group` fields: singular + repeated.
 
 use crate::group_basic::demo::envelope::{Header, Item};
-use crate::group_basic::demo::{Envelope, EnvelopeLazy};
+use crate::group_basic::demo::Envelope;
 use ::allocator_api2::alloc::Global;
 use ::puroro::{BytesMut, Message};
 
@@ -51,26 +51,6 @@ fn repeated_item_appends() {
     assert_eq!(decoded.item().len(), 2);
     assert_eq!(decoded.item()[0].qty().get(), 1);
     assert_eq!(decoded.item()[1].qty().get(), 2);
-}
-
-#[test]
-fn lazy_header_matches_eager() {
-    let mut env = Envelope::new();
-    env.header_mut().name_mut().set(b"lazy");
-    *env.header_mut().id_mut() = 3;
-    let mut item = Item::new();
-    *item.qty_mut() = 9;
-    env.item_mut().push(item);
-
-    let lazy = EnvelopeLazy::<Global>::decode(env.encode_to_vec().as_slice()).unwrap();
-    assert_eq!(
-        lazy.header().unwrap().unwrap().name().unwrap().get(),
-        b"lazy"
-    );
-    assert_eq!(lazy.header().unwrap().unwrap().id().unwrap().get(), 3);
-    assert_eq!(lazy.item().unwrap().len(), 1);
-    assert_eq!(lazy.item().unwrap()[0].qty().unwrap().get(), 9);
-    assert_eq!(lazy.into_eager().unwrap(), env);
 }
 
 #[test]
