@@ -1,10 +1,15 @@
 //! Context-carrying protobuf identifier type ([`ProtoIdent`]) and fallible
-//! Rust [`Ident`] conversion.
+//! Rust [`Ident`] conversion by target Rust context ([`RustIdentKind`]).
 //!
 //! Resolved schema nodes ([`crate::resolved`]) store [`ProtoIdent`] values
-//! instead of raw `String`s so every codegen boundary converts protobuf names
-//! into Rust identifiers with consistent case conversion, prefix/suffix
-//! attachment, keyword escaping, and error diagnostics.
+//! instead of raw `String`s so every codegen boundary declares the target Rust
+//! syntactic position ([`RustIdentKind::Type`], [`RustIdentKind::Module`],
+//! [`RustIdentKind::Field`], [`RustIdentKind::Method`], [`RustIdentKind::Const`])
+//! rather than manually picking case rules or raw spellings.
+//!
+//! Raw protobuf spellings (for wire names, gRPC paths, `FULL_NAME`, debug
+//! labels, or doc comments) stay `&str` via [`ProtoIdent::as_str`] / `Display`
+//! and never become raw-cased `syn::Ident`s.
 
 use crate::case::{to_pascal_case, to_snake_case, to_upper_snake};
 use crate::error::{Error, Result};
@@ -46,27 +51,43 @@ impl IdentKind {
     }
 }
 
-/// Target casing applied to a [`ProtoIdent`]'s base protobuf spelling before
-/// optional prefix/suffix attachment and Rust keyword escaping.
+/// Target Rust syntactic position for a [`ProtoIdent`] conversion.
+///
+/// Codegen sites declare *what* Rust item they are emitting; [`ProtoIdent`]
+/// applies the idiomatic Rust casing and keyword-escaping rules for that
+/// context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum IdentCase {
-    /// Keep the original protobuf spelling verbatim (`Match` → `Match`, `type` → `r#type`).
-    Raw,
-    /// Convert to `snake_case` (`SayHello` → `say_hello`, `Match` → `r#match`).
-    Snake,
-    /// Convert to `PascalCase` (`email_address` → `EmailAddress`).
-    Pascal,
-    /// Convert to `UPPER_SNAKE_CASE` (`max_retries` → `MAX_RETRIES`).
-    UpperSnake,
+pub enum RustIdentKind {
+    /// Rust type, trait, type alias, or associated type (`UpperCamelCase`).
+    ///
+    /// Example: `match` → `Match`, `foo_bar` → `FooBar`, `JSType` → `JsType`.
+    /// Names whose `UpperCamelCase` form lands on `Self` (`self`, `Self`,
+    /// `_self`, `SELF`) are rejected because `Self` cannot be a raw identifier.
+    Type,
+    /// Rust module name (`snake_case`).
+    ///
+    /// Example: `Task` → `task`, `Struct` → `r#struct`, `FooBar` → `foo_bar`.
+    Module,
+    /// Rust struct field name (`snake_case`).
+    ///
+    /// Example: `type` → `r#type`, `fooBar` → `foo_bar`.
+    Field,
+    /// Rust function or method name (`snake_case`).
+    ///
+    /// Example: `SayHello` → `say_hello`, `Match` → `r#match`, `Gen` → `r#gen`.
+    Method,
+    /// Rust constant or SCREAMING_SNAKE enum value (`UPPER_SNAKE_CASE`).
+    ///
+    /// Example: `max_retries` → `MAX_RETRIES`, `type` → `TYPE`, `self` → `SELF`.
+    Const,
 }
 
-impl IdentCase {
-    fn apply(self, raw: &str) -> Cow<'_, str> {
+impl RustIdentKind {
+    fn format_base(self, raw: &str) -> String {
         match self {
-            Self::Raw => Cow::Borrowed(raw),
-            Self::Snake => Cow::Owned(to_snake_case(raw)),
-            Self::Pascal => Cow::Owned(to_pascal_case(raw)),
-            Self::UpperSnake => Cow::Owned(to_upper_snake(raw)),
+            Self::Type => to_pascal_case(raw),
+            Self::Module | Self::Field | Self::Method => to_snake_case(raw),
+            Self::Const => to_upper_snake(raw),
         }
     }
 }
@@ -78,26 +99,41 @@ impl IdentCase {
 /// Validation and Rust keyword escaping happen lazily when converting to a
 /// [`syn::Ident`] via [`ProtoIdent::to_ident`] or [`IdentBuilder::to_ident`].
 ///
+/// Use [`ProtoIdent::as_str`] (or `Display`) when emitting the verbatim
+/// protobuf text (wire names, gRPC paths, `FULL_NAME`, debug strings, or doc
+/// comments).
+///
 /// # Examples
 ///
 /// ```
-/// use protoc_gen_puroro::proto_ident::{IdentCase, IdentKind, ProtoIdent};
+/// use protoc_gen_puroro::proto_ident::{IdentKind, ProtoIdent, RustIdentKind};
 ///
-/// let svc = ProtoIdent::new(IdentKind::Service, "Match");
-/// assert_eq!(svc.to_ident(IdentCase::Raw).unwrap().to_string(), "Match");
+/// let svc = ProtoIdent::new(IdentKind::Service, "match");
+/// assert_eq!(svc.as_str(), "match");
+/// assert_eq!(svc.to_ident(RustIdentKind::Type).unwrap().to_string(), "Match");
 /// assert_eq!(
-///     svc.with_suffix("_server").to_ident(IdentCase::Snake).unwrap().to_string(),
+///     svc.with_suffix("_server")
+///         .to_ident(RustIdentKind::Module)
+///         .unwrap()
+///         .to_string(),
 ///     "match_server"
 /// );
 /// assert_eq!(
-///     svc.with_suffix("Server").to_ident(IdentCase::Raw).unwrap().to_string(),
+///     svc.with_suffix("Server")
+///         .to_ident(RustIdentKind::Type)
+///         .unwrap()
+///         .to_string(),
 ///     "MatchServer"
 /// );
 ///
 /// let field = ProtoIdent::new(IdentKind::Field, "type");
-/// assert_eq!(field.to_ident(IdentCase::Raw).unwrap().to_string(), "r#type");
+/// assert_eq!(field.to_ident(RustIdentKind::Field).unwrap().to_string(), "r#type");
 /// assert_eq!(
-///     field.with_prefix("FIELD_").to_ident(IdentCase::UpperSnake).unwrap().to_string(),
+///     field.with_suffix("_mut").to_ident(RustIdentKind::Method).unwrap().to_string(),
+///     "type_mut"
+/// );
+/// assert_eq!(
+///     field.with_prefix("FIELD_").to_ident(RustIdentKind::Const).unwrap().to_string(),
 ///     "FIELD_TYPE"
 /// );
 /// ```
@@ -137,21 +173,21 @@ impl ProtoIdent {
         }
     }
 
-    /// Start an [`IdentBuilder`] with `prefix` prepended verbatim after case
-    /// conversion.
+    /// Start an [`IdentBuilder`] with `prefix` prepended verbatim after
+    /// formatting the base name for the target [`RustIdentKind`].
     pub const fn with_prefix<'a>(&'a self, prefix: &'a str) -> IdentBuilder<'a> {
         self.ident().with_prefix(prefix)
     }
 
-    /// Start an [`IdentBuilder`] with `suffix` appended verbatim after case
-    /// conversion.
+    /// Start an [`IdentBuilder`] with `suffix` appended verbatim after
+    /// formatting the base name for the target [`RustIdentKind`].
     pub const fn with_suffix<'a>(&'a self, suffix: &'a str) -> IdentBuilder<'a> {
         self.ident().with_suffix(suffix)
     }
 
-    /// Convert this protobuf name to a Rust [`Ident`] in `case`.
-    pub fn to_ident(&self, case: IdentCase) -> Result<Ident> {
-        self.ident().to_ident(case)
+    /// Convert this protobuf name into a Rust [`Ident`] for `target`.
+    pub fn to_ident(&self, target: RustIdentKind) -> Result<Ident> {
+        self.ident().to_ident(target)
     }
 }
 
@@ -187,10 +223,9 @@ impl PartialEq<String> for ProtoIdent {
 
 /// Builder for deriving a Rust [`Ident`] from a [`ProtoIdent`].
 ///
-/// Case conversion ([`IdentCase`]) applies to the base protobuf name first;
-/// `prefix` and `suffix` are concatenated verbatim around the cased name;
-/// finally the combined string is validated and keyword-escaped into a Rust
-/// [`Ident`].
+/// The target [`RustIdentKind`] formats the base protobuf name first; `prefix`
+/// and `suffix` are concatenated verbatim around the formatted base; finally
+/// the combined string is validated and keyword-escaped into a Rust [`Ident`].
 #[derive(Debug, Clone, Copy)]
 pub struct IdentBuilder<'a> {
     proto: &'a ProtoIdent,
@@ -200,13 +235,13 @@ pub struct IdentBuilder<'a> {
 }
 
 impl<'a> IdentBuilder<'a> {
-    /// Prepend `prefix` verbatim after case conversion.
+    /// Prepend `prefix` verbatim after target-context casing.
     pub const fn with_prefix(mut self, prefix: &'a str) -> Self {
         self.prefix = prefix;
         self
     }
 
-    /// Append `suffix` verbatim after case conversion.
+    /// Append `suffix` verbatim after target-context casing.
     pub const fn with_suffix(mut self, suffix: &'a str) -> Self {
         self.suffix = suffix;
         self
@@ -218,9 +253,9 @@ impl<'a> IdentBuilder<'a> {
         self
     }
 
-    /// Apply `case` to the base protobuf name, attach any prefix/suffix, and
-    /// validate/escape the result into a Rust [`Ident`].
-    pub fn to_ident(self, case: IdentCase) -> Result<Ident> {
+    /// Format the base protobuf name for `target`, attach any prefix/suffix,
+    /// and validate/escape the result into a Rust [`Ident`].
+    pub fn to_ident(self, target: RustIdentKind) -> Result<Ident> {
         let raw = self.proto.as_str();
         let kind = self.proto.kind.label();
         if !is_simple_ident(raw) {
@@ -229,7 +264,7 @@ impl<'a> IdentBuilder<'a> {
             )));
         }
 
-        let cased = case.apply(raw);
+        let cased = target.format_base(raw);
         if cased.is_empty() {
             return Err(Error::Codegen(format!(
                 "cannot use {kind} `{raw}` as a Rust identifier: produces an empty name after case conversion"
@@ -237,7 +272,7 @@ impl<'a> IdentBuilder<'a> {
         }
 
         let derived: Cow<'_, str> = if self.prefix.is_empty() && self.suffix.is_empty() {
-            cased
+            Cow::Owned(cased)
         } else {
             Cow::Owned(format!("{}{}{}", self.prefix, cased, self.suffix))
         };
@@ -265,45 +300,76 @@ mod tests {
     use super::*;
 
     #[test]
-    fn converts_cases_and_escapes_keywords() {
-        let method = ProtoIdent::new(IdentKind::Method, "Match");
+    fn converts_by_rust_target_context_and_escapes_keywords() {
+        let svc = ProtoIdent::new(IdentKind::Service, "match");
         assert_eq!(
-            method.to_ident(IdentCase::Raw).unwrap().to_string(),
+            svc.to_ident(RustIdentKind::Type).unwrap().to_string(),
             "Match"
         );
         assert_eq!(
-            method.to_ident(IdentCase::Snake).unwrap().to_string(),
-            "r#match"
-        );
-        assert_eq!(
-            method.to_ident(IdentCase::UpperSnake).unwrap().to_string(),
-            "MATCH"
-        );
-
-        let field = ProtoIdent::new(IdentKind::Field, "email_address");
-        assert_eq!(
-            field.to_ident(IdentCase::Pascal).unwrap().to_string(),
-            "EmailAddress"
-        );
-        assert_eq!(
-            field
-                .with_prefix("BIT_")
-                .with_suffix("_SSO")
-                .to_ident(IdentCase::UpperSnake)
+            svc.with_suffix("Server")
+                .to_ident(RustIdentKind::Type)
                 .unwrap()
                 .to_string(),
-            "BIT_EMAIL_ADDRESS_SSO"
+            "MatchServer"
+        );
+        assert_eq!(
+            svc.with_suffix("_server")
+                .to_ident(RustIdentKind::Module)
+                .unwrap()
+                .to_string(),
+            "match_server"
+        );
+
+        let method = ProtoIdent::new(IdentKind::Method, "Match");
+        assert_eq!(
+            method.to_ident(RustIdentKind::Method).unwrap().to_string(),
+            "r#match"
+        );
+
+        let camel_field = ProtoIdent::new(IdentKind::Field, "fooBar");
+        assert_eq!(
+            camel_field
+                .to_ident(RustIdentKind::Field)
+                .unwrap()
+                .to_string(),
+            "foo_bar"
+        );
+        assert_eq!(
+            camel_field
+                .with_suffix("_mut")
+                .to_ident(RustIdentKind::Method)
+                .unwrap()
+                .to_string(),
+            "foo_bar_mut"
+        );
+        assert_eq!(
+            camel_field
+                .with_prefix("clear_")
+                .to_ident(RustIdentKind::Method)
+                .unwrap()
+                .to_string(),
+            "clear_foo_bar"
+        );
+        assert_eq!(
+            camel_field
+                .with_prefix("BIT_")
+                .with_suffix("_SSO")
+                .to_ident(RustIdentKind::Const)
+                .unwrap()
+                .to_string(),
+            "BIT_FOO_BAR_SSO"
         );
 
         let kw_field = ProtoIdent::new(IdentKind::Field, "type");
         assert_eq!(
-            kw_field.to_ident(IdentCase::Raw).unwrap().to_string(),
+            kw_field.to_ident(RustIdentKind::Field).unwrap().to_string(),
             "r#type"
         );
         assert_eq!(
             kw_field
                 .with_suffix("_mut")
-                .to_ident(IdentCase::Raw)
+                .to_ident(RustIdentKind::Method)
                 .unwrap()
                 .to_string(),
             "type_mut"
@@ -311,33 +377,60 @@ mod tests {
         assert_eq!(
             kw_field
                 .with_prefix("clear_")
-                .to_ident(IdentCase::Raw)
+                .to_ident(RustIdentKind::Method)
                 .unwrap()
                 .to_string(),
             "clear_type"
+        );
+
+        let pkg = ProtoIdent::new(IdentKind::PackageSegment, "FooBar");
+        assert_eq!(
+            pkg.to_ident(RustIdentKind::Module).unwrap().to_string(),
+            "foo_bar"
+        );
+
+        let acronym = ProtoIdent::new(IdentKind::Enum, "JSType");
+        assert_eq!(
+            acronym.to_ident(RustIdentKind::Type).unwrap().to_string(),
+            "JsType"
+        );
+
+        // `SELF` is a valid uppercase constant in Rust (only `self` / `Self` are keywords).
+        let self_val = ProtoIdent::new(IdentKind::EnumValue, "self");
+        assert_eq!(
+            self_val.to_ident(RustIdentKind::Const).unwrap().to_string(),
+            "SELF"
         );
     }
 
     #[test]
     fn formats_direct_derived_and_invalid_errors() {
-        let direct = ProtoIdent::new(IdentKind::Message, "self")
-            .to_ident(IdentCase::Raw)
+        let direct = ProtoIdent::new(IdentKind::Message, "Self")
+            .to_ident(RustIdentKind::Type)
             .unwrap_err();
         assert_eq!(
             direct.to_string(),
-            "codegen error: cannot use message name `self` as a Rust identifier: cannot be a raw identifier in Rust"
+            "codegen error: cannot use message name `Self` as a Rust identifier: cannot be a raw identifier in Rust"
         );
 
-        let derived = ProtoIdent::new(IdentKind::Method, "Self")
-            .to_ident(IdentCase::Snake)
+        let derived_type = ProtoIdent::new(IdentKind::Message, "self")
+            .to_ident(RustIdentKind::Type)
             .unwrap_err();
         assert_eq!(
-            derived.to_string(),
+            derived_type.to_string(),
+            "codegen error: cannot use message name `self` as a Rust identifier (derived `Self`: cannot be a raw identifier in Rust)"
+        );
+
+        let derived_method = ProtoIdent::new(IdentKind::Method, "Self")
+            .to_ident(RustIdentKind::Method)
+            .unwrap_err();
+        assert_eq!(
+            derived_method.to_string(),
             "codegen error: cannot use method name `Self` as a Rust identifier (derived `self`: cannot be a raw identifier in Rust)"
         );
 
         let malformed = ProtoIdent::new(IdentKind::Method, "bad-Method")
-            .to_ident(IdentCase::Snake)
+            .to_ident(RustIdentKind::Method)
             .unwrap_err();
         assert_eq!(
             malformed.to_string(),
@@ -346,14 +439,14 @@ mod tests {
 
         let empty_cased = ProtoIdent::new(IdentKind::Field, "__")
             .with_prefix("FIELD_")
-            .to_ident(IdentCase::UpperSnake)
+            .to_ident(RustIdentKind::Const)
             .unwrap_err();
         assert!(empty_cased.to_string().contains("field name `__`"));
         assert!(empty_cased.to_string().contains("empty name"));
 
         let leading_digit = ProtoIdent::new(IdentKind::Field, "_2foo")
             .with_suffix("Default")
-            .to_ident(IdentCase::Pascal)
+            .to_ident(RustIdentKind::Type)
             .unwrap_err();
         assert_eq!(
             leading_digit.to_string(),

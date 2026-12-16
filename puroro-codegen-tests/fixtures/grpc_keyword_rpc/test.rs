@@ -3,8 +3,8 @@
 #[cfg(feature = "rpc")]
 mod rpc_keyword {
     use crate::grpc_keyword_rpc::keywordrpc::{
-        EchoReply, EchoRequest, KeywordService, KeywordServiceClient, KeywordServiceServer,
-        matchClient, matchServer, r#match,
+        EchoReply, EchoRequest, KeywordService, KeywordServiceClient, KeywordServiceServer, Match,
+        MatchClient, MatchServer,
     };
     use ::allocator_api2::alloc::{Allocator, Global};
     use ::futures::stream;
@@ -100,7 +100,7 @@ mod rpc_keyword {
 
     struct TestMatchService;
 
-    impl<AReq> r#match<AReq, Global> for TestMatchService
+    impl<AReq> Match<AReq, Global> for TestMatchService
     where
         AReq: Allocator + Clone,
     {
@@ -132,7 +132,7 @@ mod rpc_keyword {
             "keywordrpc.KeywordService"
         );
         assert_eq!(
-            matchServer::<TestMatchService>::SERVICE_NAME,
+            MatchServer::<TestMatchService>::SERVICE_NAME,
             "keywordrpc.match"
         );
 
@@ -158,17 +158,17 @@ mod rpc_keyword {
             )
         );
 
-        let m = matchServer::new(TestMatchService);
+        let m = MatchServer::new(TestMatchService);
         assert!(
-            <matchServer<TestMatchService> as Service<Global>>::handles_path(
+            <MatchServer<TestMatchService> as Service<Global>>::handles_path(
                 &m,
                 "/keywordrpc.match/Mod"
             )
         );
         assert!(
-            !<matchServer<TestMatchService> as Service<Global>>::handles_path(
+            !<MatchServer<TestMatchService> as Service<Global>>::handles_path(
                 &m,
-                "/keywordrpc.r#match/Mod"
+                "/keywordrpc.Match/Mod"
             )
         );
     }
@@ -177,7 +177,7 @@ mod rpc_keyword {
     fn keyword_unary_dispatch_in_process() {
         let server: Server<Global> = Server::builder()
             .add_service(KeywordServiceServer::new(TestKeywordService))
-            .add_service(matchServer::new(TestMatchService))
+            .add_service(MatchServer::new(TestMatchService))
             .build();
 
         let framed = frame_echo("hello");
@@ -205,7 +205,7 @@ mod rpc_keyword {
 
         let server = Server::builder()
             .add_service(KeywordServiceServer::new(TestKeywordService))
-            .add_service(matchServer::new(TestMatchService))
+            .add_service(MatchServer::new(TestMatchService))
             .build();
 
         let server_task = async move {
@@ -220,7 +220,7 @@ mod rpc_keyword {
                 .await
                 .expect("connect");
             let kw_client = KeywordServiceClient::new(channel.clone());
-            let match_client = matchClient::new(channel);
+            let match_client = MatchClient::new(channel);
 
             // Unary `Match` -> `r#match`.
             let mut req = EchoRequest::new();
@@ -307,13 +307,13 @@ mod tonic_keyword {
     use crate::grpc_keyword_rpc::keywordrpc::tonic::keyword_service_server::{
         KeywordService as NestedKeywordService, KeywordServiceServer as NestedKeywordServiceServer,
     };
-    use crate::grpc_keyword_rpc::keywordrpc::tonic::r#match_client::matchClient as NestedMatchClient;
-    use crate::grpc_keyword_rpc::keywordrpc::tonic::r#match_server::{
-        matchServer as NestedMatchServer, r#match as NestedMatch,
+    use crate::grpc_keyword_rpc::keywordrpc::tonic::match_client::MatchClient as NestedMatchClient;
+    use crate::grpc_keyword_rpc::keywordrpc::tonic::match_server::{
+        Match as NestedMatch, MatchServer as NestedMatchServer,
     };
     use crate::grpc_keyword_rpc::keywordrpc::{
-        EchoReply, EchoRequest, KeywordService, KeywordServiceClient, KeywordServiceServer,
-        matchClient, matchServer, r#match,
+        EchoReply, EchoRequest, KeywordService, KeywordServiceClient, KeywordServiceServer, Match,
+        MatchClient, MatchServer,
     };
     use ::puroro::StringMut;
     use ::std::pin::Pin;
@@ -381,7 +381,7 @@ mod tonic_keyword {
     struct TonicMatchService;
 
     #[::tonic::async_trait]
-    impl r#match for TonicMatchService {
+    impl Match for TonicMatchService {
         async fn r#mod(
             &self,
             request: Request<EchoRequest>,
@@ -405,7 +405,7 @@ mod tonic_keyword {
             "keywordrpc.KeywordService"
         );
         assert_eq!(
-            <matchServer<TonicMatchService> as NamedService>::NAME,
+            <MatchServer<TonicMatchService> as NamedService>::NAME,
             "keywordrpc.match"
         );
         assert_eq!(
@@ -414,9 +414,9 @@ mod tonic_keyword {
         );
 
         let _kw_server = KeywordServiceServer::new(TonicKeywordService);
-        let _match_server = matchServer::new(TonicMatchService);
+        let _match_server = MatchServer::new(TonicMatchService);
         fn _assert_keyword_trait<T: KeywordService + NestedKeywordService>() {}
-        fn _assert_match_trait<T: r#match + NestedMatch>() {}
+        fn _assert_match_trait<T: Match + NestedMatch>() {}
         _assert_keyword_trait::<TonicKeywordService>();
         _assert_match_trait::<TonicMatchService>();
 
@@ -427,7 +427,7 @@ mod tonic_keyword {
     #[allow(dead_code)]
     async fn _typecheck_tonic_client_methods(
         kw: &mut KeywordServiceClient<Channel>,
-        m: &mut matchClient<Channel>,
+        m: &mut MatchClient<Channel>,
     ) -> Result<(), Status> {
         let _: Response<EchoReply> = kw.r#match(Request::new(EchoRequest::new())).await?;
         let _: Response<::tonic::codec::Streaming<EchoReply>> =

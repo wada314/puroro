@@ -17,7 +17,7 @@ use crate::field_kind::{
     RepeatedEncodingKind, ResolvedChildParse, StringCatalogMarker, WireTypeKind,
     lazy_kind_bit_const,
 };
-use crate::proto_ident::{IdentCase, ProtoIdent};
+use crate::proto_ident::{ProtoIdent, RustIdentKind};
 use crate::resolved::Message as ResolvedMessage;
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::{format_ident, quote};
@@ -361,7 +361,8 @@ pub(super) fn emit_member(member: &MessageMember<'_>, companion: &Ident) -> Resu
 }
 
 fn emit_oneof(o: &PlannedOneof<'_>) -> Result<OneofEmit> {
-    let name = o.name().to_ident(IdentCase::Raw)?;
+    let name = o.name().to_ident(RustIdentKind::Field)?;
+    let mod_name = o.name().to_ident(RustIdentKind::Module)?;
     if o.variants().is_empty() {
         return Err(Error::Codegen(format!(
             "oneof `{}` has no variants",
@@ -374,15 +375,18 @@ fn emit_oneof(o: &PlannedOneof<'_>) -> Result<OneofEmit> {
         .enumerate()
         .map(|(i, field)| emit_oneof_variant(field, i))
         .collect::<Result<Vec<_>>>()?;
-    let shape_name = o.name().to_ident(IdentCase::Pascal)?;
-    let value_name = o.name().with_suffix("Value").to_ident(IdentCase::Pascal)?;
-    let case_name = o.name().with_suffix("Case").to_ident(IdentCase::Pascal)?;
+    let shape_name = o.name().to_ident(RustIdentKind::Type)?;
+    let value_name = o
+        .name()
+        .with_suffix("Value")
+        .to_ident(RustIdentKind::Type)?;
+    let case_name = o.name().with_suffix("Case").to_ident(RustIdentKind::Type)?;
     let storage_name = o
         .name()
         .with_suffix("Storage")
-        .to_ident(IdentCase::Pascal)?;
+        .to_ident(RustIdentKind::Type)?;
     Ok(OneofEmit {
-        mod_name: name.clone(),
+        mod_name,
         name,
         proto_name: o.name().clone(),
         doc: docs::doc_attr(o.comments()),
@@ -395,7 +399,7 @@ fn emit_oneof(o: &PlannedOneof<'_>) -> Result<OneofEmit> {
 }
 
 fn emit_field(field: &PlannedField<'_>, companion: &Ident) -> Result<FieldEmit> {
-    let name_ident = field.name().to_ident(IdentCase::Raw)?;
+    let name_ident = field.name().to_ident(RustIdentKind::Field)?;
     Ok(match field.kind() {
         FieldKind::Map { .. } => FieldEmit::Map(Box::new(emit_map(field, name_ident, companion)?)),
         FieldKind::Repeated { .. } => {
@@ -408,7 +412,7 @@ fn emit_field(field: &PlannedField<'_>, companion: &Ident) -> Result<FieldEmit> 
 }
 
 fn emit_oneof_variant(field: &PlannedField<'_>, index: usize) -> Result<OneofVariantEmit> {
-    let name = field.name().to_ident(IdentCase::Raw)?;
+    let name = field.name().to_ident(RustIdentKind::Method)?;
     let FieldKind::Singular {
         wire,
         presence: PlannedPresence::Oneof,
@@ -429,11 +433,11 @@ fn emit_oneof_variant(field: &PlannedField<'_>, index: usize) -> Result<OneofVar
         custom_default.as_ref(),
         SingularSite::Oneof,
     )?;
-    let variant_name = field.name().to_ident(IdentCase::Pascal)?;
+    let variant_name = field.name().to_ident(RustIdentKind::Type)?;
     let field_alias = field
         .name()
         .with_suffix("Field")
-        .to_ident(IdentCase::Pascal)?;
+        .to_ident(RustIdentKind::Type)?;
     // A len slot or a follow-parent child mentions `Layout`. A concrete pin does not.
     let generic_layout = plan.layout.is_some();
     Ok(OneofVariantEmit {
@@ -847,7 +851,7 @@ fn wire_or_sso_assoc(
 }
 
 fn assoc_ident(name: &ProtoIdent, suffix: &str) -> Result<Ident> {
-    name.with_suffix(suffix).to_ident(IdentCase::Pascal)
+    name.with_suffix(suffix).to_ident(RustIdentKind::Type)
 }
 
 /// How a follow-parent lazy child stores its island buffer.

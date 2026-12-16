@@ -5,7 +5,7 @@
 
 use crate::error::{Error, Result};
 use crate::field_kind::WireTypeKind;
-use crate::proto_ident::{IdentCase, ProtoIdent};
+use crate::proto_ident::{ProtoIdent, RustIdentKind};
 use crate::resolved::Enum;
 use ::syn::Ident;
 
@@ -52,7 +52,7 @@ pub fn interpret_custom_default(
     }
     let marker_name = field_name
         .with_suffix("Default")
-        .to_ident(IdentCase::Pascal)?;
+        .to_ident(RustIdentKind::Type)?;
     Ok(Some(CustomDefault { marker_name, lit }))
 }
 

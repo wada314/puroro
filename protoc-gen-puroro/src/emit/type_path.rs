@@ -3,7 +3,7 @@
 use crate::descriptor::ProtoFqn;
 use crate::error::{Error, Result};
 use crate::module_tree::type_name_to_module_ident;
-use crate::proto_ident::{IdentCase, IdentKind, ProtoIdent};
+use crate::proto_ident::{IdentKind, ProtoIdent, RustIdentKind};
 use crate::resolved::{Enum, Message};
 use ::syn::parse_quote;
 use ::syn::{Path, PathSegment};
@@ -17,13 +17,13 @@ pub fn fqn_to_enum_root_path<'a>(enumeration: &'a Enum<'a>) -> Result<Path> {
         None => {
             let package_segments = split_fqn_package_segments(enumeration.fqn())?;
             let mut path = module_path_from_package(package_segments)?;
-            let ident = enumeration.name().to_ident(IdentCase::Raw)?;
+            let ident = enumeration.name().to_ident(RustIdentKind::Type)?;
             path.segments.push(PathSegment::from(ident));
             Ok(path)
         }
         Some(parent) => {
             let mut path = message_module_path(parent)?;
-            let ident = enumeration.name().to_ident(IdentCase::Raw)?;
+            let ident = enumeration.name().to_ident(RustIdentKind::Type)?;
             path.segments.push(PathSegment::from(ident));
             Ok(path)
         }
@@ -36,7 +36,7 @@ pub fn fqn_to_enum_root_path<'a>(enumeration: &'a Enum<'a>) -> Result<Path> {
 /// - `.demo.Outer.Inner` → `self::_root::demo::outer::Inner`
 pub fn fqn_to_message_root_path<'a>(message: &'a Message<'a>) -> Result<Path> {
     let mut path = parent_module_path(message)?;
-    let ident = message.name().to_ident(IdentCase::Raw)?;
+    let ident = message.name().to_ident(RustIdentKind::Type)?;
     path.segments.push(PathSegment::from(ident));
     Ok(path)
 }
@@ -47,12 +47,12 @@ pub fn fqn_to_message_lazy_path<'a>(message: &'a Message<'a>) -> Result<Path> {
 }
 
 fn message_sibling_path<'a>(message: &'a Message<'a>, suffix: &str) -> Result<Path> {
-    message.name().to_ident(IdentCase::Raw)?;
+    message.name().to_ident(RustIdentKind::Type)?;
     let mut path = parent_module_path(message)?;
     let ident = message
         .name()
         .with_suffix(suffix)
-        .to_ident(IdentCase::Raw)?;
+        .to_ident(RustIdentKind::Type)?;
     path.segments.push(PathSegment::from(ident));
     Ok(path)
 }
@@ -75,7 +75,7 @@ fn parent_module_path<'a>(message: &'a Message<'a>) -> Result<Path> {
 /// Companion module: `self::_root::pkg…::outer::inner` (includes this message).
 fn message_module_path<'a>(message: &'a Message<'a>) -> Result<Path> {
     let mut path = parent_module_path(message)?;
-    message.name().to_ident(IdentCase::Raw)?;
+    message.name().to_ident(RustIdentKind::Type)?;
     path.segments
         .push(PathSegment::from(type_name_to_module_ident(
             message.name(),
@@ -86,7 +86,8 @@ fn message_module_path<'a>(message: &'a Message<'a>) -> Result<Path> {
 fn module_path_from_package(package: Vec<&str>) -> Result<Path> {
     let mut path = root_path();
     for seg in package {
-        let ident = ProtoIdent::new(IdentKind::PackageSegment, seg).to_ident(IdentCase::Raw)?;
+        let ident =
+            ProtoIdent::new(IdentKind::PackageSegment, seg).to_ident(RustIdentKind::Module)?;
         path.segments.push(PathSegment::from(ident));
     }
     Ok(path)

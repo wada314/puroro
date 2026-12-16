@@ -15,7 +15,7 @@ use crate::descriptor::{Comments, UnknownFieldsPolicy};
 use crate::error::Result;
 use crate::field_kind::{MessageFieldPlan, bit_array_byte_len};
 use crate::module_tree::nested_root_alias;
-use crate::proto_ident::{IdentCase, ProtoIdent};
+use crate::proto_ident::{ProtoIdent, RustIdentKind};
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
 use ::syn::{Item, Type, parse_quote};
@@ -60,17 +60,20 @@ pub(super) fn render_items(
     // Field struct is generic over `L`. User-facing names are `Record` aliases.
     let fields_name = message_name
         .with_suffix("Fields")
-        .to_ident(IdentCase::Raw)?;
-    let lazy_alias = message_name.with_suffix("Lazy").to_ident(IdentCase::Raw)?;
+        .to_ident(RustIdentKind::Type)?;
+    let lazy_alias = message_name
+        .with_suffix("Lazy")
+        .to_ident(RustIdentKind::Type)?;
     let lazy_name_str = lazy_alias.to_string();
     let name_str = message_name.as_str();
+    let type_name_str = name.to_string();
 
     let bit_consts = render_bit_consts(&fields);
     let field_consts = render_field_consts(&fields);
     let defaults_module = render_defaults_module(&fields);
-    let slot_aliases = render_slot_aliases(&fields, message_name, companion)?;
-    let struct_fields = render_struct_fields(&fields, message_name, companion)?;
-    let has_slot_impls = render_has_slot_impls(&fields, &fields_name, companion, message_name)?;
+    let slot_aliases = render_slot_aliases(&fields, &type_name_str, companion)?;
+    let struct_fields = render_struct_fields(&fields, &type_name_str, companion)?;
+    let has_slot_impls = render_has_slot_impls(&fields, &fields_name, companion, &type_name_str)?;
     let new_in_fields = render_new_in_fields(&fields);
     let visit_shared = render_visit_calls(&fields, VisitKind::Shared);
     let visit_pair = render_visit_calls(&fields, VisitKind::Pair);
@@ -503,11 +506,11 @@ fn field_const_item(ident: &Ident, number: u32) -> Item {
     }
 }
 
-fn slot_alias(message: &ProtoIdent, field_name: &ProtoIdent) -> Result<Ident> {
+fn slot_alias(message_type_name: &str, field_name: &ProtoIdent) -> Result<Ident> {
     field_name
-        .with_prefix(message.as_str())
+        .with_prefix(message_type_name)
         .with_suffix("Slot")
-        .to_ident(IdentCase::Pascal)
+        .to_ident(RustIdentKind::Type)
 }
 
 /// `L` is a parameter only when the catalog type names the layout (`L::TitleLen`, …).
@@ -527,8 +530,12 @@ fn slot_params(ty: &TokenStream) -> TokenStream {
     }
 }
 
-fn slot_applied(message: &ProtoIdent, field: &FieldEmit, companion: &Ident) -> Result<TokenStream> {
-    let alias = slot_alias(message, field.proto_name())?;
+fn slot_applied(
+    message_type_name: &str,
+    field: &FieldEmit,
+    companion: &Ident,
+) -> Result<TokenStream> {
+    let alias = slot_alias(message_type_name, field.proto_name())?;
     let ty = field_slot_ty(field, companion);
     Ok(if layout_param_used(&ty) {
         quote! { #alias<A, L> }
@@ -540,13 +547,13 @@ fn slot_applied(message: &ProtoIdent, field: &FieldEmit, companion: &Ident) -> R
 /// One catalog type per slot. The struct and `HasField` name this alias.
 fn render_slot_aliases(
     fields: &[FieldEmit],
-    message: &ProtoIdent,
+    message_type_name: &str,
     companion: &Ident,
 ) -> Result<Vec<TokenStream>> {
     fields
         .iter()
         .map(|field| {
-            let alias = slot_alias(message, field.proto_name())?;
+            let alias = slot_alias(message_type_name, field.proto_name())?;
             let ty = field_slot_ty(field, companion);
             let params = slot_params(&ty);
             Ok(quote! {
@@ -558,14 +565,14 @@ fn render_slot_aliases(
 
 fn render_struct_fields(
     fields: &[FieldEmit],
-    message: &ProtoIdent,
+    message_type_name: &str,
     companion: &Ident,
 ) -> Result<Vec<TokenStream>> {
     fields
         .iter()
         .map(|field| {
             let name = field.name();
-            let applied = slot_applied(message, field, companion)?;
+            let applied = slot_applied(message_type_name, field, companion)?;
             Ok(quote! { #name: #applied, })
         })
         .collect()
@@ -575,7 +582,7 @@ fn render_has_slot_impls(
     fields: &[FieldEmit],
     fields_name: &Ident,
     companion: &Ident,
-    message: &ProtoIdent,
+    message_type_name: &str,
 ) -> Result<Vec<TokenStream>> {
     let mut impls = Vec::new();
     for field in fields {
@@ -621,7 +628,7 @@ fn render_has_slot_impls(
                     .field_const()
                     .expect("non-oneof field has a FIELD_* const");
                 let name = other.name();
-                let applied = slot_applied(message, other, companion)?;
+                let applied = slot_applied(message_type_name, other, companion)?;
                 impls.push(quote! {
                     impl<
                         A: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
@@ -932,11 +939,11 @@ fn render_map_accessors(field: &MapEmit, companion: &Ident) -> Result<(TokenStre
     let name_mut = field
         .proto_name
         .with_suffix("_mut")
-        .to_ident(IdentCase::Raw)?;
+        .to_ident(RustIdentKind::Method)?;
     let clear_name = field
         .proto_name
         .with_prefix("clear_")
-        .to_ident(IdentCase::Raw)?;
+        .to_ident(RustIdentKind::Method)?;
     let key_view = &field.key_view;
     let value_view = &field.value_view;
     // Pin MutTarget so `*entry_mut(…) = …` / `push_str` resolve through `impl Trait`.
@@ -973,11 +980,11 @@ fn render_repeated_accessors(
     let name_mut = field
         .proto_name
         .with_suffix("_mut")
-        .to_ident(IdentCase::Raw)?;
+        .to_ident(RustIdentKind::Method)?;
     let clear_name = field
         .proto_name
         .with_prefix("clear_")
-        .to_ident(IdentCase::Raw)?;
+        .to_ident(RustIdentKind::Method)?;
     let elem = &field.slice_elem_ty;
     let get = eager_field(companion, &field.field_const);
     let get_mut = eager_field_mut(companion, &field.field_const);
@@ -1026,11 +1033,11 @@ fn render_singular_accessors(
     let name_mut = field
         .proto_name
         .with_suffix("_mut")
-        .to_ident(IdentCase::Raw)?;
+        .to_ident(RustIdentKind::Method)?;
     let clear_name = field
         .proto_name
         .with_prefix("clear_")
-        .to_ident(IdentCase::Raw)?;
+        .to_ident(RustIdentKind::Method)?;
     let mut_target = &field.mut_target;
     let implicit_ty = &field.implicit_ty;
     let optional_ty = &field.optional_ty;
@@ -1049,7 +1056,7 @@ fn render_singular_accessors(
         let set_name = field
             .proto_name
             .with_prefix("set_")
-            .to_ident(IdentCase::Raw)?;
+            .to_ident(RustIdentKind::Method)?;
         let set_method = if let Some(eager) = &field.set_eager {
             quote! {
                 pub fn #set_name(&mut self, src: #eager) {

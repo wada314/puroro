@@ -5,7 +5,7 @@ use super::layout::{LayoutAssoc, LayoutAssocKind, LenAccess, MessageApply, Messa
 use super::message::LazyLayout;
 use super::oneof::OneofEmit;
 use crate::error::Result;
-use crate::proto_ident::IdentCase;
+use crate::proto_ident::RustIdentKind;
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
 use ::syn::{Attribute, Item, Type};
@@ -151,7 +151,7 @@ fn singular_generic_getters(
                 .proto_name
                 .with_prefix("has_")
                 .with_span(field.name.span())
-                .to_ident(IdentCase::Raw)?;
+                .to_ident(RustIdentKind::Method)?;
             let present = super::message::lazy_field(
                 fields_name,
                 companion,

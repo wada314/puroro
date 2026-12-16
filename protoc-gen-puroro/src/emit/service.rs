@@ -10,11 +10,11 @@
 use super::type_path::fqn_to_message_root_path;
 use crate::error::{Error, Result};
 use crate::module_tree::layout::nested_root_alias;
-use crate::proto_ident::IdentCase;
+use crate::proto_ident::RustIdentKind;
 use crate::resolved::{Method, Service};
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
-use ::syn::{Item, ItemMod, parse_quote, parse2};
+use ::syn::{Item, ItemMod, parse2};
 use ::tonic_build::{CodeGenBuilder, Method as TonicMethodTrait, Service as TonicServiceTrait};
 
 const CODEC_PATH: &str = "::puroro::tonic::PuroroCodec";
@@ -42,15 +42,15 @@ struct TonicMethodSpec {
 
 impl TonicServiceSpec {
     fn from_resolved(service: &Service<'_>, package: &str) -> Result<Self> {
-        let service_ident = service.name().to_ident(IdentCase::Raw)?;
+        let service_ident = service.name().to_ident(RustIdentKind::Type)?;
         service
             .name()
             .with_suffix("_server")
-            .to_ident(IdentCase::Snake)?;
+            .to_ident(RustIdentKind::Module)?;
         service
             .name()
             .with_suffix("_client")
-            .to_ident(IdentCase::Snake)?;
+            .to_ident(RustIdentKind::Module)?;
         let methods = service
             .methods()
             .map(TonicMethodSpec::from_resolved)
@@ -67,7 +67,7 @@ impl TonicServiceSpec {
 
 impl TonicMethodSpec {
     fn from_resolved(method: &Method<'_>) -> Result<Self> {
-        let fn_name = method.name().to_ident(IdentCase::Snake)?;
+        let fn_name = method.name().to_ident(RustIdentKind::Method)?;
         let request = {
             let path = fqn_to_message_root_path(method.input())?;
             quote! { #path }
@@ -209,9 +209,6 @@ fn wrap_tonic_module(tokens: TokenStream, kind: &str, service_name: &str) -> Res
         )));
     }
     let mut module = mods.pop().expect("len checked");
-    module
-        .attrs
-        .push(parse_quote!(#[allow(non_camel_case_types)]));
     let name = module.ident.clone();
     match &mut module.content {
         Some((_, items)) => {

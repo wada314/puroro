@@ -16,7 +16,7 @@ pub use storage::{MessageStoragePlan, plan_message_storage};
 use crate::default_value::CustomDefault;
 use crate::descriptor::features::{EnumType, RepeatedFieldEncoding, Utf8Validation};
 use crate::error::Result;
-use crate::proto_ident::{IdentCase, ProtoIdent};
+use crate::proto_ident::{ProtoIdent, RustIdentKind};
 use crate::resolved::{Enum, Field, Message, SingularPresence, TypeRef};
 use ::syn::Ident;
 
@@ -286,14 +286,14 @@ impl PlannedPresence {
 pub fn field_number_const(proto_name: &ProtoIdent) -> Result<Ident> {
     proto_name
         .with_prefix("FIELD_")
-        .to_ident(IdentCase::UpperSnake)
+        .to_ident(RustIdentKind::Const)
 }
 
 /// `BIT_TITLE` — presence bit for EXPLICIT / LEGACY_REQUIRED.
 pub fn presence_bit_const(proto_name: &ProtoIdent) -> Result<Ident> {
     proto_name
         .with_prefix("BIT_")
-        .to_ident(IdentCase::UpperSnake)
+        .to_ident(RustIdentKind::Const)
 }
 
 /// `BIT_DONE_VALUE` — bool value bit in `BitPacked`.
@@ -301,7 +301,7 @@ pub fn value_bit_const(proto_name: &ProtoIdent) -> Result<Ident> {
     proto_name
         .with_prefix("BIT_")
         .with_suffix("_VALUE")
-        .to_ident(IdentCase::UpperSnake)
+        .to_ident(RustIdentKind::Const)
 }
 
 /// `BIT_TITLE_SSO` — singular string / bytes heap bit in `InlineOrHeap` (`1` = heap).
@@ -309,7 +309,7 @@ pub fn sso_bit_const(proto_name: &ProtoIdent) -> Result<Ident> {
     proto_name
         .with_prefix("BIT_")
         .with_suffix("_SSO")
-        .to_ident(IdentCase::UpperSnake)
+        .to_ident(RustIdentKind::Const)
 }
 
 /// `BIT_TITLE_LAZY_KIND` — start of the 2-bit `WireOrSso` arm (this bit and the next).
@@ -317,7 +317,7 @@ pub fn lazy_kind_bit_const(proto_name: &ProtoIdent) -> Result<Ident> {
     proto_name
         .with_prefix("BIT_")
         .with_suffix("_LAZY_KIND")
-        .to_ident(IdentCase::UpperSnake)
+        .to_ident(RustIdentKind::Const)
 }
 
 /// How a nested message is stored relative to its parent.

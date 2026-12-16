@@ -6,7 +6,7 @@ use crate::default_value::CustomDefault;
 use crate::descriptor::UnknownFieldsPolicy;
 use crate::error::Result;
 use crate::module_tree::nested_root_alias;
-use crate::proto_ident::{IdentCase, ProtoIdent};
+use crate::proto_ident::{ProtoIdent, RustIdentKind};
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
 use ::syn::{Attribute, Item, Type, parse_quote};
@@ -625,12 +625,12 @@ pub(super) fn render_accessors(
         .proto_name
         .with_suffix("_mut")
         .with_span(name.span())
-        .to_ident(IdentCase::Raw)?;
+        .to_ident(RustIdentKind::Method)?;
     let clear_name = oneof
         .proto_name
         .with_prefix("clear_")
         .with_span(name.span())
-        .to_ident(IdentCase::Raw)?;
+        .to_ident(RustIdentKind::Method)?;
     let case_name = &oneof.case_name;
     let shape_name = &oneof.shape_name;
     let storage_name = &oneof.storage_name;
@@ -657,7 +657,7 @@ pub(super) fn render_accessors(
             .proto_name
             .with_suffix("_mut")
             .with_span(vname.span())
-            .to_ident(IdentCase::Raw)?;
+            .to_ident(RustIdentKind::Method)?;
         let field_const = &v.field_const;
         let mut_target = &v.mut_target;
         let optional_ty = &v.optional_ty;

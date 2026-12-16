@@ -21,7 +21,7 @@ pub use crate::descriptor::{CodegenMeta, CodegenRequest, ProtoFqn};
 pub use crate::error::{Error, Result};
 pub use crate::generate::generate;
 pub use crate::plugin_io::{CodeGeneratorResponse, ResponseFile};
-pub use crate::proto_ident::{IdentCase, IdentKind, ProtoIdent};
+pub use crate::proto_ident::{IdentKind, ProtoIdent, RustIdentKind};
 
 use crate::plugin_io::decode_request;
 use ::std::io::{self, Read, Write};

@@ -4,7 +4,7 @@ use super::docs;
 use crate::case::to_upper_snake;
 use crate::descriptor::features::EnumType;
 use crate::error::{Error, Result};
-use crate::proto_ident::{IdentCase, ProtoIdent};
+use crate::proto_ident::{ProtoIdent, RustIdentKind};
 use crate::resolved::Enum;
 use crate::rust_ident::{is_simple_ident, try_escape_ident};
 use ::proc_macro2::{Ident, TokenStream};
@@ -30,7 +30,7 @@ pub(super) fn render_enum(e: &Enum<'_>) -> Result<Vec<Item>> {
 }
 
 fn validate_enum(e: &Enum<'_>) -> Result<()> {
-    e.name().to_ident(IdentCase::Raw)?;
+    e.name().to_ident(RustIdentKind::Type)?;
 
     let first = e
         .values()
@@ -63,7 +63,7 @@ fn render_newtype_enum(e: &Enum<'_>) -> Result<Vec<Item>> {
         .next()
         .expect("validate_enum requires at least one value");
 
-    let name = e.name().to_ident(IdentCase::Raw)?;
+    let name = e.name().to_ident(RustIdentKind::Type)?;
     let enum_doc = docs::doc_attr(e.comments());
     let default_const = variant_const_ident(e.name(), first.name())?;
     let default_self = quote! { Self::#default_const };
@@ -134,12 +134,10 @@ fn render_newtype_enum(e: &Enum<'_>) -> Result<Vec<Item>> {
 
     super::parse::parse_items(quote! {
         #enum_doc
-        #[allow(non_camel_case_types)]
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[repr(transparent)]
         pub struct #name(i32);
 
-        #[allow(non_upper_case_globals)]
         impl #name {
             #(#variant_consts)*
         }
@@ -177,7 +175,7 @@ fn render_rust_enum(e: &Enum<'_>) -> Result<Vec<Item>> {
         .next()
         .expect("validate_enum requires at least one value");
 
-    let name = e.name().to_ident(IdentCase::Raw)?;
+    let name = e.name().to_ident(RustIdentKind::Type)?;
     let enum_doc = docs::doc_attr(e.comments());
     let unknown_ident = format_ident!("_Unknown");
     let mut variant_idents = Vec::new();
@@ -368,20 +366,24 @@ fn known_value_pattern(numbers: &[i32]) -> TokenStream {
 /// `UNSPECIFIED`. In generated Rust the const lives on the enum type
 /// (`Status::UNSPECIFIED`), so that prefix is redundant and we drop it when the
 /// remainder is still a simple identifier. If stripping would leave a non-ident
-/// (`EDITION_2023` → `2023`), keep the full value name.
+/// (`EDITION_2023` → `2023`), keep the full value name. Both forms are emitted
+/// in `UPPER_SNAKE_CASE` ([`RustIdentKind::Const`]).
 pub(super) fn variant_const_ident(
     enum_name: &ProtoIdent,
     value_name: &ProtoIdent,
 ) -> Result<Ident> {
+    let raw = value_name.as_str();
+    if !is_simple_ident(raw) {
+        return value_name.to_ident(RustIdentKind::Const);
+    }
     let prefix = format!("{}_", to_upper_snake(enum_name.as_str()));
-    let rest = value_name
-        .as_str()
-        .strip_prefix(&prefix)
-        .unwrap_or(value_name.as_str());
-    if let Ok(ident) = try_escape_ident(rest) {
+    let upper = to_upper_snake(raw);
+    if let Some(rest) = upper.strip_prefix(&prefix)
+        && let Ok(ident) = try_escape_ident(rest)
+    {
         return Ok(ident);
     }
-    value_name.to_ident(IdentCase::Raw)
+    value_name.to_ident(RustIdentKind::Const)
 }
 
 #[cfg(test)]
@@ -420,6 +422,10 @@ mod tests {
         assert_eq!(ident.to_string(), "UNSPECIFIED");
         let ident = variant_const_ident(&enum_id("Priority"), &val_id("PRIORITY_HIGH")).unwrap();
         assert_eq!(ident.to_string(), "HIGH");
+        let ident = variant_const_ident(&enum_id("Kind"), &val_id("KIND_type")).unwrap();
+        assert_eq!(ident.to_string(), "TYPE");
+        let ident = variant_const_ident(&enum_id("Kind"), &val_id("KIND_self")).unwrap();
+        assert_eq!(ident.to_string(), "SELF");
     }
 
     #[test]

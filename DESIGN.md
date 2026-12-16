@@ -345,62 +345,50 @@ This is the name contract between a `.proto` schema and the Rust the plugin emit
 
 **Simple identifier.** A proto name that becomes a Rust identifier must match `^[A-Za-z_][A-Za-z0-9_]*$` (ASCII only). The check applies to package segments, message names, enum names, enum value names, field names, oneof names, oneof variant names, service names, and RPC method names. An empty name, a leading digit, a hyphen, a dot, or a non-ASCII character is rejected (`cannot use … as a Rust identifier`). Protobuf's own parser already rejects many of these; the plugin check is what the generator enforces on the names it is given.
 
-**Raw identifiers and rejected Rust keywords.** Resolved schema nodes carry typed `ProtoIdent` values (`protoc-gen-puroro/src/proto_ident.rs`) that pair each protobuf spelling with its entity kind and convert to Rust identifiers through `try_escape_ident` (`protoc-gen-puroro/src/rust_ident.rs`). Rust keywords are escaped into raw identifiers (`r#type`, `r#match`, `r#async`, …) across package segments, message structs and companion modules, enum types and value constants, field accessors, oneof modules/names/variants, and generated RPC service traits/modules/types/methods. A Rust keyword that is not on `is_rust_keyword` (`union`) is not escaped.
+**Raw identifiers and rejected Rust keywords.** Resolved schema nodes carry typed `ProtoIdent` values (`protoc-gen-puroro/src/proto_ident.rs`) that pair each protobuf spelling with its entity kind (`IdentKind`) and convert to Rust identifiers by **target Rust syntactic context** (`RustIdentKind`: `Type`, `Module`, `Field`, `Method`, `Const`) through `try_escape_ident` (`protoc-gen-puroro/src/rust_ident.rs`). Codegen never emits raw-cased `syn::Ident`s; verbatim proto text (`ProtoIdent::as_str()`) is reserved for wire names, gRPC paths, `FULL_NAME`, debug labels, and doc comments. Rust keywords are escaped into raw identifiers (`r#type`, `r#match`, `r#async`, …) whenever a context's derived name lands on a strict or reserved keyword. A weak keyword that is not on `is_rust_keyword` (`union`) is not escaped.
 
-Rust forbids four keywords even as raw identifiers (`self`, `Self`, `super`, `crate`), and forbids a lone `_` as an item or method identifier. Whenever either a proto name itself or a case-converted identifier derived from it lands on one of those, produces an empty name after case conversion (e.g. `__`), or fails `is_simple_ident` (such as an empty string or leading digit), codegen returns `Error::Codegen` naming the proto entity and reason instead of panicking or emitting invalid Rust.
+Rust forbids four keywords even as raw identifiers (`self`, `Self`, `super`, `crate`), and forbids a lone `_` as an item or method identifier. Whenever a derived identifier for the target Rust context lands on one of those, produces an empty name after case conversion (e.g. `_` or `__`), or fails `is_simple_ident` (such as an empty string or leading digit), codegen returns `Error::Codegen` naming the proto entity and reason instead of panicking or emitting invalid Rust.
 
 #### Case conversion
 
-`protoc-gen-puroro/src/case.rs` splits a proto name into words, then joins those words as snake_case, PascalCase, or UPPER_SNAKE. The split is ASCII-only. It is not a general Unicode inflection, and derived identifiers are validated through `ProtoIdent` (`try_escape_ident`).
+`protoc-gen-puroro/src/case.rs` splits a proto name into words, then `ProtoIdent::to_ident(RustIdentKind)` formats those words for the target Rust position and validates/escapes the result through `try_escape_ident`. The split is ASCII-only; it is not a general Unicode inflection.
 
-| Derived name | Converter |
-|---|---|
-| message companion module | `to_snake_case`, then `try_escape_ident` |
-| `FIELD_*` / `BIT_*` constants | a `FIELD_` or `BIT_` prefix plus `to_upper_snake` |
-| enum-value prefix | `to_upper_snake(enum_name) + "_"` |
-| oneof shape type | `to_pascal_case`, then `try_escape_ident` |
-| oneof case and storage types | `to_pascal_case` plus `Case` or `Storage`, then `try_escape_ident` |
-| oneof variant type | `to_pascal_case` of the variant field name, then `try_escape_ident` |
-| custom-default marker, layout associated types | `to_pascal_case` plus a suffix (`Default`, `Len`, …), then `try_escape_ident` |
-| RPC method name | `to_snake_case`, then `try_escape_ident` |
-| RPC service stub modules | `to_snake_case` plus `_server` / `_client`, then `try_escape_ident` |
-
-Package segments, the message or enum type item, field methods, the oneof module, and the RPC service trait keep the proto spelling (raw-escaped via `try_escape_ident` when needed). `oneof email_address` is the module `email_address` and the shape type `EmailAddress`. `oneof EmailAddress` is the module `EmailAddress` and the shape type `EmailAddress`.
-
-Word breaks are `_`, and an ASCII uppercase byte when the previous byte is ASCII lowercase (`fooBar` → `foo` + `Bar`) or the next byte is ASCII lowercase (`XMLParser` → `XML` + `Parser`). A run of capitals stays one word until that second rule fires (`IOError` → `io_error`, `XMLHttpRequest` → `xml_http_request`). Digits stay inside the current word (`Http2` → `http2`). A following capital splits only when a lowercase byte comes after it (`HTTP2Parser` → `http2_parser`). A digit is not a lowercase letter, so `A2B` stays one word (`a2b`). `iOS` splits at the lower-to-upper boundary and leaves the capital run together (`i_os`, PascalCase `IOs`).
-
-`_` is only a separator. Leading, trailing, and repeated underscores are dropped, so `Task`, `task`, `TASK`, `_task`, and `task_` are one snake_case word `task` and one UPPER_SNAKE word `TASK`. The type item keeps the proto spelling, so `Task` and `TASK` are different structs that share the companion module `task`. Two fields `foo_bar` and `fooBar` in one message both produce `FIELD_FOO_BAR`.
-
-These proto names pass `is_simple_ident` on their own, yet fail `try_escape_ident` directly or after case conversion and are therefore rejected with `Error::Codegen`:
-
-| Proto name | Converted word | Why rejected |
+| Target Rust context (`RustIdentKind`) | Generated items | Case rule |
 |---|---|---|
-| any entity named `self`, `Self`, `super`, `crate`, or `_` | — | cannot be a raw identifier / reserved in Rust |
-| any message, field, oneof, variant, service, or method named `__` (underscores only) | empty | case conversion produces an empty name (`FIELD_`, companion module, stub module, …) |
-| message `_2foo` | `2foo` | companion module starts with a digit |
-| message `Self`, `Super`, `Crate`, `_self`, `SELF`, `_super`, or `_crate` | `self` / `super` / `crate` | companion module cannot be a raw identifier |
-| oneof `_2foo`, `_self`, or `SELF` (or variant with those names) | `2foo` / `Self` | shape or variant type is invalid or cannot be a raw identifier |
-| field `_2foo` with a layout associated type or a custom default | `2foo` | `2fooLen`, `2fooRepeated`, `2fooMap`, `2fooMsg`, or `2fooDefault` starts with a digit |
-| service `_2foo` | `2foo` | `2foo_server` / `2foo_client` starts with a digit |
-| RPC method `_2foo`, `Self`, `Super`, `Crate`, or `_self` | `2foo` / non-raw keyword | snake_case method ident is invalid or cannot be a raw identifier |
+| `Type` | message structs (`Task`, `TaskFields`, `TaskLazy`, `*Slot`), enum types (`Status`), oneof types (`Kind`, `KindCase`, `KindStorage`, `KindValue`, variants, `*Field`), custom-default markers (`*Default`), layout associated types (`*Len`, `*Repeated`, `*Map`, `*Msg`), RPC service traits & stubs (`Match`, `MatchServer`, `MatchClient`) | `to_pascal_case` (+ optional prefix/suffix), then `try_escape_ident` |
+| `Module` | package segments (`foo_bar`), message companion modules (`task`, `r#struct`), oneof submodules (`email_address`), RPC stub modules (`match_server`, `match_client`) | `to_snake_case` (+ optional prefix/suffix), then `try_escape_ident` |
+| `Field` | struct fields on `*Fields` | `to_snake_case`, then `try_escape_ident` |
+| `Method` | field getters & mutators (`r#type`, `type_mut`, `clear_type`, `set_*`, `has_*`), oneof & variant accessors, RPC methods (`say_hello`, `r#match`, `r#gen`) | `to_snake_case` (+ optional prefix/suffix), then `try_escape_ident` |
+| `Const` | `FIELD_*` / `BIT_*` constants, enum value constants and `ENUM_REPR_RUST_ENUM` variants (after stripping `ENUM_NAME_`) | `to_upper_snake` (+ optional prefix/suffix), then `try_escape_ident` |
 
-Enum values strip that UPPER_SNAKE prefix, not the enum's raw spelling. `enum XmlParser` strips `XML_PARSER_`, so `XML_PARSER_READY` becomes `READY`. `XMLPARSER_READY` keeps the full value name. `enum Http2` strips `HTTP2_`. A remainder that is not a valid Rust identifier keeps the full name (`EDITION_2023`, `KIND_self`), as the next paragraph describes.
+Word breaks are `_`, and an ASCII uppercase byte when the previous byte is ASCII lowercase (`fooBar` → `foo` + `Bar`) or the next byte is ASCII lowercase (`XMLParser` → `XML` + `Parser`). A run of capitals stays one word until that second rule fires (`IOError` → `IoError` / `io_error`, `JSType` → `JsType` / `js_type`, `XMLHttpRequest` → `XmlHttpRequest` / `xml_http_request`). Digits stay inside the current word (`Http2` → `Http2` / `http2`). A following capital splits only when a lowercase byte comes after it (`HTTP2Parser` → `Http2Parser` / `http2_parser`). A digit is not a lowercase letter, so `A2B` stays one word (`A2b` / `a2b`). `iOS` splits at the lower-to-upper boundary and leaves the capital run together (`i_os`, `IOs`).
 
-**Enum value constants** strip a redundant `ENUM_NAME_` prefix when the remainder passes `try_escape_ident` (`STATUS_UNSPECIFIED` on `Status` becomes `Status::UNSPECIFIED`; `KIND_type` becomes `Kind::r#type`). If the remainder would not be a valid Rust identifier (`EDITION_2023` → `2023`, `KIND_self` → `self`), the full value name is tried instead, and if that also fails (`self`, `_`), codegen returns `Error::Codegen`. A value whose constant name is `_Unknown` is rejected for native Rust enums, because that representation uses `_Unknown` for unknown numbers. A non-native enum keeps values as associated constants and does not add `_Unknown`.
+`_` is only a separator. Leading, trailing, and repeated underscores are dropped, so `Task`, `task`, `TASK`, `_task`, and `task_` all map to `Task` (`Type`), `task` (`Module`), and `TASK` (`Const`). Two entities in the same scope that normalize to the same Rust name (such as `message Task` and `message TASK`, or fields `foo_bar` and `fooBar`) are not renamed; `rustc` reports the duplicate.
+
+These proto names pass `is_simple_ident` on their own, yet fail `try_escape_ident` after target-context conversion and are therefore rejected with `Error::Codegen`:
+
+| Proto name | Converted name | Why rejected |
+|---|---|---|
+| any entity named `_` or `__` (underscores only) | empty | case conversion produces an empty name |
+| any entity named `_2foo` | `2foo` / `2FOO` | derived identifier starts with a digit |
+| package segment, message, field, oneof, oneof variant, or RPC method whose `snake_case` is `self`, `super`, or `crate` (`self`, `Self`, `SELF`, `_self`, `super`, `Super`, `crate`, `Crate`, …) | `self` / `super` / `crate` | cannot be a raw identifier in Rust |
+| message, enum, oneof, oneof variant, or service whose `UpperCamelCase` is `Self` (`self`, `Self`, `SELF`, `_self`) | `Self` | cannot be a raw identifier in Rust |
+
+Because `UpperCamelCase` and `UPPER_SNAKE_CASE` never land on lowercase keywords, `enum match` (`Match`), `enum super` (`Super`), `service match` (`Match` / `MatchServer` / `match_server`), `service super` (`Super` / `SuperServer` / `super_server`), and enum values `self` / `super` / `crate` (`SELF` / `SUPER` / `CRATE`) all emit valid Rust identifiers without raw escaping while preserving their original protobuf spellings on the wire.
+
+**Enum value constants** normalize to `UPPER_SNAKE_CASE` (`RustIdentKind::Const`) and strip a redundant `ENUM_NAME_` prefix when the remainder passes `try_escape_ident` (`STATUS_UNSPECIFIED` on `Status` becomes `Status::UNSPECIFIED`; `KIND_type` becomes `Kind::TYPE`; `KIND_self` becomes `Kind::SELF`; `XML_PARSER_READY` on `XmlParser` becomes `XmlParser::READY`, while `XMLPARSER_READY` keeps `XMLPARSER_READY`). If stripping leaves an invalid identifier (`EDITION_2023` → `2023`), the full upper-snake value name is used instead (`EDITION_2023`). Native Rust enums (`ENUM_REPR_RUST_ENUM`) keep the same `UPPER_SNAKE_CASE` variant names so switching `enum_repr` stays source-compatible with newtype enums.
 
 **`puroro` and `descriptors` at the crate root are reserved.** Layout emits `pub use ::puroro;` as the first item of the generated crate, so `<crate>::puroro` is the runtime crate. It also emits a cfg-gated `mod descriptors` for the opt-in `FileDescriptorSet` embedding ([§3.1](#31-message-identity-and-descriptors)). Codegen rejects the request when the root module would contain a child module or type item named `puroro` or `descriptors`. That covers:
 
 | Schema | Rust name at the crate root | Result |
 |---|---|---|
-| `package puroro` | `mod puroro` | rejected |
+| `package puroro` / `package Puroro` | `mod puroro` | rejected |
 | `package puroro.shop` | `mod puroro` | rejected |
-| `package descriptors` | `mod descriptors` | rejected |
+| `package descriptors` / `package Descriptors` | `mod descriptors` | rejected |
 | `package descriptors.v1` | `mod descriptors` | rejected |
-| no package, `message puroro` | type `puroro` and companion `mod puroro` | rejected |
-| no package, `message Puroro` | companion `mod puroro` (the struct is `Puroro`) | rejected |
-| no package, `message Descriptors` | companion `mod descriptors` | rejected |
-| no package, `enum puroro` | type `puroro` | rejected |
-| no package, `enum Puroro` | type `Puroro` | allowed; enums have no companion module |
+| no package, `message puroro` / `message Puroro` | struct `Puroro` and companion `mod puroro` | rejected |
+| no package, `message Descriptors` | struct `Descriptors` and companion `mod descriptors` | rejected |
+| no package, `enum puroro` / `enum Puroro` | type `Puroro` | allowed; enums have no companion module |
 | no package, `enum Descriptors` | type `Descriptors` | allowed; enums have no companion module |
 | `package shop.puroro` | `shop::puroro` | allowed |
 | `package shop.descriptors` | `shop::descriptors` | allowed |

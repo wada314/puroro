@@ -15,7 +15,7 @@ pub(crate) use layout::nested_root_alias;
 
 use crate::descriptor::ProtoFqn;
 use crate::error::Result;
-use crate::proto_ident::{IdentCase, IdentKind, ProtoIdent};
+use crate::proto_ident::{IdentKind, ProtoIdent, RustIdentKind};
 use ::proc_macro2::Ident;
 use ::syn::{Attribute, Item};
 
@@ -97,8 +97,8 @@ impl ModuleForest {
                 so_far.push('.');
             }
             so_far.push_str(segment);
-            let ident =
-                ProtoIdent::new(IdentKind::PackageSegment, segment).to_ident(IdentCase::Raw)?;
+            let ident = ProtoIdent::new(IdentKind::PackageSegment, segment)
+                .to_ident(RustIdentKind::Module)?;
             node = node.get_or_insert_child(ident);
             node.add_origin(ModuleOrigin::PackageSegment {
                 package: so_far.clone(),
@@ -206,7 +206,7 @@ pub fn type_name_to_module_ident(type_name: &ProtoIdent) -> Result<Ident> {
     // Snake_case can land on a Rust keyword (`Struct` → `struct`, `Match` →
     // `match`, …); `ProtoIdent` escapes those as raw idents so companion module
     // paths compile.
-    type_name.to_ident(IdentCase::Snake)
+    type_name.to_ident(RustIdentKind::Module)
 }
 
 #[cfg(test)]

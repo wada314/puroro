@@ -7,7 +7,7 @@
 use super::type_path::fqn_to_message_root_path;
 use crate::error::Result;
 use crate::module_tree::layout::nested_root_alias;
-use crate::proto_ident::IdentCase;
+use crate::proto_ident::RustIdentKind;
 use crate::resolved::{Method, Service};
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
@@ -26,23 +26,23 @@ pub(super) fn render_rpc_service_items(
     service: &Service<'_>,
     package: &str,
 ) -> Result<(Vec<Item>, Vec<Ident>)> {
-    let service_ident = service.name().to_ident(IdentCase::Raw)?;
+    let service_ident = service.name().to_ident(RustIdentKind::Type)?;
     let server_mod = service
         .name()
         .with_suffix("_server")
-        .to_ident(IdentCase::Snake)?;
+        .to_ident(RustIdentKind::Module)?;
     let client_mod = service
         .name()
         .with_suffix("_client")
-        .to_ident(IdentCase::Snake)?;
+        .to_ident(RustIdentKind::Module)?;
     let server_ident = service
         .name()
         .with_suffix("Server")
-        .to_ident(IdentCase::Raw)?;
+        .to_ident(RustIdentKind::Type)?;
     let client_ident = service
         .name()
         .with_suffix("Client")
-        .to_ident(IdentCase::Raw)?;
+        .to_ident(RustIdentKind::Type)?;
     let root = nested_root_alias();
 
     let full_service_name = if package.is_empty() {
@@ -130,7 +130,7 @@ pub(super) fn render_rpc_service_items(
             /// `async_fn_in_trait` is allowed on purpose: we must not bake
             /// `Send` into the returned `Future` (unlike the lint's default
             /// suggestion).
-            #[allow(async_fn_in_trait, non_camel_case_types)]
+            #[allow(async_fn_in_trait)]
             pub trait #service_ident <AReq, AResp = AReq>
             where
                 AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
@@ -146,7 +146,6 @@ pub(super) fn render_rpc_service_items(
             /// type parameter on the `Service` impl. Prefer [`Self::new`]
             /// when responses use [`::allocator_api2::alloc::Global`]; use
             /// [`Self::with_response_alloc`] for a different `AResp`.
-            #[allow(non_camel_case_types)]
             #[derive(::core::clone::Clone, ::core::fmt::Debug)]
             pub struct #server_ident <T, AResp = ::allocator_api2::alloc::Global> {
                 inner: T,
@@ -215,7 +214,6 @@ pub(super) fn render_rpc_service_items(
             /// Requires a `puroro-rpc` dependency with feature `h2`. Request and
             /// response allocators are independent (`AReq` / `AResp`); pass the
             /// response allocator into each call (`Global` or `&Bump`).
-            #[allow(non_camel_case_types)]
             #[derive(::core::clone::Clone, ::core::fmt::Debug)]
             pub struct #client_ident {
                 channel: ::puroro_rpc::h2::Channel,
@@ -254,7 +252,7 @@ fn push_method(
     call_arms: &mut Vec<TokenStream>,
     client_methods: &mut Vec<TokenStream>,
 ) -> Result<String> {
-    let fn_name = method.name().to_ident(IdentCase::Snake)?;
+    let fn_name = method.name().to_ident(RustIdentKind::Method)?;
     let req_path = fqn_to_message_root_path(method.input())?;
     let resp_path = fqn_to_message_root_path(method.output())?;
     let grpc_path = grpc_path(package, service_name, method.name().as_str());
