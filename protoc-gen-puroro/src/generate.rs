@@ -630,6 +630,11 @@ mod tests {
                 None,
             ),
             (
+                "package Puroro",
+                empty_request_with_package("Empty", "Puroro"),
+                None,
+            ),
+            (
                 "package descriptors",
                 empty_request_with_package("Empty", "descriptors"),
                 Some("descriptors"),
@@ -640,7 +645,6 @@ mod tests {
                 empty_request("Descriptors"),
                 Some("descriptors"),
             ),
-            ("enum puroro", file_level_enum_request("puroro", ""), None),
         ];
         for (label, req, also_contains) in cases {
             let err = generate(&req).unwrap_err().to_string();
@@ -659,10 +663,12 @@ mod tests {
 
     #[test]
     fn file_level_enum_puroro_pascal_is_not_the_root_module() {
-        let content = generate_lib(&file_level_enum_request("Puroro", ""));
-        assert!(content.contains("pub use ::puroro"));
-        assert!(content.contains("struct Puroro"));
-        assert!(!content.contains("mod puroro"));
+        for raw_name in ["Puroro", "puroro"] {
+            let content = generate_lib(&file_level_enum_request(raw_name, ""));
+            assert!(content.contains("pub use ::puroro"));
+            assert!(content.contains("struct Puroro"));
+            assert!(!content.contains("mod puroro"));
+        }
     }
 
     #[test]
@@ -1754,11 +1760,20 @@ mod tests {
             .find(|f| f.name == "lib.rs")
             .expect("lib.rs");
 
-        // Escaped Rust identifiers.
+        // Idiomatic Rust identifiers: `service match` -> `Match` / `match_server` / `match_client`.
         assert!(
+            lib.content.contains("pub trait Match<AReq, AResp = AReq>"),
+            "lowercase keyword service trait should convert to UpperCamelCase: {}",
             lib.content
-                .contains("pub trait r#match<AReq, AResp = AReq>"),
-            "keyword service trait should be raw-escaped: {}",
+        );
+        assert!(
+            lib.content.contains("pub struct MatchServer<"),
+            "lowercase keyword service server struct should convert to UpperCamelCase: {}",
+            lib.content
+        );
+        assert!(
+            lib.content.contains("pub struct MatchClient"),
+            "lowercase keyword service client struct should convert to UpperCamelCase: {}",
             lib.content
         );
         assert!(
@@ -1861,8 +1876,8 @@ mod tests {
         assert!(lib.content.contains("pub mod tonic"), "{}", lib.content);
         assert!(lib.content.contains("pub mod rpc"), "{}", lib.content);
         assert!(
-            lib.content.contains("pub trait r#match:"),
-            "tonic keyword service trait should be raw-escaped: {}",
+            lib.content.contains("pub trait Match:"),
+            "tonic lowercase keyword service trait should convert to UpperCamelCase: {}",
             lib.content
         );
         for method in ["r#match", "r#type", "r#async", "r#for", "r#gen", "r#mod"] {
@@ -1923,7 +1938,11 @@ mod tests {
         };
 
         for param in ["tonic=false,rpc=true", "rpc=false"] {
-            for bad_service in ["self", "Self", "super", "crate", "_", "_2foo", "bad-name"] {
+            // `super` / `crate` convert cleanly to `Super` / `Crate` + `super_server` / `crate_server`.
+            // Only names landing on `Self` or invalid idents fail.
+            for bad_service in [
+                "self", "Self", "_self", "SELF", "_", "__", "_2foo", "bad-name",
+            ] {
                 let err = generate(&make_req(param, bad_service, "Call"))
                     .expect_err(&format!("service `{bad_service}` ({param}) should fail"));
                 let msg = err.to_string();
@@ -1958,7 +1977,10 @@ mod tests {
     #[test]
     fn non_rpc_unusable_identifiers_return_codegen_error() {
         // Invalid or non-raw-keyword package segments.
-        for bad_pkg in ["self", "super", "crate", "Self", "_", "a.self", "bad-pkg"] {
+        for bad_pkg in [
+            "self", "super", "crate", "Self", "Super", "Crate", "_", "__", "_2foo", "a.self",
+            "bad-pkg",
+        ] {
             let request = desc::request(vec![ProtoFile {
                 messages: vec![desc::message("OkMsg")],
                 ..desc::proto_file("p.proto", bad_pkg)
@@ -1986,7 +2008,8 @@ mod tests {
         }
 
         // Invalid or non-raw-keyword enum names and values.
-        for bad_enum in ["self", "Self", "super", "crate", "_"] {
+        // (`super`/`crate` become `Super`/`Crate` types; `self`/`super`/`crate` values become `SELF`/`SUPER`/`CRATE`.)
+        for bad_enum in ["self", "Self", "_self", "SELF", "_", "__", "_2foo"] {
             let request = desc::request(vec![ProtoFile {
                 enums: vec![desc::enumeration(
                     bad_enum,
@@ -2000,7 +2023,7 @@ mod tests {
                 "unexpected error for enum `{bad_enum}`: {err}"
             );
         }
-        for bad_val in ["self", "Self", "super", "crate", "_"] {
+        for bad_val in ["_", "__", "_2foo", "bad-val"] {
             let request = desc::request(vec![ProtoFile {
                 enums: vec![desc::enumeration(
                     "Status",
@@ -2016,7 +2039,9 @@ mod tests {
         }
 
         // Invalid or non-raw-keyword field names and derived layout / default markers.
-        for bad_field in ["self", "Self", "super", "crate", "_"] {
+        for bad_field in [
+            "self", "Self", "super", "crate", "Super", "Crate", "_", "__", "_2foo",
+        ] {
             let request = desc::request(vec![ProtoFile {
                 messages: vec![MessageDesc {
                     fields: vec![desc::field(bad_field, 1, FieldType::Int32)],
@@ -2028,21 +2053,6 @@ mod tests {
             assert!(
                 err.to_string().contains("field name") && err.to_string().contains(bad_field),
                 "unexpected error for field `{bad_field}`: {err}"
-            );
-        }
-        // `_2foo` produces `2fooLen` layout assoc for a string field -> Codegen error.
-        {
-            let request = desc::request(vec![ProtoFile {
-                messages: vec![MessageDesc {
-                    fields: vec![desc::field("_2foo", 1, FieldType::String)],
-                    ..desc::message("Holder")
-                }],
-                ..desc::proto_file("f.proto", "")
-            }]);
-            let err = generate(&request).expect_err("`_2foo` string field should fail");
-            assert!(
-                err.to_string().contains("_2foo") && err.to_string().contains("2fooLen"),
-                "unexpected error for `_2foo` string field: {err}"
             );
         }
         // `_2foo` with custom default produces `2fooDefault` -> Codegen error.
@@ -2142,16 +2152,59 @@ mod tests {
         assert!(lib.content.contains("pub mod r#type"), "{}", lib.content);
         assert!(lib.content.contains("pub mod r#match"), "{}", lib.content);
         assert!(
-            lib.content.contains("pub const r#type: Self = Self(0i32);"),
+            lib.content.contains("pub const TYPE: Self = Self(0i32);"),
             "{}",
             lib.content
         );
-        // `KIND_self` strips to non-raw `self`, so it falls back to full `KIND_self`.
         assert!(
-            lib.content
-                .contains("pub const KIND_self: Self = Self(1i32);"),
+            lib.content.contains("pub const SELF: Self = Self(1i32);"),
             "{}",
             lib.content
+        );
+    }
+
+    #[test]
+    fn non_idiomatic_proto_names_convert_to_rust_context_casing() {
+        use crate::descriptor::{Comments, OneofDesc};
+
+        let mut variant = desc::field("EmailAddress", 2, FieldType::String);
+        variant.oneof_index = Some(0);
+        let request = desc::request(vec![ProtoFile {
+            enums: vec![desc::enumeration(
+                "my_status",
+                vec![desc::enum_value("my_status_okVal", 0)],
+            )],
+            messages: vec![MessageDesc {
+                fields: vec![desc::field("myField", 1, FieldType::Int32), variant],
+                oneofs: vec![OneofDesc {
+                    name: "MyChoice".into(),
+                    comments: Comments::default(),
+                }],
+                ..desc::message("my_item")
+            }],
+            ..desc::proto_file("mixed.proto", "MyPkg.SubPkg")
+        }]);
+        let lib = generate_lib(&request);
+        assert!(lib.contains("pub mod my_pkg"), "{lib}");
+        assert!(lib.contains("pub mod sub_pkg"), "{lib}");
+        assert!(lib.contains("pub struct MyStatus(i32);"), "{lib}");
+        assert!(
+            lib.contains("pub const OK_VAL: Self = Self(0i32);"),
+            "{lib}"
+        );
+        assert!(lib.contains("pub struct MyItem<"), "{lib}");
+        assert!(lib.contains("pub(crate) struct MyItemFields<"), "{lib}");
+        assert!(lib.contains("pub fn my_field(&self)"), "{lib}");
+        assert!(lib.contains("pub fn my_field_mut<"), "{lib}");
+        assert!(lib.contains("pub fn clear_my_field(&mut self)"), "{lib}");
+        assert!(lib.contains("mod my_choice"), "{lib}");
+        assert!(lib.contains("pub enum MyChoice<"), "{lib}");
+        assert!(lib.contains("pub fn email_address<"), "{lib}");
+        assert!(lib.contains("pub fn email_address_mut<"), "{lib}");
+        // Wire FULL_NAME stays verbatim proto spelling.
+        assert!(
+            lib.contains("const FULL_NAME: &'static str = \"MyPkg.SubPkg.my_item\";"),
+            "{lib}"
         );
     }
 

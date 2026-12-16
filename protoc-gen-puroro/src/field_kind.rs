@@ -13,10 +13,12 @@ mod tarjan;
 pub use plan::{MessageFieldPlan, MessageMember, PlannedField, PlannedOneof, plan_fields};
 pub use storage::{MessageStoragePlan, plan_message_storage};
 
-use crate::case::to_upper_snake;
 use crate::default_value::CustomDefault;
 use crate::descriptor::features::{EnumType, RepeatedFieldEncoding, Utf8Validation};
+use crate::error::Result;
+use crate::proto_ident::{ProtoIdent, RustIdentKind};
 use crate::resolved::{Enum, Field, Message, SingularPresence, TypeRef};
+use ::syn::Ident;
 
 /// Catalog shape for one generated field (struct member or oneof variant).
 #[derive(Debug, Clone)]
@@ -98,11 +100,11 @@ pub enum PlannedPresence {
     Explicit {
         bit: usize,
         /// e.g. `BIT_TITLE`
-        bit_const: String,
+        bit_const: Ident,
     },
     LegacyRequired {
         bit: usize,
-        bit_const: String,
+        bit_const: Ident,
     },
     /// Variant inside a [`PlannedOneof`] / `OneofSlot`.
     Oneof,
@@ -119,14 +121,14 @@ pub enum PlannedLayout {
     BitPacked {
         value_bit: usize,
         /// e.g. `BIT_DONE_VALUE`
-        bit_const: String,
+        bit_const: Ident,
     },
     /// Singular `string` / `bytes` — heap/inline bit for `InlineOrHeap` (`true` = heap).
     InlineOrHeap {
         /// Index of the `MessageCommon` bit (`1` = heap arm, `0` = inline).
         heap_bit: usize,
         /// e.g. `BIT_TITLE_SSO`
-        bit_const: String,
+        bit_const: Ident,
     },
 }
 
@@ -253,17 +255,17 @@ impl<'a> WireTypeKind<'a> {
 impl PlannedPresence {
     pub fn from_singular(
         presence: SingularPresence,
-        proto_name: &str,
+        proto_name: &ProtoIdent,
         next_bit: &mut usize,
-    ) -> Self {
-        match presence {
+    ) -> Result<Self> {
+        Ok(match presence {
             SingularPresence::Implicit => Self::Implicit,
             SingularPresence::Explicit => {
                 let bit = *next_bit;
                 *next_bit += 1;
                 Self::Explicit {
                     bit,
-                    bit_const: presence_bit_const(proto_name),
+                    bit_const: presence_bit_const(proto_name)?,
                 }
             }
             SingularPresence::LegacyRequired => {
@@ -271,38 +273,51 @@ impl PlannedPresence {
                 *next_bit += 1;
                 Self::LegacyRequired {
                     bit,
-                    bit_const: presence_bit_const(proto_name),
+                    bit_const: presence_bit_const(proto_name)?,
                 }
             }
             SingularPresence::Oneof => Self::Oneof,
             SingularPresence::Message => Self::Message,
-        }
+        })
     }
 }
 
 /// `FIELD_TITLE` from proto field name `title`.
-pub fn field_number_const(proto_name: &str) -> String {
-    format!("FIELD_{}", to_upper_snake(proto_name))
+pub fn field_number_const(proto_name: &ProtoIdent) -> Result<Ident> {
+    proto_name
+        .with_prefix("FIELD_")
+        .to_ident(RustIdentKind::Const)
 }
 
 /// `BIT_TITLE` — presence bit for EXPLICIT / LEGACY_REQUIRED.
-pub fn presence_bit_const(proto_name: &str) -> String {
-    format!("BIT_{}", to_upper_snake(proto_name))
+pub fn presence_bit_const(proto_name: &ProtoIdent) -> Result<Ident> {
+    proto_name
+        .with_prefix("BIT_")
+        .to_ident(RustIdentKind::Const)
 }
 
 /// `BIT_DONE_VALUE` — bool value bit in `BitPacked`.
-pub fn value_bit_const(proto_name: &str) -> String {
-    format!("BIT_{}_VALUE", to_upper_snake(proto_name))
+pub fn value_bit_const(proto_name: &ProtoIdent) -> Result<Ident> {
+    proto_name
+        .with_prefix("BIT_")
+        .with_suffix("_VALUE")
+        .to_ident(RustIdentKind::Const)
 }
 
 /// `BIT_TITLE_SSO` — singular string / bytes heap bit in `InlineOrHeap` (`1` = heap).
-pub fn sso_bit_const(proto_name: &str) -> String {
-    format!("BIT_{}_SSO", to_upper_snake(proto_name))
+pub fn sso_bit_const(proto_name: &ProtoIdent) -> Result<Ident> {
+    proto_name
+        .with_prefix("BIT_")
+        .with_suffix("_SSO")
+        .to_ident(RustIdentKind::Const)
 }
 
 /// `BIT_TITLE_LAZY_KIND` — start of the 2-bit `WireOrSso` arm (this bit and the next).
-pub fn lazy_kind_bit_const(proto_name: &str) -> String {
-    format!("BIT_{}_LAZY_KIND", to_upper_snake(proto_name))
+pub fn lazy_kind_bit_const(proto_name: &ProtoIdent) -> Result<Ident> {
+    proto_name
+        .with_prefix("BIT_")
+        .with_suffix("_LAZY_KIND")
+        .to_ident(RustIdentKind::Const)
 }
 
 /// How a nested message is stored relative to its parent.

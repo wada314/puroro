@@ -18,7 +18,8 @@ service KeywordService {
   rpc Gen(EchoRequest) returns (EchoReply);
 }
 
-// Lowercase keyword service name exercises trait raw-ident escaping (`pub trait r#match`).
+// Lowercase keyword service name converts to `pub trait Match` / `MatchServer` /
+// `MatchClient` while preserving wire `"keywordrpc.match"`.
 service match {
   rpc Mod(EchoRequest) returns (EchoReply);
 }

@@ -297,12 +297,14 @@ mod tests {
 
     #[test]
     fn single_file_nests_package_modules() {
+        use crate::proto_ident::{IdentKind, ProtoIdent};
         let mut forest = ModuleForest::new();
         let parent = forest.ensure_package("example").unwrap();
         parent.append_items([parse_quote! {
             pub struct Status(pub i32);
         }]);
-        let mod_name = type_name_to_module_ident("Task").unwrap();
+        let mod_name =
+            type_name_to_module_ident(&ProtoIdent::new(IdentKind::Message, "Task")).unwrap();
         parent.append_items([parse_quote! {
             pub struct Task;
         }]);
@@ -322,12 +324,15 @@ mod tests {
 
     #[test]
     fn nested_module_can_name_peer_via_self_root() {
+        use crate::proto_ident::{IdentKind, ProtoIdent};
         let mut forest = ModuleForest::new();
         let parent = forest.ensure_package("example").unwrap();
         parent.append_items([parse_quote! {
             pub struct Address;
         }]);
-        let task = parent.get_or_insert_child(type_name_to_module_ident("Task").unwrap());
+        let task = parent.get_or_insert_child(
+            type_name_to_module_ident(&ProtoIdent::new(IdentKind::Message, "Task")).unwrap(),
+        );
         // Simulate a cross-type reference the way real codegen will emit it.
         task.append_items([parse_quote! {
             pub type Assignee = self::_root::example::Address;

@@ -6,22 +6,25 @@ use crate::default_value::CustomDefault;
 use crate::descriptor::UnknownFieldsPolicy;
 use crate::error::Result;
 use crate::module_tree::nested_root_alias;
+use crate::proto_ident::{ProtoIdent, RustIdentKind};
 use ::proc_macro2::{Ident, TokenStream};
-use ::quote::{format_ident, quote};
+use ::quote::quote;
 use ::syn::{Attribute, Item, Type, parse_quote};
 
 /// Owned facts for one generated oneof group.
 pub(super) struct OneofEmit {
     /// Struct / accessor ident — `kind`.
     pub name: Ident,
-    /// Raw proto oneof name — `"kind"` (visit key, `kind_mut`).
-    pub name_str: String,
+    /// Protobuf oneof identity — `"kind"` (visit key, `kind_mut`, `clear_kind`).
+    pub proto_name: ProtoIdent,
     /// Proto comments as `#[doc = …]` (`None` when absent).
     pub doc: Option<Attribute>,
     /// Companion submodule — `kind` (`mod kind { … }`).
     pub mod_name: Ident,
     /// Shared / mut shape enum — `Kind`.
     pub shape_name: Ident,
+    /// Internal value enum — `KindValue`.
+    pub value_name: Ident,
     /// Discriminant enum — `KindCase`.
     pub case_name: Ident,
     /// `OneofSlot` storage type — `KindStorage`.
@@ -34,8 +37,8 @@ pub(super) struct OneofEmit {
 pub(super) struct OneofVariantEmit {
     /// Accessor ident — `email`.
     pub name: Ident,
-    /// Raw proto field name — `"email"`.
-    pub name_str: String,
+    /// Protobuf field identity — `"email"` (`email_mut`).
+    pub proto_name: ProtoIdent,
     /// Proto comments as `#[doc = …]` (`None` when absent).
     pub doc: Option<Attribute>,
     /// Enum variant ident — `Email` (`Kind::Email`, `KindCase::Email`).
@@ -139,7 +142,7 @@ fn render_module_body(
         .iter()
         .filter_map(|v| {
             let (custom, _) = v.custom_default.as_ref()?;
-            let marker = format_ident!("{}", custom.marker_name);
+            let marker = &custom.marker_name;
             Some(quote! { use super::defaults::#marker; })
         })
         .collect();
@@ -160,7 +163,7 @@ fn render_module_body(
             };
             let layout_ty = layout_ty.iter();
             let default_ty: Option<Type> = v.custom_default.as_ref().map(|(c, _)| {
-                let marker = format_ident!("{}", c.marker_name);
+                let marker = &c.marker_name;
                 parse_quote! { #marker }
             });
             let default_ty = default_ty.iter();
@@ -179,7 +182,7 @@ fn render_module_body(
         .collect();
 
     let value_params = alias_params(oneof.variants.iter().any(|v| v.generic_layout));
-    let value_name = format_ident!("{shape_name}Value");
+    let value_name = &oneof.value_name;
 
     let storage_args: Vec<_> = oneof
         .variants
@@ -613,11 +616,21 @@ fn render_module_body(
 }
 
 /// Group getter / clear + per-variant accessors for the parent message.
-pub(super) fn render_accessors(oneof: &OneofEmit, companion: &Ident) -> (TokenStream, TokenStream) {
+pub(super) fn render_accessors(
+    oneof: &OneofEmit,
+    companion: &Ident,
+) -> Result<(TokenStream, TokenStream)> {
     let name = &oneof.name;
-    let name_str = &oneof.name_str;
-    let name_mut = format_ident!("{name_str}_mut", span = name.span());
-    let clear_name = format_ident!("clear_{name_str}", span = name.span());
+    let name_mut = oneof
+        .proto_name
+        .with_suffix("_mut")
+        .with_span(name.span())
+        .to_ident(RustIdentKind::Method)?;
+    let clear_name = oneof
+        .proto_name
+        .with_prefix("clear_")
+        .with_span(name.span())
+        .to_ident(RustIdentKind::Method)?;
     let case_name = &oneof.case_name;
     let shape_name = &oneof.shape_name;
     let storage_name = &oneof.storage_name;
@@ -640,8 +653,11 @@ pub(super) fn render_accessors(oneof: &OneofEmit, companion: &Ident) -> (TokenSt
     let mut variant_mutators = Vec::new();
     for v in &oneof.variants {
         let vname = &v.name;
-        let vname_str = &v.name_str;
-        let vname_mut = format_ident!("{vname_str}_mut", span = vname.span());
+        let vname_mut = v
+            .proto_name
+            .with_suffix("_mut")
+            .with_span(vname.span())
+            .to_ident(RustIdentKind::Method)?;
         let field_const = &v.field_const;
         let mut_target = &v.mut_target;
         let optional_ty = &v.optional_ty;
@@ -709,7 +725,7 @@ pub(super) fn render_accessors(oneof: &OneofEmit, companion: &Ident) -> (TokenSt
 
         #(#variant_mutators)*
     };
-    (getters, mutators)
+    Ok((getters, mutators))
 }
 
 /// Merge arms for every variant field number.

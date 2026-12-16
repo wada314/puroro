@@ -7,15 +7,14 @@
 //! Callers wrap the returned modules under `pub mod tonic { … }` and glob
 //! re-export their contents into the package module.
 
-use super::ident::{IdentKind, is_simple_ident};
 use super::type_path::fqn_to_message_root_path;
-use crate::case::to_snake_case;
 use crate::error::{Error, Result};
 use crate::module_tree::layout::nested_root_alias;
+use crate::proto_ident::RustIdentKind;
 use crate::resolved::{Method, Service};
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
-use ::syn::{Item, ItemMod, parse_quote, parse2};
+use ::syn::{Item, ItemMod, parse2};
 use ::tonic_build::{CodeGenBuilder, Method as TonicMethodTrait, Service as TonicServiceTrait};
 
 const CODEC_PATH: &str = "::puroro::tonic::PuroroCodec";
@@ -43,19 +42,23 @@ struct TonicMethodSpec {
 
 impl TonicServiceSpec {
     fn from_resolved(service: &Service<'_>, package: &str) -> Result<Self> {
-        let svc = IdentKind::Service.of(service.name());
-        let service_ident = svc.to_ident()?;
-        let snake = to_snake_case(service.name());
-        svc.derive_ident(&format!("{snake}_server"))?;
-        svc.derive_ident(&format!("{snake}_client"))?;
+        let service_ident = service.name().to_ident(RustIdentKind::Type)?;
+        service
+            .name()
+            .with_suffix("_server")
+            .to_ident(RustIdentKind::Module)?;
+        service
+            .name()
+            .with_suffix("_client")
+            .to_ident(RustIdentKind::Module)?;
         let methods = service
             .methods()
-            .map(|m| TonicMethodSpec::from_resolved(m))
+            .map(TonicMethodSpec::from_resolved)
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             name: service_ident.to_string(),
             package: package.to_owned(),
-            identifier: service.name().to_owned(),
+            identifier: service.name().as_str().to_owned(),
             methods,
             comments: comment_lines(service.comments().doc_text()),
         })
@@ -64,14 +67,7 @@ impl TonicServiceSpec {
 
 impl TonicMethodSpec {
     fn from_resolved(method: &Method<'_>) -> Result<Self> {
-        if !is_simple_ident(method.name()) {
-            return Err(Error::Codegen(format!(
-                "cannot use method name `{}` as a Rust identifier: not a valid ASCII Rust identifier",
-                method.name()
-            )));
-        }
-        let snake = to_snake_case(method.name());
-        let fn_name = IdentKind::Method.of(method.name()).derive_ident(&snake)?;
+        let fn_name = method.name().to_ident(RustIdentKind::Method)?;
         let request = {
             let path = fqn_to_message_root_path(method.input())?;
             quote! { #path }
@@ -82,7 +78,7 @@ impl TonicMethodSpec {
         };
         Ok(Self {
             name: fn_name.to_string(),
-            identifier: method.name().to_owned(),
+            identifier: method.name().as_str().to_owned(),
             client_streaming: method.client_streaming(),
             server_streaming: method.server_streaming(),
             request,
@@ -172,14 +168,20 @@ pub(super) fn render_service_items(
     let mut items = Vec::new();
     let mut mod_names = Vec::new();
     if build_client {
-        let (item, name) =
-            wrap_tonic_module(builder.generate_client(&spec, ""), "client", service.name())?;
+        let (item, name) = wrap_tonic_module(
+            builder.generate_client(&spec, ""),
+            "client",
+            service.name().as_str(),
+        )?;
         mod_names.push(name);
         items.push(item);
     }
     if build_server {
-        let (item, name) =
-            wrap_tonic_module(builder.generate_server(&spec, ""), "server", service.name())?;
+        let (item, name) = wrap_tonic_module(
+            builder.generate_server(&spec, ""),
+            "server",
+            service.name().as_str(),
+        )?;
         mod_names.push(name);
         items.push(item);
     }
@@ -207,9 +209,6 @@ fn wrap_tonic_module(tokens: TokenStream, kind: &str, service_name: &str) -> Res
         )));
     }
     let mut module = mods.pop().expect("len checked");
-    module
-        .attrs
-        .push(parse_quote!(#[allow(non_camel_case_types)]));
     let name = module.ident.clone();
     match &mut module.content {
         Some((_, items)) => {

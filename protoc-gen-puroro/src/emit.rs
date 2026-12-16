@@ -11,6 +11,7 @@ use crate::field_kind::{MessageStoragePlan, plan_fields};
 use crate::module_tree::{
     ModuleForest, ModuleNode, ModuleOrigin, nested_root_alias, type_name_to_module_ident,
 };
+use crate::proto_ident::RustIdentKind;
 use crate::resolved::{Enum, File, Message};
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
@@ -35,7 +36,6 @@ mod defaults;
 mod docs;
 mod enumeration;
 mod field_emit;
-mod ident;
 mod layout;
 mod lazy;
 mod message;
@@ -121,7 +121,7 @@ fn prepare_message(
     storage: &MessageStoragePlan,
     emit_lazy: bool,
 ) -> Result<PreparedMessage> {
-    let type_name = ident::IdentKind::Message.of(message.name()).to_ident()?;
+    let type_name = message.name().to_ident(RustIdentKind::Type)?;
     let module_name = type_name_to_module_ident(message.name())?;
     let field_plan = plan_fields(message, storage)?;
     let full_name = message.fqn().without_leading_dot();

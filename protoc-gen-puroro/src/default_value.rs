@@ -3,17 +3,17 @@
 //! Formats follow the comments on `default_value` in `descriptor.proto`:
 //! numeric / bool / string (already decoded) / bytes (C-escaped) / enum name.
 
-use crate::case::to_pascal_case;
 use crate::error::{Error, Result};
 use crate::field_kind::WireTypeKind;
+use crate::proto_ident::{ProtoIdent, RustIdentKind};
 use crate::resolved::Enum;
-use crate::rust_ident::try_escape_ident;
+use ::syn::Ident;
 
 /// Message-local default marker when the proto default is not the type zero.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomDefault {
     /// e.g. `MaxRetriesDefault`
-    pub marker_name: String,
+    pub marker_name: Ident,
     pub lit: DefaultLit,
 }
 
@@ -32,7 +32,7 @@ pub enum DefaultLit {
     Str(String),
     Bytes(Vec<u8>),
     Enum {
-        value_name: String,
+        value_name: ProtoIdent,
         number: i32,
     },
 }
@@ -42,20 +42,17 @@ pub enum DefaultLit {
 /// Returns `Ok(None)` when the value equals the protobuf type zero (caller keeps
 /// `ProtoDefault`). Message / group wires are rejected.
 pub fn interpret_custom_default(
-    field_name: &str,
+    field_name: &ProtoIdent,
     raw: &str,
     wire: &WireTypeKind<'_>,
 ) -> Result<Option<CustomDefault>> {
-    let lit = parse_default_lit(field_name, raw, wire)?;
+    let lit = parse_default_lit(field_name.as_str(), raw, wire)?;
     if is_type_zero(&lit, wire) {
         return Ok(None);
     }
-    let marker_name = format!("{}Default", to_pascal_case(field_name));
-    try_escape_ident(&marker_name).map_err(|reason| {
-        Error::Codegen(format!(
-            "cannot use field name `{field_name}` for custom default marker (derived `{marker_name}`: {reason})"
-        ))
-    })?;
+    let marker_name = field_name
+        .with_suffix("Default")
+        .to_ident(RustIdentKind::Type)?;
     Ok(Some(CustomDefault { marker_name, lit }))
 }
 
@@ -210,7 +207,7 @@ fn parse_enum(field_name: &str, raw: &str, ty: &Enum<'_>) -> Result<DefaultLit> 
     for v in ty.values() {
         if v.name() == raw {
             return Ok(DefaultLit::Enum {
-                value_name: v.name().to_owned(),
+                value_name: v.name().clone(),
                 number: v.number(),
             });
         }
@@ -314,16 +311,21 @@ mod tests {
     use super::*;
     use crate::descriptor::features::Utf8Validation;
     use crate::field_kind::WireTypeKind;
+    use crate::proto_ident::IdentKind;
+
+    fn field(name: &str) -> ProtoIdent {
+        ProtoIdent::new(IdentKind::Field, name)
+    }
 
     #[test]
     fn int_type_zero_is_none() {
-        let d = interpret_custom_default("n", "0", &WireTypeKind::Int32).unwrap();
+        let d = interpret_custom_default(&field("n"), "0", &WireTypeKind::Int32).unwrap();
         assert!(d.is_none());
     }
 
     #[test]
     fn int_custom() {
-        let d = interpret_custom_default("max_retries", "3", &WireTypeKind::Int32)
+        let d = interpret_custom_default(&field("max_retries"), "3", &WireTypeKind::Int32)
             .unwrap()
             .unwrap();
         assert_eq!(d.marker_name, "MaxRetriesDefault");
@@ -333,14 +335,14 @@ mod tests {
     #[test]
     fn negative_and_hex() {
         assert_eq!(
-            interpret_custom_default("webhook_id", "-1", &WireTypeKind::Int32)
+            interpret_custom_default(&field("webhook_id"), "-1", &WireTypeKind::Int32)
                 .unwrap()
                 .unwrap()
                 .lit,
             DefaultLit::I32(-1)
         );
         assert_eq!(
-            interpret_custom_default("x", "0x10", &WireTypeKind::UInt32)
+            interpret_custom_default(&field("x"), "0x10", &WireTypeKind::UInt32)
                 .unwrap()
                 .unwrap()
                 .lit,
@@ -352,7 +354,7 @@ mod tests {
     fn string_empty_is_type_zero() {
         assert!(
             interpret_custom_default(
-                "title",
+                &field("title"),
                 "",
                 &WireTypeKind::String {
                     utf8: Utf8Validation::Verify
@@ -366,7 +368,7 @@ mod tests {
     #[test]
     fn string_keeps_decoded_text() {
         let d = interpret_custom_default(
-            "title",
+            &field("title"),
             "hello\n",
             &WireTypeKind::String {
                 utf8: Utf8Validation::Verify,
@@ -380,7 +382,7 @@ mod tests {
     #[test]
     fn bytes_c_unescape() {
         let d = interpret_custom_default(
-            "payload",
+            &field("payload"),
             r"a\000b\n\377",
             &WireTypeKind::Bytes {
                 utf8: Utf8Validation::None,
