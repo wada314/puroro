@@ -162,17 +162,6 @@ impl ProtoIdent {
         self.kind
     }
 
-    /// Start an [`IdentBuilder`] to attach a prefix, suffix, or custom span
-    /// before converting to a Rust [`Ident`].
-    pub const fn ident(&self) -> IdentBuilder<'_> {
-        IdentBuilder {
-            proto: self,
-            prefix: "",
-            suffix: "",
-            span: None,
-        }
-    }
-
     /// Start an [`IdentBuilder`] with `prefix` prepended verbatim after
     /// formatting the base name for the target [`RustIdentKind`].
     pub const fn with_prefix<'a>(&'a self, prefix: &'a str) -> IdentBuilder<'a> {
@@ -185,9 +174,24 @@ impl ProtoIdent {
         self.ident().with_suffix(suffix)
     }
 
+    /// Start an [`IdentBuilder`] with a custom [`Span`] attached to the
+    /// resulting [`Ident`].
+    pub const fn with_span(&self, span: Span) -> IdentBuilder<'_> {
+        self.ident().with_span(span)
+    }
+
     /// Convert this protobuf name into a Rust [`Ident`] for `target`.
     pub fn to_ident(&self, target: RustIdentKind) -> Result<Ident> {
         self.ident().to_ident(target)
+    }
+
+    const fn ident(&self) -> IdentBuilder<'_> {
+        IdentBuilder {
+            proto: self,
+            prefix: "",
+            suffix: "",
+            span: None,
+        }
     }
 }
 
