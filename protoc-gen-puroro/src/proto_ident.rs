@@ -164,12 +164,20 @@ impl ProtoIdent {
 
     /// Start an [`IdentBuilder`] with `prefix` prepended verbatim after
     /// formatting the base name for the target [`RustIdentKind`].
+    ///
+    /// `prefix` is **not** case-converted and no `_` separator is inserted
+    /// automatically; pass the exact spelling and any separator needed (for
+    /// example `"clear_"` or `"FIELD_"`).
     pub const fn with_prefix<'a>(&'a self, prefix: &'a str) -> IdentBuilder<'a> {
         self.ident().with_prefix(prefix)
     }
 
     /// Start an [`IdentBuilder`] with `suffix` appended verbatim after
     /// formatting the base name for the target [`RustIdentKind`].
+    ///
+    /// `suffix` is **not** case-converted and no `_` separator is inserted
+    /// automatically; pass the exact spelling and any separator needed (for
+    /// example `"_mut"` or `"Server"`).
     pub const fn with_suffix<'a>(&'a self, suffix: &'a str) -> IdentBuilder<'a> {
         self.ident().with_suffix(suffix)
     }
@@ -228,8 +236,9 @@ impl PartialEq<String> for ProtoIdent {
 /// Builder for deriving a Rust [`Ident`] from a [`ProtoIdent`].
 ///
 /// The target [`RustIdentKind`] formats the base protobuf name first; `prefix`
-/// and `suffix` are concatenated verbatim around the formatted base; finally
-/// the combined string is validated and keyword-escaped into a Rust [`Ident`].
+/// and `suffix` are concatenated directly around the formatted base without
+/// case conversion or automatic `_` insertion; finally the combined string is
+/// validated and keyword-escaped into a Rust [`Ident`].
 #[derive(Debug, Clone, Copy)]
 pub struct IdentBuilder<'a> {
     proto: &'a ProtoIdent,
@@ -240,12 +249,20 @@ pub struct IdentBuilder<'a> {
 
 impl<'a> IdentBuilder<'a> {
     /// Prepend `prefix` verbatim after target-context casing.
+    ///
+    /// `prefix` is **not** case-converted and no `_` separator is inserted
+    /// automatically; pass the exact spelling and any separator needed (for
+    /// example `"clear_"` or `"FIELD_"`).
     pub const fn with_prefix(mut self, prefix: &'a str) -> Self {
         self.prefix = prefix;
         self
     }
 
     /// Append `suffix` verbatim after target-context casing.
+    ///
+    /// `suffix` is **not** case-converted and no `_` separator is inserted
+    /// automatically; pass the exact spelling and any separator needed (for
+    /// example `"_mut"` or `"Server"`).
     pub const fn with_suffix(mut self, suffix: &'a str) -> Self {
         self.suffix = suffix;
         self
