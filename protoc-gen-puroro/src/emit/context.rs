@@ -10,9 +10,13 @@ use ::proc_macro2::Ident;
 
 /// FileSet-wide emission context shared across every file, message, and field.
 pub(crate) struct EmitContext<'a> {
+    /// Boxed vs. inlined storage plan for every singular message field in the `FileSet`.
     pub(crate) storage: MessageStoragePlan<'a>,
+    /// Transitive `LEGACY_REQUIRED` reachability plan across the `FileSet`.
     pub(crate) required: RequiredFieldsPlan<'a>,
+    /// Tonic client/server stub emission options (`None` disables tonic stubs).
     pub(crate) tonic: Option<TonicEmitOptions>,
+    /// Whether to emit companion `puroro-rpc` (`{service}_rpc`) modules.
     pub(crate) emit_rpc: bool,
 }
 
@@ -47,12 +51,20 @@ impl<'a> EmitContext<'a> {
 
 /// Per-message emission context shared between message and field emitters.
 pub(super) struct MessageEmitContext<'ctx, 'a> {
+    /// FileSet-wide emission context.
     pub(super) global: &'ctx EmitContext<'a>,
+    /// Resolved message currently being emitted.
     pub(super) message: &'a Message<'a>,
+    /// Planned fields, oneofs, presence/SSO bits, and unknown-field policy.
     pub(super) field_plan: MessageFieldPlan<'a>,
+    /// Rust struct ident — e.g. `Task`.
     pub(super) type_name: Ident,
+    /// Snake-case companion module ident — e.g. `task`.
     pub(super) companion: Ident,
+    /// Backing fields-struct ident — e.g. `TaskFields`.
     pub(super) fields_name: Ident,
+    /// Stringified `type_name` used to build slot type-alias names.
     pub(super) type_name_str: String,
+    /// Baked `MAY_HAVE_REQUIRED` flag for this message.
     pub(super) may_have_required: bool,
 }
