@@ -339,15 +339,26 @@ fn emit_oneof<'a>(o: &PlannedOneof<'a>, ctx: &MessageEmitContext<'_, 'a>) -> Res
 }
 
 fn emit_field<'a>(field: &PlannedField<'a>, ctx: &MessageEmitContext<'_, 'a>) -> Result<FieldEmit> {
-    let name_ident = field.name().to_ident(RustIdentKind::Field)?;
     Ok(match field.kind() {
-        FieldKind::Map { .. } => FieldEmit::Map(Box::new(emit_map(field, name_ident, ctx)?)),
-        FieldKind::Repeated { .. } => {
-            FieldEmit::Repeated(Box::new(emit_repeated(field, name_ident, ctx)?))
+        FieldKind::Map { key, value } => {
+            FieldEmit::Map(Box::new(emit_map(field, key, value, ctx)?))
         }
-        FieldKind::Singular { .. } => {
-            FieldEmit::Singular(Box::new(emit_scalar(field, name_ident, ctx)?))
+        FieldKind::Repeated { wire, encoding } => {
+            FieldEmit::Repeated(Box::new(emit_repeated(field, wire, *encoding, ctx)?))
         }
+        FieldKind::Singular {
+            wire,
+            presence,
+            layout,
+            custom_default,
+        } => FieldEmit::Singular(Box::new(emit_scalar(
+            field,
+            wire,
+            presence,
+            layout,
+            custom_default.as_ref(),
+            ctx,
+        )?)),
     })
 }
 
@@ -409,15 +420,11 @@ fn emit_oneof_variant<'a>(
 
 fn emit_repeated<'a>(
     field: &PlannedField<'a>,
-    name_ident: Ident,
+    wire: &WireTypeKind<'a>,
+    encoding: RepeatedEncodingKind,
     ctx: &MessageEmitContext<'_, 'a>,
 ) -> Result<RepeatedEmit> {
-    let FieldKind::Repeated { wire, encoding } = field.kind() else {
-        return Err(Error::internal(format!(
-            "field `{}` is not repeated",
-            field.name()
-        )));
-    };
+    let name_ident = field.name().to_ident(RustIdentKind::Field)?;
     let name = field.name();
     let field_const = field.field_const();
     let number = field.number();
@@ -456,15 +463,11 @@ fn emit_repeated<'a>(
 
 fn emit_map<'a>(
     field: &PlannedField<'a>,
-    name_ident: Ident,
+    key: &WireTypeKind<'a>,
+    value: &WireTypeKind<'a>,
     ctx: &MessageEmitContext<'_, 'a>,
 ) -> Result<MapEmit> {
-    let FieldKind::Map { key, value } = field.kind() else {
-        return Err(Error::internal(format!(
-            "field `{}` is not a map",
-            field.name()
-        )));
-    };
+    let name_ident = field.name().to_ident(RustIdentKind::Field)?;
     let name = field.name();
     let field_const = field.field_const();
     let number = field.number();
@@ -495,30 +498,17 @@ fn emit_map<'a>(
 
 fn emit_scalar<'a>(
     field: &PlannedField<'a>,
-    name_ident: Ident,
+    wire: &WireTypeKind<'a>,
+    presence: &PlannedPresence,
+    layout: &PlannedLayout,
+    custom_default: Option<&CustomDefault>,
     ctx: &MessageEmitContext<'_, 'a>,
 ) -> Result<ScalarEmit> {
+    let name_ident = field.name().to_ident(RustIdentKind::Field)?;
     let companion = &ctx.companion;
-    let FieldKind::Singular {
-        wire,
-        presence:
-            presence @ (PlannedPresence::Implicit
-            | PlannedPresence::Explicit { .. }
-            | PlannedPresence::LegacyRequired { .. }
-            | PlannedPresence::Message),
-        layout,
-        custom_default,
-    } = field.kind()
-    else {
-        return Err(Error::internal(format!(
-            "emit_scalar on oneof or non-singular field `{}`",
-            field.name()
-        )));
-    };
     let name = field.name();
     let field_const = field.field_const();
     let number = field.number();
-    let custom_default = custom_default.as_ref();
     let is_required = matches!(presence, PlannedPresence::LegacyRequired { .. })
         || (matches!(presence, PlannedPresence::Message) && field.field().is_legacy_required());
     if wire.is_group() && field.child_parse() == ResolvedChildParse::Lazy {
@@ -549,7 +539,12 @@ fn emit_scalar<'a>(
             )
         }
         PlannedPresence::Message => (parse_quote! { ::puroro_rt::Message }, None),
-        PlannedPresence::Oneof => unreachable!("rejected above"),
+        PlannedPresence::Oneof => {
+            return Err(Error::internal(format!(
+                "emit_scalar on oneof field `{}`",
+                field.name()
+            )));
+        }
     };
 
     let plan = plan_singular(
