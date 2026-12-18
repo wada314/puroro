@@ -12,7 +12,7 @@ use super::field_emit::{
 use super::oneof::{self, OneofEmit};
 use crate::descriptor::{Comments, UnknownFieldsPolicy};
 use crate::error::Result;
-use crate::field_kind::{MessageFieldPlan, bit_array_byte_len};
+use crate::field_kind::{MessageFieldPlan, RequiredFieldsPlan, bit_array_byte_len};
 use crate::module_tree::nested_root_alias;
 use crate::proto_ident::{ProtoIdent, RustIdentKind};
 use ::proc_macro2::{Ident, TokenStream};
@@ -28,8 +28,11 @@ pub(super) struct RenderedMessageItems {
 /// Render the message struct (parent) and companion (`FIELD_*`, defaults, oneofs).
 ///
 /// `full_name` is the protobuf type name without a leading `.` (`example.Task`).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_items(
     field_plan: &MessageFieldPlan<'_>,
+    required: &RequiredFieldsPlan,
+    may_have_required: bool,
     name: &Ident,
     message_name: &ProtoIdent,
     companion: &Ident,
@@ -39,7 +42,7 @@ pub(super) fn render_items(
     let fields = field_plan
         .members()
         .iter()
-        .map(|member| super::field_emit::emit_member(member, companion))
+        .map(|member| super::field_emit::emit_member(member, companion, required))
         .collect::<Result<Vec<_>>>()?;
     let bits_bytes = bit_array_byte_len(field_plan.bit_count());
     let bits_ty = quote! {
@@ -94,6 +97,7 @@ pub(super) fn render_items(
 
             const DEBUG_NAME: &'static str = #name_str;
             const FULL_NAME: &'static str = #full_name;
+            const MAY_HAVE_REQUIRED: bool = #may_have_required;
 
             fn empty_bits() -> Self::Bits {
                 ::bitvec::array::BitArray::ZERO
@@ -728,14 +732,25 @@ fn render_singular_accessors(
             .proto_name
             .with_prefix("set_")
             .to_ident(RustIdentKind::Method)?;
+        let setter = if field.is_lazy {
+            quote! {
+                pub fn #set_name(&mut self, src: impl ::core::convert::Into<#mut_target>) {
+                    *self.#name_mut() = src.into();
+                }
+            }
+        } else {
+            quote! {
+                pub fn #set_name(&mut self, src: #mut_target) {
+                    *self.#name_mut() = src;
+                }
+            }
+        };
         let mutator = quote! {
             pub fn #name_mut(&mut self) -> &mut #mut_target {
                 #get_mut.get_mut()
             }
 
-            pub fn #set_name(&mut self, src: #mut_target) {
-                *self.#name_mut() = src;
-            }
+            #setter
 
             pub fn #clear_name(&mut self) {
                 #clear.clear();
@@ -801,23 +816,102 @@ fn render_merge_arms(fields: &[FieldEmit], companion: &Ident) -> Vec<TokenStream
 }
 
 fn render_validate(fields: &[FieldEmit], companion: &Ident) -> Option<TokenStream> {
-    let required: Vec<_> = fields
-        .iter()
-        .filter_map(|f| match f {
-            FieldEmit::Singular(f) if f.required => {
-                let slot = field_expr(companion, &f.field_const);
-                Some(quote! {
-                    #slot.validate_required(common)?;
-                })
+    let mut stmts = Vec::new();
+    for field in fields {
+        match field {
+            FieldEmit::Singular(f) => {
+                if f.required {
+                    let slot = field_expr(companion, &f.field_const);
+                    stmts.push(quote! {
+                        #slot.validate_required(common)?;
+                    });
+                }
+                if f.validate_nested {
+                    let slot = field_expr(companion, &f.field_const);
+                    if f.is_lazy {
+                        stmts.push(quote! {
+                            if let ::core::option::Option::Some(child) = #slot.bind(common).get() {
+                                child.validate()?;
+                            }
+                        });
+                    } else {
+                        stmts.push(quote! {
+                            if let ::core::option::Option::Some(child) = #slot.bind(common).get() {
+                                ::puroro::Message::validate(child)?;
+                            }
+                        });
+                    }
+                }
             }
-            _ => None,
-        })
-        .collect();
-    if required.is_empty() {
+            FieldEmit::Repeated(f) => {
+                if f.validate_nested {
+                    let slot = field_expr(companion, &f.field_const);
+                    stmts.push(quote! {
+                        for child in #slot.as_slice() {
+                            ::puroro::Message::validate(child)?;
+                        }
+                    });
+                }
+            }
+            FieldEmit::Map(f) => {
+                if f.validate_nested {
+                    let slot = field_expr(companion, &f.field_const);
+                    stmts.push(quote! {
+                        for child in #slot.values() {
+                            ::puroro::Message::validate(child)?;
+                        }
+                    });
+                }
+            }
+            FieldEmit::Oneof(o) => {
+                let validated_variants: Vec<_> =
+                    o.variants.iter().filter(|v| v.validate_nested).collect();
+                if validated_variants.is_empty() {
+                    continue;
+                }
+                let oneof_name = &o.name;
+                let shape_name = &o.shape_name;
+                if validated_variants.len() == 1 && o.variants.len() > 1 {
+                    let vn = &validated_variants[0].variant_name;
+                    stmts.push(quote! {
+                        if let ::core::option::Option::Some(storage) = self.#oneof_name.as_ref()
+                            && let #companion::#shape_name::#vn(child) = ::puroro_rt::OneofGroup::to_ref(storage, common)
+                        {
+                            ::puroro::Message::validate(child)?;
+                        }
+                    });
+                } else {
+                    let arms: Vec<_> = validated_variants
+                        .iter()
+                        .map(|v| {
+                            let vn = &v.variant_name;
+                            quote! {
+                                #companion::#shape_name::#vn(child) => ::puroro::Message::validate(child)?,
+                            }
+                        })
+                        .collect();
+                    let wildcard = if validated_variants.len() < o.variants.len() {
+                        quote! { _ => {} }
+                    } else {
+                        quote! {}
+                    };
+                    stmts.push(quote! {
+                        if let ::core::option::Option::Some(storage) = self.#oneof_name.as_ref() {
+                            match ::puroro_rt::OneofGroup::to_ref(storage, common) {
+                                #(#arms)*
+                                #wildcard
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    }
+    if stmts.is_empty() {
         None
     } else {
         Some(quote! {
-            #(#required)*
+            #(#stmts)*
             ::core::result::Result::Ok(())
         })
     }
@@ -830,7 +924,7 @@ fn record_validate_method(body: Option<&TokenStream>) -> TokenStream {
     quote! {
         fn validate(
             &self,
-            common: &::puroro_rt::MessageCommon<Self::Bits, A, Self::Unknown>,
+            #[allow(unused_variables)] common: &::puroro_rt::MessageCommon<Self::Bits, A, Self::Unknown>,
         ) -> ::core::result::Result<(), ::puroro::DecodeError> {
             #body
         }

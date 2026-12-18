@@ -1,0 +1,22 @@
+syntax = "proto2";
+
+package lazy_field;
+
+import "puroro/options.proto";
+
+message RequiredLeaf {
+  required string key = 1;
+  optional int32 note = 2;
+}
+
+message RequiredWrapper {
+  optional RequiredLeaf inner = 1 [(puroro.child_parse) = CHILD_PARSE_LAZY];
+}
+
+message RequiredLazyHolder {
+  required RequiredLeaf boxed_req = 1 [(puroro.child_parse) = CHILD_PARSE_LAZY];
+  required RequiredLeaf inline_req = 2 [
+    (puroro.child_parse) = CHILD_PARSE_LAZY,
+    (puroro.message_layout) = MESSAGE_LAYOUT_INLINE
+  ];
+}

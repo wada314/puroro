@@ -7,10 +7,12 @@
 //! Mapping table: [IMPLEMENTATION.md §8](../../IMPLEMENTATION.md#8-proto-field--catalog-mapping).
 
 mod plan;
+mod required;
 mod storage;
 mod tarjan;
 
 pub use plan::{MessageFieldPlan, MessageMember, PlannedField, PlannedOneof, plan_fields};
+pub use required::{RequiredFieldsPlan, plan_may_have_required};
 pub use storage::{MessageStoragePlan, plan_message_storage};
 
 use crate::default_value::CustomDefault;

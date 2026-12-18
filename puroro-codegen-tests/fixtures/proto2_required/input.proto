@@ -15,3 +15,13 @@ message RequiredOwner {
   required Address addr = 3;
   required Point pos = 4;
 }
+
+message TransitiveOuter {
+  optional RequiredOwner opt_child = 1;
+  repeated RequiredOwner list = 2;
+  map<string, RequiredOwner> by_key = 3;
+  oneof choice {
+    RequiredOwner oneof_child = 4;
+    int32 tag = 5;
+  }
+}

@@ -7,7 +7,7 @@
 
 use crate::descriptor::{ProtoFqn, UnknownFieldsPolicy};
 use crate::error::{Error, Result};
-use crate::field_kind::{MessageStoragePlan, plan_fields};
+use crate::field_kind::{MessageStoragePlan, RequiredFieldsPlan, plan_fields};
 use crate::module_tree::layout::RESERVED_ROOT_NAMES;
 use crate::module_tree::{
     ModuleForest, ModuleNode, ModuleOrigin, nested_root_alias, type_name_to_module_ident,
@@ -115,13 +115,20 @@ pub(crate) struct TonicEmitOptions {
     pub build_server: bool,
 }
 
-fn prepare_message(message: &Message<'_>, storage: &MessageStoragePlan) -> Result<PreparedMessage> {
+fn prepare_message(
+    message: &Message<'_>,
+    storage: &MessageStoragePlan,
+    required: &RequiredFieldsPlan,
+) -> Result<PreparedMessage> {
     let type_name = message.name().to_ident(RustIdentKind::Type)?;
     let module_name = type_name_to_module_ident(message.name())?;
     let field_plan = plan_fields(message, storage)?;
     let full_name = message.fqn().without_leading_dot();
+    let may_have_required = required.may_have_required(message);
     let rendered = message::render_items(
         &field_plan,
+        required,
+        may_have_required,
         &type_name,
         message.name(),
         &module_name,
@@ -136,7 +143,7 @@ fn prepare_message(message: &Message<'_>, storage: &MessageStoragePlan) -> Resul
     let nested = message
         .nested_messages()
         .filter(|m| !m.is_map_entry())
-        .map(|m| prepare_message(m, storage))
+        .map(|m| prepare_message(m, storage, required))
         .collect::<Result<Vec<_>>>()?;
 
     Ok(PreparedMessage {
@@ -158,6 +165,7 @@ fn prepare_enum(enumeration: &Enum<'_>) -> Result<PreparedEnum> {
 pub(crate) fn prepare_file(
     file: &File<'_>,
     storage: &MessageStoragePlan,
+    required: &RequiredFieldsPlan,
     tonic: Option<TonicEmitOptions>,
     emit_rpc: bool,
 ) -> Result<PreparedFile> {
@@ -198,7 +206,7 @@ pub(crate) fn prepare_file(
         enums: file.enums().map(prepare_enum).collect::<Result<Vec<_>>>()?,
         messages: file
             .messages()
-            .map(|m| prepare_message(m, storage))
+            .map(|m| prepare_message(m, storage, required))
             .collect::<Result<Vec<_>>>()?,
         service_items,
     })

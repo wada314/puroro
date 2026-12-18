@@ -17,6 +17,7 @@ pub mod decode;
 pub(crate) mod defaults;
 pub mod encode;
 pub(crate) mod fields;
+mod lazy;
 pub mod message_encode;
 pub mod message_merge;
 pub mod message_record;

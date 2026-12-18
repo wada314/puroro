@@ -11,6 +11,7 @@
 //!
 //! - [`Message`] — encode / decode / merge / validate / unknown fields /
 //!   [`Message::FULL_NAME`]
+//! - [`Lazy`] — field-level deferred parsing wrapper for `(puroro.child_parse) = LAZY`
 //! - [`Optional`] / [`HasDefault`] — explicit-presence singular accessors
 //! - [`StringMut`] / [`BytesMut`] — singular `string` / `bytes` mutators
 //! - [`MapRef`] / [`MapMut`], [`RepeatedContainerMut`] / [`RepeatedStringMut`] /
@@ -53,6 +54,7 @@
 
 mod bytes_mut;
 pub mod error;
+pub mod lazy;
 pub mod map;
 pub mod message;
 pub mod oneof;
@@ -70,6 +72,7 @@ pub mod wire_type;
 pub use ::unmanaged::String;
 pub use bytes_mut::BytesMut;
 pub use error::DecodeError;
+pub use lazy::Lazy;
 pub use map::{MapMut, MapRef};
 pub use message::{Message, RECURSION_LIMIT};
 pub use oneof::{OneofView, OneofViewMut};

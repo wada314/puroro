@@ -1,12 +1,21 @@
-//! proto2 `required` → `LegacyRequired` / boxed message `validate()`.
+//! proto2 `required` → `LegacyRequired` / boxed message `validate()` + transitive `MAY_HAVE_REQUIRED`.
 
-use crate::proto2_required::RequiredOwner;
-use ::puroro::{BytesMut, DecodeError, Message};
+use crate::proto2_required::{Address, Point, RequiredOwner, TransitiveOuter};
+use ::allocator_api2::alloc::Global;
+use ::puroro::{BytesMut, DecodeError, MapMut, Message};
 
 fn set_all_required(msg: &mut RequiredOwner) {
     msg.owner_mut().set(b"alice");
     let _ = msg.addr_mut();
     let _ = msg.pos_mut();
+}
+
+#[test]
+fn may_have_required_constants_reflect_reachability() {
+    assert!(!Point::<Global>::MAY_HAVE_REQUIRED);
+    assert!(!Address::<Global>::MAY_HAVE_REQUIRED);
+    assert!(RequiredOwner::<Global>::MAY_HAVE_REQUIRED);
+    assert!(TransitiveOuter::<Global>::MAY_HAVE_REQUIRED);
 }
 
 #[test]
@@ -87,4 +96,66 @@ fn inlined_required_message_unset_fails_validate() {
         msg.validate(),
         Err(DecodeError::MissingRequiredField { field_number: 4 })
     ));
+}
+
+#[test]
+fn transitive_validate_checks_singular_repeated_map_and_oneof_when_present() {
+    // Empty outer passes: unset optional/repeated/map/oneof children do not fail validate().
+    let mut outer = TransitiveOuter::new();
+    outer.validate().expect("unset transitive children pass");
+
+    // 1. Optional child missing required `addr` (field 3).
+    {
+        let child = outer.opt_child_mut();
+        child.owner_mut().set(b"alice");
+        let _ = child.pos_mut();
+    }
+    assert_eq!(
+        outer.validate(),
+        Err(DecodeError::MissingRequiredField { field_number: 3 })
+    );
+    let _ = outer.opt_child_mut().addr_mut();
+    outer.validate().expect("valid opt_child");
+
+    // 2. Repeated element missing `pos` (field 4).
+    let mut bad_elem = RequiredOwner::new();
+    bad_elem.owner_mut().set(b"bob");
+    let _ = bad_elem.addr_mut();
+    outer.list_mut().push(bad_elem);
+    assert_eq!(
+        outer.validate(),
+        Err(DecodeError::MissingRequiredField { field_number: 4 })
+    );
+    let _ = outer.list_mut().last_mut().unwrap().pos_mut();
+    outer.validate().expect("valid repeated list");
+
+    // 3. Map value missing `owner` (field 1). (proto2 map<string, ...> key view is &[u8])
+    let bad_val = RequiredOwner::new();
+    *outer.by_key_mut().entry_mut(b"k".as_slice()) = bad_val;
+    assert_eq!(
+        outer.validate(),
+        Err(DecodeError::MissingRequiredField { field_number: 1 })
+    );
+    {
+        let mut guard = outer.by_key_mut();
+        let mut val = guard.get_mut(b"k".as_slice()).unwrap();
+        set_all_required(&mut val);
+    }
+    outer.validate().expect("valid map entry");
+
+    // 4. Oneof non-message variant passes; message variant missing `addr` fails.
+    *outer.tag_mut() = 99;
+    outer.validate().expect("scalar oneof variant passes");
+
+    {
+        let oneof_child = outer.oneof_child_mut();
+        oneof_child.owner_mut().set(b"carol");
+        let _ = oneof_child.pos_mut();
+    }
+    assert_eq!(
+        outer.validate(),
+        Err(DecodeError::MissingRequiredField { field_number: 3 })
+    );
+    let _ = outer.oneof_child_mut().addr_mut();
+    outer.validate().expect("all transitive fields valid");
 }

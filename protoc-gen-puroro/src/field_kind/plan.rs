@@ -37,8 +37,7 @@ pub struct PlannedField<'a> {
     /// e.g. `FIELD_TITLE`
     field_const: Ident,
     kind: FieldKind<'a>,
-    /// `(puroro.child_parse)` for this field (retained for upcoming field-level `Lazy<M>`).
-    #[allow(dead_code)]
+    /// Resolved `(puroro.child_parse)` policy for this field.
     child_parse: ResolvedChildParse,
 }
 
@@ -87,7 +86,6 @@ impl<'a> PlannedField<'a> {
         &self.kind
     }
 
-    #[allow(dead_code)]
     pub fn child_parse(&self) -> ResolvedChildParse {
         self.child_parse
     }

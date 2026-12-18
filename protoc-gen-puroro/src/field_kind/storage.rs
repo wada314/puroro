@@ -49,7 +49,7 @@ pub fn plan_message_storage<'a>(file_set: &FileSet<'a>) -> MessageStoragePlan {
                 continue;
             };
             let same_scc = scc[idx] == scc[child_idx];
-            if decide_inline(field, child, same_scc) {
+            if decide_inline(owner, field, child, same_scc) {
                 plan.inline
                     .entry(owner.fqn().clone())
                     .or_default()
@@ -87,14 +87,25 @@ fn is_singular_message(field: &Field<'_>) -> bool {
         && matches!(field.type_ref(), TypeRef::Message(_))
 }
 
-fn decide_inline(field: &Field<'_>, child: &Message<'_>, same_scc: bool) -> bool {
+fn decide_inline(
+    owner: &Message<'_>,
+    field: &Field<'_>,
+    child: &Message<'_>,
+    same_scc: bool,
+) -> bool {
     if same_scc {
         return false;
     }
     match field.message_layout() {
         Some(MessageLayout::Boxed) => false,
         Some(MessageLayout::Inline) => true,
-        Some(MessageLayout::Unspecified) | None => auto_inline_child(child),
+        Some(MessageLayout::Unspecified) | None => {
+            if super::resolve_child_parse(owner, field) == super::ResolvedChildParse::Lazy {
+                false
+            } else {
+                auto_inline_child(child)
+            }
+        }
     }
 }
 
@@ -392,5 +403,45 @@ mod tests {
         let storage = plan_message_storage(&set);
         assert!(!storage.is_inline(message(&set, "A"), 1));
         assert!(!storage.is_inline(message(&set, "B"), 1));
+    }
+
+    #[test]
+    fn lazy_tiny_child_defaults_to_boxed_unless_inline_hint_set() {
+        use crate::descriptor::ChildParse;
+
+        let arena = Arena::new();
+        let tiny_child = MessageDesc {
+            fields: vec![desc::field("x", 1, FieldType::Int32)],
+            ..desc::message("Tiny")
+        };
+        let parent = MessageDesc {
+            fields: vec![
+                FieldDesc {
+                    child_parse: Some(ChildParse::Lazy),
+                    ..msg_field("lazy_default", 1, ".example.Tiny")
+                },
+                FieldDesc {
+                    child_parse: Some(ChildParse::Lazy),
+                    message_layout: Some(MessageLayout::Inline),
+                    ..msg_field("lazy_inline", 2, ".example.Tiny")
+                },
+                FieldDesc {
+                    child_parse: Some(ChildParse::Lazy),
+                    message_layout: Some(MessageLayout::Inline),
+                    ..msg_field("lazy_self_cycle", 3, ".example.Parent")
+                },
+                msg_field("eager_tiny", 4, ".example.Tiny"),
+            ],
+            nested_messages: vec![],
+            ..desc::message("Parent")
+        };
+        let files = [proto3_file(vec![tiny_child, parent])];
+        let set = resolve(&arena, &files).unwrap();
+        let storage = plan_message_storage(&set);
+        let p = message(&set, "Parent");
+        assert!(!storage.is_inline(p, 1));
+        assert!(storage.is_inline(p, 2));
+        assert!(!storage.is_inline(p, 3));
+        assert!(storage.is_inline(p, 4));
     }
 }
