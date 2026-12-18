@@ -5,14 +5,15 @@
 //! `BitPacked`), real oneof groups, and maps (legal keys × Copy scalar /
 //! bool values).
 
+use super::context::MessageEmitContext;
 use super::docs;
 use super::field_emit::{
     FieldEmit, GetterShape, MapEmit, RepeatedAccessorStyle, RepeatedEmit, ScalarEmit,
 };
 use super::oneof::{self, OneofEmit};
-use crate::descriptor::{Comments, UnknownFieldsPolicy};
+use crate::descriptor::UnknownFieldsPolicy;
 use crate::error::Result;
-use crate::field_kind::{MessageFieldPlan, RequiredFieldsPlan, bit_array_byte_len};
+use crate::field_kind::bit_array_byte_len;
 use crate::module_tree::nested_root_alias;
 use crate::proto_ident::{ProtoIdent, RustIdentKind};
 use ::proc_macro2::{Ident, TokenStream};
@@ -26,41 +27,33 @@ pub(super) struct RenderedMessageItems {
 }
 
 /// Render the message struct (parent) and companion (`FIELD_*`, defaults, oneofs).
-///
-/// `full_name` is the protobuf type name without a leading `.` (`example.Task`).
-#[allow(clippy::too_many_arguments)]
-pub(super) fn render_items(
-    field_plan: &MessageFieldPlan<'_>,
-    required: &RequiredFieldsPlan,
-    may_have_required: bool,
-    name: &Ident,
-    message_name: &ProtoIdent,
-    companion: &Ident,
-    full_name: &str,
-    comments: &Comments,
-) -> Result<RenderedMessageItems> {
+pub(super) fn render_items(ctx: &MessageEmitContext<'_>) -> Result<RenderedMessageItems> {
+    let field_plan = ctx.field_plan();
+    let name = ctx.type_name();
+    let companion = ctx.companion();
+    let fields_name = ctx.fields_name();
+    let name_str = ctx.proto_name_str();
+    let full_name = ctx.full_name();
+    let may_have_required = ctx.may_have_required();
+    let comments = ctx.comments();
+
     let fields = field_plan
         .members()
         .iter()
-        .map(|member| super::field_emit::emit_member(member, companion, required))
+        .map(|member| super::field_emit::emit_member(member, ctx))
         .collect::<Result<Vec<_>>>()?;
     let bits_bytes = bit_array_byte_len(field_plan.bit_count());
     let bits_ty = quote! {
         ::bitvec::array::BitArray<[u8; #bits_bytes], ::bitvec::order::Lsb0>
     };
     let unknown_ty = super::unknown_store_ty(field_plan.unknown_fields());
-    let fields_name = message_name
-        .with_suffix("Fields")
-        .to_ident(RustIdentKind::Type)?;
-    let name_str = message_name.as_str();
-    let type_name_str = name.to_string();
 
     let bit_consts = render_bit_consts(&fields);
     let field_consts = render_field_consts(&fields);
     let defaults_module = render_defaults_module(&fields);
-    let slot_aliases = render_slot_aliases(&fields, &type_name_str, companion)?;
-    let struct_fields = render_struct_fields(&fields, &type_name_str)?;
-    let has_slot_impls = render_has_slot_impls(&fields, &fields_name, companion, &type_name_str)?;
+    let slot_aliases = render_slot_aliases(&fields, ctx)?;
+    let struct_fields = render_struct_fields(&fields, ctx)?;
+    let has_slot_impls = render_has_slot_impls(&fields, ctx)?;
     let new_in_fields = render_new_in_fields(&fields);
     let visit_shared = render_visit_calls(&fields, VisitKind::Shared);
     let visit_pair = render_visit_calls(&fields, VisitKind::Pair);
@@ -318,9 +311,10 @@ fn slot_applied(message_type_name: &str, field: &FieldEmit) -> Result<TokenStrea
 /// One catalog type per slot. The struct and `HasField` name this alias.
 fn render_slot_aliases(
     fields: &[FieldEmit],
-    message_type_name: &str,
-    companion: &Ident,
+    ctx: &MessageEmitContext<'_>,
 ) -> Result<Vec<TokenStream>> {
+    let message_type_name = ctx.type_name_str();
+    let companion = ctx.companion();
     fields
         .iter()
         .map(|field| {
@@ -333,7 +327,11 @@ fn render_slot_aliases(
         .collect()
 }
 
-fn render_struct_fields(fields: &[FieldEmit], message_type_name: &str) -> Result<Vec<TokenStream>> {
+fn render_struct_fields(
+    fields: &[FieldEmit],
+    ctx: &MessageEmitContext<'_>,
+) -> Result<Vec<TokenStream>> {
+    let message_type_name = ctx.type_name_str();
     fields
         .iter()
         .map(|field| {
@@ -346,10 +344,11 @@ fn render_struct_fields(fields: &[FieldEmit], message_type_name: &str) -> Result
 
 fn render_has_slot_impls(
     fields: &[FieldEmit],
-    fields_name: &Ident,
-    companion: &Ident,
-    message_type_name: &str,
+    ctx: &MessageEmitContext<'_>,
 ) -> Result<Vec<TokenStream>> {
+    let fields_name = ctx.fields_name();
+    let companion = ctx.companion();
+    let message_type_name = ctx.type_name_str();
     let mut impls = Vec::new();
     for field in fields {
         match field {

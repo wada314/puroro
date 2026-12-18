@@ -24,7 +24,7 @@ impl RequiredFieldsPlan {
 /// then propagates backward along `parent -> child` message references (singular,
 /// oneof, repeated, and map value edges) using BFS so cyclic schemas terminate.
 pub fn plan_may_have_required(file_set: &FileSet<'_>) -> RequiredFieldsPlan {
-    let messages = collect_messages(file_set);
+    let messages = super::collect_messages(file_set);
     let n = messages.len();
     let mut index_by_fqn = HashMap::with_capacity(n);
     for (i, msg) in messages.iter().enumerate() {
@@ -78,24 +78,6 @@ pub fn plan_may_have_required(file_set: &FileSet<'_>) -> RequiredFieldsPlan {
         .collect();
 
     RequiredFieldsPlan { may_have_required }
-}
-
-fn collect_messages<'a>(file_set: &FileSet<'a>) -> Vec<&'a Message<'a>> {
-    let mut out = Vec::new();
-    fn walk<'a>(m: &'a Message<'a>, out: &mut Vec<&'a Message<'a>>) {
-        if !m.is_map_entry() {
-            out.push(m);
-        }
-        for nested in m.nested_messages() {
-            walk(nested, out);
-        }
-    }
-    for file in file_set.files() {
-        for m in file.messages() {
-            walk(m, &mut out);
-        }
-    }
-    out
 }
 
 #[cfg(test)]

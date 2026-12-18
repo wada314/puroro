@@ -4,6 +4,7 @@
 //! `quote!` inputs. Rendering those inputs into items lives in
 //! [`super::message`].
 
+use super::context::MessageEmitContext;
 use super::defaults;
 use super::docs;
 use super::oneof::{OneofEmit, OneofVariantEmit};
@@ -13,8 +14,7 @@ use crate::descriptor::features::EnumType;
 use crate::error::{Error, Result};
 use crate::field_kind::{
     FieldKind, MessageMember, PlannedField, PlannedLayout, PlannedOneof, PlannedPresence,
-    RepeatedEncodingKind, RequiredFieldsPlan, ResolvedChildParse, StringCatalogMarker,
-    WireTypeKind,
+    RepeatedEncodingKind, ResolvedChildParse, StringCatalogMarker, WireTypeKind,
 };
 use crate::proto_ident::{ProtoIdent, RustIdentKind};
 use ::proc_macro2::{Ident, TokenStream};
@@ -292,16 +292,15 @@ impl FieldEmit {
 
 pub(super) fn emit_member(
     member: &MessageMember<'_>,
-    companion: &Ident,
-    required: &RequiredFieldsPlan,
+    ctx: &MessageEmitContext<'_>,
 ) -> Result<FieldEmit> {
     match member {
-        MessageMember::Oneof(o) => Ok(FieldEmit::Oneof(Box::new(emit_oneof(o, required)?))),
-        MessageMember::Field(field) => emit_field(field, companion, required),
+        MessageMember::Oneof(o) => Ok(FieldEmit::Oneof(Box::new(emit_oneof(o, ctx)?))),
+        MessageMember::Field(field) => emit_field(field, ctx),
     }
 }
 
-fn emit_oneof(o: &PlannedOneof<'_>, required: &RequiredFieldsPlan) -> Result<OneofEmit> {
+fn emit_oneof(o: &PlannedOneof<'_>, ctx: &MessageEmitContext<'_>) -> Result<OneofEmit> {
     let name = o.name().to_ident(RustIdentKind::Field)?;
     let mod_name = o.name().to_ident(RustIdentKind::Module)?;
     if o.variants().is_empty() {
@@ -314,7 +313,7 @@ fn emit_oneof(o: &PlannedOneof<'_>, required: &RequiredFieldsPlan) -> Result<One
         .variants()
         .iter()
         .enumerate()
-        .map(|(i, field)| emit_oneof_variant(field, i, required))
+        .map(|(i, field)| emit_oneof_variant(field, i, ctx))
         .collect::<Result<Vec<_>>>()?;
     let shape_name = o.name().to_ident(RustIdentKind::Type)?;
     let value_name = o
@@ -339,27 +338,23 @@ fn emit_oneof(o: &PlannedOneof<'_>, required: &RequiredFieldsPlan) -> Result<One
     })
 }
 
-fn emit_field(
-    field: &PlannedField<'_>,
-    companion: &Ident,
-    required: &RequiredFieldsPlan,
-) -> Result<FieldEmit> {
+fn emit_field(field: &PlannedField<'_>, ctx: &MessageEmitContext<'_>) -> Result<FieldEmit> {
     let name_ident = field.name().to_ident(RustIdentKind::Field)?;
     Ok(match field.kind() {
-        FieldKind::Map { .. } => FieldEmit::Map(Box::new(emit_map(field, name_ident, required)?)),
+        FieldKind::Map { .. } => FieldEmit::Map(Box::new(emit_map(field, name_ident, ctx)?)),
         FieldKind::Repeated { .. } => {
-            FieldEmit::Repeated(Box::new(emit_repeated(field, name_ident, required)?))
+            FieldEmit::Repeated(Box::new(emit_repeated(field, name_ident, ctx)?))
         }
-        FieldKind::Singular { .. } => FieldEmit::Singular(Box::new(emit_scalar(
-            field, name_ident, companion, required,
-        )?)),
+        FieldKind::Singular { .. } => {
+            FieldEmit::Singular(Box::new(emit_scalar(field, name_ident, ctx)?))
+        }
     })
 }
 
 fn emit_oneof_variant(
     field: &PlannedField<'_>,
     index: usize,
-    required: &RequiredFieldsPlan,
+    ctx: &MessageEmitContext<'_>,
 ) -> Result<OneofVariantEmit> {
     let name = field.name().to_ident(RustIdentKind::Method)?;
     let FieldKind::Singular {
@@ -384,7 +379,7 @@ fn emit_oneof_variant(
     )?;
     let validate_nested = wire
         .as_nested_message()
-        .is_some_and(|m| required.may_have_required(m));
+        .is_some_and(|m| ctx.child_may_have_required(m));
     let variant_name = field.name().to_ident(RustIdentKind::Type)?;
     let field_alias = field
         .name()
@@ -415,7 +410,7 @@ fn emit_oneof_variant(
 fn emit_repeated(
     field: &PlannedField<'_>,
     name_ident: Ident,
-    required: &RequiredFieldsPlan,
+    ctx: &MessageEmitContext<'_>,
 ) -> Result<RepeatedEmit> {
     let FieldKind::Repeated { wire, encoding } = field.kind() else {
         return Err(Error::internal(format!(
@@ -443,7 +438,7 @@ fn emit_repeated(
     let slice_elem_ty = catalog.views.slice_elem;
     let validate_nested = wire
         .as_nested_message()
-        .is_some_and(|m| required.may_have_required(m));
+        .is_some_and(|m| ctx.child_may_have_required(m));
 
     Ok(RepeatedEmit {
         name: name_ident,
@@ -462,7 +457,7 @@ fn emit_repeated(
 fn emit_map(
     field: &PlannedField<'_>,
     name_ident: Ident,
-    required: &RequiredFieldsPlan,
+    ctx: &MessageEmitContext<'_>,
 ) -> Result<MapEmit> {
     let FieldKind::Map { key, value } = field.kind() else {
         return Err(Error::internal(format!(
@@ -482,7 +477,7 @@ fn emit_map(
     let value_view = value_wire.views.map_value;
     let validate_nested = value
         .as_nested_message()
-        .is_some_and(|m| required.may_have_required(m));
+        .is_some_and(|m| ctx.child_may_have_required(m));
     Ok(MapEmit {
         name: name_ident,
         proto_name: name.clone(),
@@ -501,9 +496,9 @@ fn emit_map(
 fn emit_scalar(
     field: &PlannedField<'_>,
     name_ident: Ident,
-    companion: &Ident,
-    required: &RequiredFieldsPlan,
+    ctx: &MessageEmitContext<'_>,
 ) -> Result<ScalarEmit> {
+    let companion = ctx.companion();
     let FieldKind::Singular {
         wire,
         presence:
@@ -536,7 +531,7 @@ fn emit_scalar(
         matches!(wire, WireTypeKind::Message(_)) && field.child_parse() == ResolvedChildParse::Lazy;
     let validate_nested = wire
         .as_nested_message()
-        .is_some_and(|m| required.may_have_required(m));
+        .is_some_and(|m| ctx.child_may_have_required(m));
     let (presence_ty, presence_bit) = match presence {
         PlannedPresence::Implicit => (parse_quote! { ::puroro_rt::Implicit }, None),
         PlannedPresence::Explicit { bit, bit_const } => {

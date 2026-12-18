@@ -31,7 +31,7 @@ impl MessageStoragePlan {
 /// = BOXED` is always honored; `INLINE` is ignored when illegal. Unspecified
 /// uses the auto-inline heuristic (1..=4 Copy scalar / enum fields on the child).
 pub fn plan_message_storage<'a>(file_set: &FileSet<'a>) -> MessageStoragePlan {
-    let messages = collect_messages(file_set);
+    let messages = super::collect_messages(file_set);
     let scc = scc_ids(&messages);
     let mut plan = MessageStoragePlan::default();
     for (idx, owner) in messages.iter().enumerate() {
@@ -58,24 +58,6 @@ pub fn plan_message_storage<'a>(file_set: &FileSet<'a>) -> MessageStoragePlan {
         }
     }
     plan
-}
-
-fn collect_messages<'a>(file_set: &FileSet<'a>) -> Vec<&'a Message<'a>> {
-    let mut out = Vec::new();
-    fn walk<'a>(m: &'a Message<'a>, out: &mut Vec<&'a Message<'a>>) {
-        if !m.is_map_entry() {
-            out.push(m);
-        }
-        for nested in m.nested_messages() {
-            walk(nested, out);
-        }
-    }
-    for file in file_set.files() {
-        for m in file.messages() {
-            walk(m, &mut out);
-        }
-    }
-    out
 }
 
 fn index_of<'a>(messages: &[&'a Message<'a>], target: &'a Message<'a>) -> Option<usize> {
@@ -192,7 +174,8 @@ fn scc_ids(messages: &[&Message<'_>]) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{collect_messages, index_of, plan_message_storage, scc_ids};
+    use super::super::collect_messages;
+    use super::{index_of, plan_message_storage, scc_ids};
     use crate::descriptor::test_helpers as desc;
     use crate::descriptor::{
         FieldDesc, FieldType, MessageDesc, MessageLayout, ProtoFile, ProtoFqn,

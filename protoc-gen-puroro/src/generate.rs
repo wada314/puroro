@@ -6,9 +6,8 @@
 
 use crate::descriptor::CodegenRequest;
 use crate::descriptor::features::Utf8Validation;
-use crate::emit::{TonicEmitOptions, generated_file_attrs, prepare_file};
+use crate::emit::{EmitContext, TonicEmitOptions, generated_file_attrs, prepare_file};
 use crate::error::{Error, Result};
-use crate::field_kind::{plan_may_have_required, plan_message_storage};
 use crate::module_tree::ModuleForest;
 use crate::module_tree::layout::{ModuleLayout, render};
 use crate::plugin_io::{CodeGeneratorResponse, ResponseFile, encode_file_descriptor_set};
@@ -276,9 +275,8 @@ pub fn generate(request: &CodegenRequest) -> Result<CodeGeneratorResponse> {
         .root_mut()
         .append_inner_attrs(generated_file_attrs(&targets)?);
 
-    let storage = plan_message_storage(&file_set);
-    let required = plan_may_have_required(&file_set);
     let tonic_emit = options.tonic_emit();
+    let emit_ctx = EmitContext::new(&file_set, tonic_emit, options.rpc);
     let mut emitted_tonic = false;
     let mut emitted_rpc = false;
     for file in &targets {
@@ -289,13 +287,7 @@ pub fn generate(request: &CodegenRequest) -> Result<CodeGeneratorResponse> {
         if options.rpc && has_services {
             emitted_rpc = true;
         }
-        forest.install_file(prepare_file(
-            file,
-            &storage,
-            &required,
-            tonic_emit,
-            options.rpc,
-        )?)?;
+        forest.install_file(prepare_file(file, &emit_ctx)?)?;
     }
 
     let file_descriptor_set = encode_file_descriptor_set(&request.proto_file_raw)?;

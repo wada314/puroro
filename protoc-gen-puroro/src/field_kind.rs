@@ -19,8 +19,27 @@ use crate::default_value::CustomDefault;
 use crate::descriptor::features::{EnumType, RepeatedFieldEncoding, Utf8Validation};
 use crate::error::Result;
 use crate::proto_ident::{ProtoIdent, RustIdentKind};
-use crate::resolved::{Enum, Field, Message, SingularPresence, TypeRef};
+use crate::resolved::{Enum, Field, FileSet, Message, SingularPresence, TypeRef};
 use ::syn::Ident;
+
+/// Collect every non-map-entry message across all files in `file_set`.
+pub(super) fn collect_messages<'a>(file_set: &FileSet<'a>) -> Vec<&'a Message<'a>> {
+    let mut out = Vec::new();
+    fn walk<'a>(m: &'a Message<'a>, out: &mut Vec<&'a Message<'a>>) {
+        if !m.is_map_entry() {
+            out.push(m);
+        }
+        for nested in m.nested_messages() {
+            walk(nested, out);
+        }
+    }
+    for file in file_set.files() {
+        for m in file.messages() {
+            walk(m, &mut out);
+        }
+    }
+    out
+}
 
 /// Catalog shape for one generated field (struct member or oneof variant).
 #[derive(Debug, Clone)]
