@@ -285,6 +285,7 @@ impl<A: Allocator + Clone> RecordFields<A> for TaskFields<A> {
 
     const DEBUG_NAME: &'static str = "Task";
     const FULL_NAME: &'static str = "example.Task";
+    const MAY_HAVE_REQUIRED: bool = true;
 
     fn empty_bits() -> Self::Bits {
         BitArray::ZERO

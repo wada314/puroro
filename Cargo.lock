@@ -153,6 +153,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ae3f5d315924270530207e2a68396c3cc547f6dca3fbdca317cfb1a51edb593"
 
 [[package]]
+name = "cached-pair"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0122eab69a5c7337de5b49ef84a93ed743dee836c33b5e84cc8bb231961f28a"
+
+[[package]]
 name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -846,6 +852,7 @@ version = "0.15.0"
 dependencies = [
  "allocator-api2",
  "bytes",
+ "cached-pair",
  "protobuf-core",
  "tonic",
  "unmanaged",
@@ -875,6 +882,7 @@ version = "0.0.0"
 dependencies = [
  "allocator-api2",
  "bitvec",
+ "bumpalo",
  "bytes",
  "futures",
  "protoc-gen-puroro",

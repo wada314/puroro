@@ -12,8 +12,15 @@ use ::allocator_api2::vec::Vec as AllocVec;
 use ::bytes::BufMut;
 use ::bytes::buf::UninitSlice;
 use ::core::cell::OnceCell;
-use ::core::ptr;
+use ::core::{mem, ptr};
 use ::hashbrown::{DefaultHashBuilder, HashMap};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct BodyLenKey {
+    ptr: *const (),
+    depth: usize,
+    size: usize,
+}
 
 /// Scratch state for one root encode (`encode` / equivalent).
 ///
@@ -26,8 +33,9 @@ use ::hashbrown::{DefaultHashBuilder, HashMap};
 /// the same allocator type as the caller passed to [`EncodeCtx::new_in`].
 #[derive(Debug)]
 pub struct EncodeCtx<A: Allocator = Global> {
-    /// `message as *const ()` → body wire length (no LEN prefix).
-    body_lens: OnceCell<HashMap<*const (), usize, DefaultHashBuilder, A>>,
+    /// `(message ptr, nesting depth, size_of::<M>())` → body wire length (no LEN prefix).
+    body_lens: OnceCell<HashMap<BodyLenKey, usize, DefaultHashBuilder, A>>,
+    depth: usize,
     alloc: A,
 }
 
@@ -54,8 +62,29 @@ impl<A: Allocator> EncodeCtx<A> {
     pub fn new_in(alloc: A) -> Self {
         Self {
             body_lens: OnceCell::new(),
+            depth: 0,
             alloc,
         }
+    }
+
+    #[inline]
+    pub(crate) fn with_nested<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        struct DepthGuard<'a, A: Allocator> {
+            ctx: &'a mut EncodeCtx<A>,
+            prev: usize,
+        }
+
+        impl<A: Allocator> Drop for DepthGuard<'_, A> {
+            #[inline]
+            fn drop(&mut self) {
+                self.ctx.depth = self.prev;
+            }
+        }
+
+        let prev = self.depth;
+        self.depth = prev + 1;
+        let guard = DepthGuard { ctx: self, prev };
+        f(guard.ctx)
     }
 
     /// Cached `message.encoded_len(self)`, inserting on miss.
@@ -64,11 +93,15 @@ impl<A: Allocator> EncodeCtx<A> {
     where
         A: Clone,
     {
-        let key = ptr::from_ref(message).cast::<()>();
+        let key = BodyLenKey {
+            ptr: ptr::from_ref(message).cast::<()>(),
+            depth: self.depth,
+            size: mem::size_of::<M>(),
+        };
         if let Some(&n) = self.body_lens.get().and_then(|m| m.get(&key)) {
             return n;
         }
-        let n = message.encoded_len(self);
+        let n = self.with_nested(|ctx| message.encoded_len(ctx));
         let alloc = self.alloc.clone();
         self.body_lens.get_or_init(|| {
             HashMap::with_capacity_and_hasher_in(32, DefaultHashBuilder::default(), alloc)
@@ -222,5 +255,132 @@ mod tests {
         // Second call hits the cache (still empty body).
         assert_eq!(ctx.body_len_for(&Empty), 0);
         assert!(ctx.body_lens.get().is_some());
+    }
+
+    #[test]
+    fn encode_ctx_distinguishes_inline_child_at_parent_address() {
+        use crate::fields::wire::encode_type::EncodeType;
+        use crate::fields::wire::proto_message::ProtoMessage;
+
+        struct Inner(u8);
+
+        impl MessageEncode for Inner {
+            fn encoded_len<CA: Allocator + Clone>(&self, _ctx: &mut EncodeCtx<CA>) -> usize {
+                2
+            }
+
+            fn encode_raw<CA: Allocator + Clone, B: BufMut>(
+                &self,
+                _ctx: &mut EncodeCtx<CA>,
+                buf: &mut B,
+            ) {
+                buf.put_slice(&[0x08, self.0]);
+            }
+        }
+
+        // Put `inner` at offset 0 so `ptr::from_ref(&outer) == ptr::from_ref(&outer.inner)`.
+        #[repr(C)]
+        struct Outer {
+            inner: Inner,
+            trailing_tag: u8,
+        }
+
+        impl MessageEncode for Outer {
+            fn encoded_len<CA: Allocator + Clone>(&self, ctx: &mut EncodeCtx<CA>) -> usize {
+                1 + ProtoMessage::payload_len::<Global, CA>(&self.inner, ctx) + 2
+            }
+
+            fn encode_raw<CA: Allocator + Clone, B: BufMut>(
+                &self,
+                ctx: &mut EncodeCtx<CA>,
+                buf: &mut B,
+            ) {
+                buf.put_u8(0x0a);
+                ProtoMessage::encode_payload::<Global, B, CA>(&self.inner, ctx, buf);
+                buf.put_slice(&[0x10, self.trailing_tag]);
+            }
+        }
+
+        struct Top {
+            outer: Outer,
+        }
+
+        impl MessageEncode for Top {
+            fn encoded_len<CA: Allocator + Clone>(&self, ctx: &mut EncodeCtx<CA>) -> usize {
+                1 + ProtoMessage::payload_len::<Global, CA>(&self.outer, ctx)
+            }
+
+            fn encode_raw<CA: Allocator + Clone, B: BufMut>(
+                &self,
+                ctx: &mut EncodeCtx<CA>,
+                buf: &mut B,
+            ) {
+                buf.put_u8(0x0a);
+                ProtoMessage::encode_payload::<Global, B, CA>(&self.outer, ctx, buf);
+            }
+        }
+
+        let top = Top {
+            outer: Outer {
+                inner: Inner(42),
+                trailing_tag: 7,
+            },
+        };
+        assert_eq!(
+            ptr::from_ref(&top.outer).cast::<()>(),
+            ptr::from_ref(&top.outer.inner).cast::<()>()
+        );
+        let bytes = encode_message_to_vec(&top);
+        // top: field 1 len 6 -> outer: (field 1 len 2 -> [0x08, 42]) + [0x10, 7]
+        assert_eq!(bytes, vec![0x0a, 6, 0x0a, 2, 0x08, 42, 0x10, 7]);
+    }
+
+    #[test]
+    fn encode_ctx_distinguishes_zst_and_non_zst_siblings_at_same_address() {
+        struct ZstFixed;
+        impl MessageEncode for ZstFixed {
+            fn encoded_len<CA: Allocator + Clone>(&self, _ctx: &mut EncodeCtx<CA>) -> usize {
+                0
+            }
+
+            fn encode_raw<CA: Allocator + Clone, B: BufMut>(
+                &self,
+                _ctx: &mut EncodeCtx<CA>,
+                _buf: &mut B,
+            ) {
+            }
+        }
+
+        struct NonEmpty(u8);
+        impl MessageEncode for NonEmpty {
+            fn encoded_len<CA: Allocator + Clone>(&self, _ctx: &mut EncodeCtx<CA>) -> usize {
+                self.0 as usize
+            }
+
+            fn encode_raw<CA: Allocator + Clone, B: BufMut>(
+                &self,
+                _ctx: &mut EncodeCtx<CA>,
+                _buf: &mut B,
+            ) {
+            }
+        }
+
+        #[repr(C)]
+        struct Siblings {
+            zst: ZstFixed,
+            val: NonEmpty,
+        }
+
+        let s = Siblings {
+            zst: ZstFixed,
+            val: NonEmpty(5),
+        };
+        assert_eq!(
+            ptr::from_ref(&s.zst).cast::<()>(),
+            ptr::from_ref(&s.val).cast::<()>()
+        );
+        let mut ctx = EncodeCtx::new();
+        assert_eq!(ctx.body_len_for(&s.zst), 0);
+        assert_eq!(ctx.body_len_for(&s.val), 5);
     }
 }

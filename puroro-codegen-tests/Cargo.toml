@@ -41,6 +41,9 @@ tokio = { version = "1", optional = true, default-features = false, features = [
     "sync",
 ] }
 
+[dev-dependencies]
+bumpalo = { version = "3", features = ["allocator-api2"] }
+
 # Host plugin binary for the build script (`CARGO_BIN_FILE_PROTOC_GEN_PURORO`).
 # Requires nightly Cargo `-Z bindeps` (enabled via `.cargo/config.toml`).
 [build-dependencies]

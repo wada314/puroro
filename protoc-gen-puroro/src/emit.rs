@@ -7,12 +7,8 @@
 
 use crate::descriptor::{ProtoFqn, UnknownFieldsPolicy};
 use crate::error::{Error, Result};
-use crate::field_kind::{MessageStoragePlan, plan_fields};
 use crate::module_tree::layout::RESERVED_ROOT_NAMES;
-use crate::module_tree::{
-    ModuleForest, ModuleNode, ModuleOrigin, nested_root_alias, type_name_to_module_ident,
-};
-use crate::proto_ident::RustIdentKind;
+use crate::module_tree::{ModuleForest, ModuleNode, ModuleOrigin, nested_root_alias};
 use crate::resolved::{Enum, File, Message};
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
@@ -33,6 +29,7 @@ pub(super) fn unknown_store_ty(policy: UnknownFieldsPolicy) -> TokenStream {
     }
 }
 
+mod context;
 mod defaults;
 mod docs;
 mod enumeration;
@@ -43,6 +40,8 @@ mod parse;
 mod service;
 mod service_rpc;
 mod type_path;
+
+pub(crate) use context::EmitContext;
 
 /// Crate-level inner attributes (`//!` / `/*!` header and clippy allows).
 ///
@@ -115,19 +114,9 @@ pub(crate) struct TonicEmitOptions {
     pub build_server: bool,
 }
 
-fn prepare_message(message: &Message<'_>, storage: &MessageStoragePlan) -> Result<PreparedMessage> {
-    let type_name = message.name().to_ident(RustIdentKind::Type)?;
-    let module_name = type_name_to_module_ident(message.name())?;
-    let field_plan = plan_fields(message, storage)?;
-    let full_name = message.fqn().without_leading_dot();
-    let rendered = message::render_items(
-        &field_plan,
-        &type_name,
-        message.name(),
-        &module_name,
-        full_name,
-        message.comments(),
-    )?;
+fn prepare_message<'a>(message: &'a Message<'a>, ctx: &EmitContext<'a>) -> Result<PreparedMessage> {
+    let msg_ctx = ctx.for_message(message)?;
+    let rendered = message::render_items(&msg_ctx)?;
 
     let nested_enums = message
         .nested_enums()
@@ -136,12 +125,12 @@ fn prepare_message(message: &Message<'_>, storage: &MessageStoragePlan) -> Resul
     let nested = message
         .nested_messages()
         .filter(|m| !m.is_map_entry())
-        .map(|m| prepare_message(m, storage))
+        .map(|m| prepare_message(m, ctx))
         .collect::<Result<Vec<_>>>()?;
 
     Ok(PreparedMessage {
         type_items: rendered.type_items,
-        module_name,
+        module_name: msg_ctx.companion,
         proto_fqn: message.fqn().clone(),
         companion_items: rendered.companion_items,
         nested_enums,
@@ -155,12 +144,9 @@ fn prepare_enum(enumeration: &Enum<'_>) -> Result<PreparedEnum> {
     })
 }
 
-pub(crate) fn prepare_file(
-    file: &File<'_>,
-    storage: &MessageStoragePlan,
-    tonic: Option<TonicEmitOptions>,
-    emit_rpc: bool,
-) -> Result<PreparedFile> {
+pub(crate) fn prepare_file<'a>(file: &'a File<'a>, ctx: &EmitContext<'a>) -> Result<PreparedFile> {
+    let tonic = ctx.tonic;
+    let emit_rpc = ctx.emit_rpc;
     let mut tonic_inner = Vec::new();
     let mut tonic_mod_names = Vec::new();
     let mut rpc_inner = Vec::new();
@@ -198,7 +184,7 @@ pub(crate) fn prepare_file(
         enums: file.enums().map(prepare_enum).collect::<Result<Vec<_>>>()?,
         messages: file
             .messages()
-            .map(|m| prepare_message(m, storage))
+            .map(|m| prepare_message(m, ctx))
             .collect::<Result<Vec<_>>>()?,
         service_items,
     })

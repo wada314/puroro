@@ -70,6 +70,8 @@ pub(super) struct OneofVariantEmit {
     pub optional_ty: Type,
     /// Non-type-zero `[default = …]` (`EmailDefault` + `HasDefault` items).
     pub custom_default: Option<(CustomDefault, Vec<Item>)>,
+    /// Whether this variant's message type may contain `LEGACY_REQUIRED` fields.
+    pub validate_nested: bool,
 }
 
 /// Render `mod <oneof> { … }` plus `use` / `pub use` for the parent message module.

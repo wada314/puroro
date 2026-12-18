@@ -5,14 +5,15 @@
 //! `BitPacked`), real oneof groups, and maps (legal keys × Copy scalar /
 //! bool values).
 
+use super::context::MessageEmitContext;
 use super::docs;
 use super::field_emit::{
     FieldEmit, GetterShape, MapEmit, RepeatedAccessorStyle, RepeatedEmit, ScalarEmit,
 };
 use super::oneof::{self, OneofEmit};
-use crate::descriptor::{Comments, UnknownFieldsPolicy};
+use crate::descriptor::UnknownFieldsPolicy;
 use crate::error::Result;
-use crate::field_kind::{MessageFieldPlan, bit_array_byte_len};
+use crate::field_kind::bit_array_byte_len;
 use crate::module_tree::nested_root_alias;
 use crate::proto_ident::{ProtoIdent, RustIdentKind};
 use ::proc_macro2::{Ident, TokenStream};
@@ -26,38 +27,33 @@ pub(super) struct RenderedMessageItems {
 }
 
 /// Render the message struct (parent) and companion (`FIELD_*`, defaults, oneofs).
-///
-/// `full_name` is the protobuf type name without a leading `.` (`example.Task`).
-pub(super) fn render_items(
-    field_plan: &MessageFieldPlan<'_>,
-    name: &Ident,
-    message_name: &ProtoIdent,
-    companion: &Ident,
-    full_name: &str,
-    comments: &Comments,
-) -> Result<RenderedMessageItems> {
+pub(super) fn render_items(ctx: &MessageEmitContext<'_, '_>) -> Result<RenderedMessageItems> {
+    let field_plan = &ctx.field_plan;
+    let name = &ctx.type_name;
+    let companion = &ctx.companion;
+    let fields_name = &ctx.fields_name;
+    let name_str = ctx.message.name().as_str();
+    let full_name = ctx.message.fqn().without_leading_dot();
+    let may_have_required = ctx.may_have_required;
+    let comments = ctx.message.comments();
+
     let fields = field_plan
         .members()
         .iter()
-        .map(|member| super::field_emit::emit_member(member, companion))
+        .map(|member| super::field_emit::emit_member(member, ctx))
         .collect::<Result<Vec<_>>>()?;
     let bits_bytes = bit_array_byte_len(field_plan.bit_count());
     let bits_ty = quote! {
         ::bitvec::array::BitArray<[u8; #bits_bytes], ::bitvec::order::Lsb0>
     };
     let unknown_ty = super::unknown_store_ty(field_plan.unknown_fields());
-    let fields_name = message_name
-        .with_suffix("Fields")
-        .to_ident(RustIdentKind::Type)?;
-    let name_str = message_name.as_str();
-    let type_name_str = name.to_string();
 
     let bit_consts = render_bit_consts(&fields);
     let field_consts = render_field_consts(&fields);
     let defaults_module = render_defaults_module(&fields);
-    let slot_aliases = render_slot_aliases(&fields, &type_name_str, companion)?;
-    let struct_fields = render_struct_fields(&fields, &type_name_str)?;
-    let has_slot_impls = render_has_slot_impls(&fields, &fields_name, companion, &type_name_str)?;
+    let slot_aliases = render_slot_aliases(&fields, ctx)?;
+    let struct_fields = render_struct_fields(&fields, ctx)?;
+    let has_slot_impls = render_has_slot_impls(&fields, ctx)?;
     let new_in_fields = render_new_in_fields(&fields);
     let visit_shared = render_visit_calls(&fields, VisitKind::Shared);
     let visit_pair = render_visit_calls(&fields, VisitKind::Pair);
@@ -94,6 +90,7 @@ pub(super) fn render_items(
 
             const DEBUG_NAME: &'static str = #name_str;
             const FULL_NAME: &'static str = #full_name;
+            const MAY_HAVE_REQUIRED: bool = #may_have_required;
 
             fn empty_bits() -> Self::Bits {
                 ::bitvec::array::BitArray::ZERO
@@ -314,9 +311,10 @@ fn slot_applied(message_type_name: &str, field: &FieldEmit) -> Result<TokenStrea
 /// One catalog type per slot. The struct and `HasField` name this alias.
 fn render_slot_aliases(
     fields: &[FieldEmit],
-    message_type_name: &str,
-    companion: &Ident,
+    ctx: &MessageEmitContext<'_, '_>,
 ) -> Result<Vec<TokenStream>> {
+    let message_type_name = &ctx.type_name_str;
+    let companion = &ctx.companion;
     fields
         .iter()
         .map(|field| {
@@ -329,7 +327,11 @@ fn render_slot_aliases(
         .collect()
 }
 
-fn render_struct_fields(fields: &[FieldEmit], message_type_name: &str) -> Result<Vec<TokenStream>> {
+fn render_struct_fields(
+    fields: &[FieldEmit],
+    ctx: &MessageEmitContext<'_, '_>,
+) -> Result<Vec<TokenStream>> {
+    let message_type_name = &ctx.type_name_str;
     fields
         .iter()
         .map(|field| {
@@ -342,10 +344,11 @@ fn render_struct_fields(fields: &[FieldEmit], message_type_name: &str) -> Result
 
 fn render_has_slot_impls(
     fields: &[FieldEmit],
-    fields_name: &Ident,
-    companion: &Ident,
-    message_type_name: &str,
+    ctx: &MessageEmitContext<'_, '_>,
 ) -> Result<Vec<TokenStream>> {
+    let fields_name = &ctx.fields_name;
+    let companion = &ctx.companion;
+    let message_type_name = &ctx.type_name_str;
     let mut impls = Vec::new();
     for field in fields {
         match field {
@@ -714,6 +717,7 @@ fn render_singular_accessors(
     let optional_ty = &field.optional_ty;
     let get = record_field(companion, &field.field_const);
     let get_mut = record_field_mut(companion, &field.field_const);
+    let set = record_field_mut(companion, &field.field_const);
     let clear = record_field_mut(companion, &field.field_const);
     let doc = &field.doc;
 
@@ -728,13 +732,19 @@ fn render_singular_accessors(
             .proto_name
             .with_prefix("set_")
             .to_ident(RustIdentKind::Method)?;
+        let set_target = &field.set_target;
+        let set_value = if field.is_lazy {
+            quote! { ::puroro::Lazy::from_message(src) }
+        } else {
+            quote! { src }
+        };
         let mutator = quote! {
             pub fn #name_mut(&mut self) -> &mut #mut_target {
                 #get_mut.get_mut()
             }
 
-            pub fn #set_name(&mut self, src: #mut_target) {
-                *self.#name_mut() = src;
+            pub fn #set_name(&mut self, src: #set_target) {
+                #set.set(#set_value);
             }
 
             pub fn #clear_name(&mut self) {
@@ -801,23 +811,102 @@ fn render_merge_arms(fields: &[FieldEmit], companion: &Ident) -> Vec<TokenStream
 }
 
 fn render_validate(fields: &[FieldEmit], companion: &Ident) -> Option<TokenStream> {
-    let required: Vec<_> = fields
-        .iter()
-        .filter_map(|f| match f {
-            FieldEmit::Singular(f) if f.required => {
-                let slot = field_expr(companion, &f.field_const);
-                Some(quote! {
-                    #slot.validate_required(common)?;
-                })
+    let mut stmts = Vec::new();
+    for field in fields {
+        match field {
+            FieldEmit::Singular(f) => {
+                if f.required {
+                    let slot = field_expr(companion, &f.field_const);
+                    stmts.push(quote! {
+                        #slot.validate_required(common)?;
+                    });
+                }
+                if f.validate_nested {
+                    let slot = field_expr(companion, &f.field_const);
+                    if f.is_lazy {
+                        stmts.push(quote! {
+                            if let ::core::option::Option::Some(child) = #slot.bind(common).get() {
+                                ::puroro::Lazy::validate(child)?;
+                            }
+                        });
+                    } else {
+                        stmts.push(quote! {
+                            if let ::core::option::Option::Some(child) = #slot.bind(common).get() {
+                                ::puroro::Message::validate(child)?;
+                            }
+                        });
+                    }
+                }
             }
-            _ => None,
-        })
-        .collect();
-    if required.is_empty() {
+            FieldEmit::Repeated(f) => {
+                if f.validate_nested {
+                    let slot = field_expr(companion, &f.field_const);
+                    stmts.push(quote! {
+                        for child in #slot.as_slice() {
+                            ::puroro::Message::validate(child)?;
+                        }
+                    });
+                }
+            }
+            FieldEmit::Map(f) => {
+                if f.validate_nested {
+                    let slot = field_expr(companion, &f.field_const);
+                    stmts.push(quote! {
+                        for child in #slot.values() {
+                            ::puroro::Message::validate(child)?;
+                        }
+                    });
+                }
+            }
+            FieldEmit::Oneof(o) => {
+                let validated_variants: Vec<_> =
+                    o.variants.iter().filter(|v| v.validate_nested).collect();
+                if validated_variants.is_empty() {
+                    continue;
+                }
+                let oneof_name = &o.name;
+                let shape_name = &o.shape_name;
+                if validated_variants.len() == 1 && o.variants.len() > 1 {
+                    let vn = &validated_variants[0].variant_name;
+                    stmts.push(quote! {
+                        if let ::core::option::Option::Some(storage) = self.#oneof_name.as_ref()
+                            && let #companion::#shape_name::#vn(child) = ::puroro_rt::OneofGroup::to_ref(storage, common)
+                        {
+                            ::puroro::Message::validate(child)?;
+                        }
+                    });
+                } else {
+                    let arms: Vec<_> = validated_variants
+                        .iter()
+                        .map(|v| {
+                            let vn = &v.variant_name;
+                            quote! {
+                                #companion::#shape_name::#vn(child) => ::puroro::Message::validate(child)?,
+                            }
+                        })
+                        .collect();
+                    let wildcard = if validated_variants.len() < o.variants.len() {
+                        quote! { _ => {} }
+                    } else {
+                        quote! {}
+                    };
+                    stmts.push(quote! {
+                        if let ::core::option::Option::Some(storage) = self.#oneof_name.as_ref() {
+                            match ::puroro_rt::OneofGroup::to_ref(storage, common) {
+                                #(#arms)*
+                                #wildcard
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    }
+    if stmts.is_empty() {
         None
     } else {
         Some(quote! {
-            #(#required)*
+            #(#stmts)*
             ::core::result::Result::Ok(())
         })
     }
@@ -830,7 +919,7 @@ fn record_validate_method(body: Option<&TokenStream>) -> TokenStream {
     quote! {
         fn validate(
             &self,
-            common: &::puroro_rt::MessageCommon<Self::Bits, A, Self::Unknown>,
+            #[allow(unused_variables)] common: &::puroro_rt::MessageCommon<Self::Bits, A, Self::Unknown>,
         ) -> ::core::result::Result<(), ::puroro::DecodeError> {
             #body
         }

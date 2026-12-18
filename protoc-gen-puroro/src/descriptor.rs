@@ -365,9 +365,10 @@ pub const CHILD_PARSE_OPTION_NUMBER: u32 = 51404;
 ///
 /// [`Unspecified`](Self::Unspecified) (and an absent option) defaults to eager
 /// parsing. [`Eager`](Self::Eager) selects eager parsing; [`Lazy`](Self::Lazy)
-/// is reserved for upcoming field-level lazy parsing and is currently rejected
-/// by codegen. A message-level value is the default for fields declared on
-/// that message, not for every use of the type.
+/// wraps non-`oneof` singular length-delimited message fields in
+/// `::puroro::Lazy<M>` (`oneof`, `repeated`, `map`, and `DELIMITED` fields
+/// reject `LAZY` unless overridden to `Eager`). A message-level value is the
+/// default for fields declared on that message, not for every use of the type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, TryFrom)]
 #[try_from(repr)]
 #[repr(i32)]

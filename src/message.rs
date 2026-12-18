@@ -34,8 +34,8 @@ pub const RECURSION_LIMIT: usize = 100;
 /// [`merge_from`](Self::merge_from) as thin wrappers;
 /// [`encode_to_bytes`](Self::encode_to_bytes) / [`decode`](Self::decode) /
 /// [`validate`](Self::validate) are convenience defaults on top of that.
-/// [`validate`](Self::validate) stays [`Ok`] unless the message has
-/// `LEGACY_REQUIRED` fields.
+/// [`validate`](Self::validate) stays [`Ok`] unless the message or a nested
+/// message reachable from it has `LEGACY_REQUIRED` fields.
 ///
 /// The associated [`Alloc`](Self::Alloc) is the message's single allocator type
 /// parameter. Construction / merge clone it ([`new_in`](Self::new_in) /
@@ -57,6 +57,14 @@ pub trait Message: Sized {
     /// has no `package`. Matches the name used in `type.googleapis.com/…` URLs
     /// (not the descriptor FQN's leading-dot form).
     const FULL_NAME: &'static str;
+
+    /// Whether this message or any transitively nested message reachable from it
+    /// declares a `LEGACY_REQUIRED` (`required`) field.
+    ///
+    /// Statically computed by `protoc-gen-puroro`. [`Lazy::validate`](crate::Lazy::validate)
+    /// uses this flag to skip parsing lazy submessages that cannot contain
+    /// required fields.
+    const MAY_HAVE_REQUIRED: bool = false;
 
     /// Creates an empty message with the given allocator.
     ///
@@ -122,6 +130,23 @@ pub trait Message: Sized {
     where
         Self::Alloc: Clone;
 
+    /// Internal depth-aware slice merge used by [`Lazy`](crate::Lazy) so
+    /// deferred decoding enforces [`RECURSION_LIMIT`] across lazy boundaries.
+    #[doc(hidden)]
+    fn __merge_from_slice_with_depth(
+        &mut self,
+        mut slice: &[u8],
+        depth: usize,
+    ) -> Result<(), DecodeError>
+    where
+        Self::Alloc: Clone,
+    {
+        if depth >= RECURSION_LIMIT {
+            return Err(DecodeError::RecursionLimitExceeded);
+        }
+        self.merge_from(&mut slice)
+    }
+
     /// Decodes a complete message. Provided; requires `Self: Default`.
     fn decode<B: Buf>(mut buf: B) -> Result<Self, DecodeError>
     where
@@ -139,10 +164,11 @@ pub trait Message: Sized {
     /// into the unknown set).
     fn unknown_fields(&self) -> impl Iterator<Item = UnknownField<'_>> + '_;
 
-    /// Checks `LEGACY_REQUIRED` fields.
+    /// Checks `LEGACY_REQUIRED` fields across this message and present nested messages.
     ///
-    /// The default is [`Ok`]. A message that declares such fields checks
-    /// them.
+    /// The default is [`Ok`]. A message whose [`MAY_HAVE_REQUIRED`](Self::MAY_HAVE_REQUIRED)
+    /// is `true` checks its own required fields and recursively validates present
+    /// child messages (skipping lazy children whose own `MAY_HAVE_REQUIRED` is `false`).
     fn validate(&self) -> Result<(), DecodeError> {
         Ok(())
     }

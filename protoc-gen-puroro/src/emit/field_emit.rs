@@ -4,6 +4,7 @@
 //! `quote!` inputs. Rendering those inputs into items lives in
 //! [`super::message`].
 
+use super::context::MessageEmitContext;
 use super::defaults;
 use super::docs;
 use super::oneof::{OneofEmit, OneofVariantEmit};
@@ -13,7 +14,7 @@ use crate::descriptor::features::EnumType;
 use crate::error::{Error, Result};
 use crate::field_kind::{
     FieldKind, MessageMember, PlannedField, PlannedLayout, PlannedOneof, PlannedPresence,
-    RepeatedEncodingKind, StringCatalogMarker, WireTypeKind,
+    RepeatedEncodingKind, ResolvedChildParse, StringCatalogMarker, WireTypeKind,
 };
 use crate::proto_ident::{ProtoIdent, RustIdentKind};
 use ::proc_macro2::{Ident, TokenStream};
@@ -56,8 +57,14 @@ pub(super) struct ScalarEmit {
     pub(super) getter_shape: GetterShape,
     /// `validate_required` — `LegacyRequired` scalars and inlined required messages.
     pub(super) required: bool,
-    /// `_mut` `DerefMut` target — `i32`, `::puroro::String<A>`, `Address<A>`.
+    /// Whether this singular length-delimited message field uses `::puroro::Lazy<M>`.
+    pub(super) is_lazy: bool,
+    /// Whether nested message validation must recurse into this field when present.
+    pub(super) validate_nested: bool,
+    /// `_mut` `DerefMut` target — `i32`, `::puroro::String<A>`, `Address<A>`, `::puroro::Lazy<Address<A>>`.
     pub(super) mut_target: Type,
+    /// `set_*` argument type — concrete child message `Address<A>` (even for `Lazy<Address<A>>`).
+    pub(super) set_target: Type,
     /// IMPLICIT `.value()` return — `i32`, `&str`, `&[u8]`.
     pub(super) implicit_ty: Type,
     /// Payload inside `Optional<…>` — `i32`, `&'a str`, `Status`.
@@ -87,6 +94,8 @@ pub(super) struct RepeatedEmit {
     pub(super) style: RepeatedAccessorStyle,
     /// `as_slice` element — `i32`, `Address<A>`, `impl Deref<Target = str>`.
     pub(super) slice_elem_ty: Type,
+    /// Whether elements are nested messages that may contain `LEGACY_REQUIRED` fields.
+    pub(super) validate_nested: bool,
 }
 
 pub(super) struct MapEmit {
@@ -110,6 +119,8 @@ pub(super) struct MapEmit {
     pub(super) value_view: Type,
     /// Pin `MutTarget` for string / bytes values — `::puroro::String<A>`, `Vec<u8, A>`.
     pub(super) mut_target: Option<Type>,
+    /// Whether map values are nested messages that may contain `LEGACY_REQUIRED` fields.
+    pub(super) validate_nested: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -281,14 +292,17 @@ impl FieldEmit {
     }
 }
 
-pub(super) fn emit_member(member: &MessageMember<'_>, companion: &Ident) -> Result<FieldEmit> {
+pub(super) fn emit_member<'a>(
+    member: &MessageMember<'a>,
+    ctx: &MessageEmitContext<'_, 'a>,
+) -> Result<FieldEmit> {
     match member {
-        MessageMember::Oneof(o) => Ok(FieldEmit::Oneof(Box::new(emit_oneof(o)?))),
-        MessageMember::Field(field) => emit_field(field, companion),
+        MessageMember::Oneof(o) => Ok(FieldEmit::Oneof(Box::new(emit_oneof(o, ctx)?))),
+        MessageMember::Field(field) => emit_field(field, ctx),
     }
 }
 
-fn emit_oneof(o: &PlannedOneof<'_>) -> Result<OneofEmit> {
+fn emit_oneof<'a>(o: &PlannedOneof<'a>, ctx: &MessageEmitContext<'_, 'a>) -> Result<OneofEmit> {
     let name = o.name().to_ident(RustIdentKind::Field)?;
     let mod_name = o.name().to_ident(RustIdentKind::Module)?;
     if o.variants().is_empty() {
@@ -301,7 +315,7 @@ fn emit_oneof(o: &PlannedOneof<'_>) -> Result<OneofEmit> {
         .variants()
         .iter()
         .enumerate()
-        .map(|(i, field)| emit_oneof_variant(field, i))
+        .map(|(i, field)| emit_oneof_variant(field, i, ctx))
         .collect::<Result<Vec<_>>>()?;
     let shape_name = o.name().to_ident(RustIdentKind::Type)?;
     let value_name = o
@@ -326,20 +340,35 @@ fn emit_oneof(o: &PlannedOneof<'_>) -> Result<OneofEmit> {
     })
 }
 
-fn emit_field(field: &PlannedField<'_>, companion: &Ident) -> Result<FieldEmit> {
-    let name_ident = field.name().to_ident(RustIdentKind::Field)?;
+fn emit_field<'a>(field: &PlannedField<'a>, ctx: &MessageEmitContext<'_, 'a>) -> Result<FieldEmit> {
     Ok(match field.kind() {
-        FieldKind::Map { .. } => FieldEmit::Map(Box::new(emit_map(field, name_ident)?)),
-        FieldKind::Repeated { .. } => {
-            FieldEmit::Repeated(Box::new(emit_repeated(field, name_ident)?))
+        FieldKind::Map { key, value } => {
+            FieldEmit::Map(Box::new(emit_map(field, key, value, ctx)?))
         }
-        FieldKind::Singular { .. } => {
-            FieldEmit::Singular(Box::new(emit_scalar(field, name_ident, companion)?))
+        FieldKind::Repeated { wire, encoding } => {
+            FieldEmit::Repeated(Box::new(emit_repeated(field, wire, *encoding, ctx)?))
         }
+        FieldKind::Singular {
+            wire,
+            presence,
+            layout,
+            custom_default,
+        } => FieldEmit::Singular(Box::new(emit_scalar(
+            field,
+            wire,
+            presence,
+            layout,
+            custom_default.as_ref(),
+            ctx,
+        )?)),
     })
 }
 
-fn emit_oneof_variant(field: &PlannedField<'_>, index: usize) -> Result<OneofVariantEmit> {
+fn emit_oneof_variant<'a>(
+    field: &PlannedField<'a>,
+    index: usize,
+    ctx: &MessageEmitContext<'_, 'a>,
+) -> Result<OneofVariantEmit> {
     let name = field.name().to_ident(RustIdentKind::Method)?;
     let FieldKind::Singular {
         wire,
@@ -354,7 +383,16 @@ fn emit_oneof_variant(field: &PlannedField<'_>, index: usize) -> Result<OneofVar
         )));
     };
 
-    let plan = plan_singular(wire, layout, custom_default.as_ref(), SingularSite::Oneof)?;
+    let plan = plan_singular(
+        wire,
+        layout,
+        custom_default.as_ref(),
+        SingularSite::Oneof,
+        false,
+    )?;
+    let validate_nested = wire
+        .as_nested_message()
+        .is_some_and(|m| ctx.global.required.may_have_required(m));
     let variant_name = field.name().to_ident(RustIdentKind::Type)?;
     let field_alias = field
         .name()
@@ -377,17 +415,18 @@ fn emit_oneof_variant(field: &PlannedField<'_>, index: usize) -> Result<OneofVar
         mut_target: plan.mut_target,
         optional_ty: plan.optional_ty,
         custom_default: plan.custom_default,
+        validate_nested,
         getter_shape: oneof_getter_shape(wire),
     })
 }
 
-fn emit_repeated(field: &PlannedField<'_>, name_ident: Ident) -> Result<RepeatedEmit> {
-    let FieldKind::Repeated { wire, encoding } = field.kind() else {
-        return Err(Error::internal(format!(
-            "field `{}` is not repeated",
-            field.name()
-        )));
-    };
+fn emit_repeated<'a>(
+    field: &PlannedField<'a>,
+    wire: &WireTypeKind<'a>,
+    encoding: RepeatedEncodingKind,
+    ctx: &MessageEmitContext<'_, 'a>,
+) -> Result<RepeatedEmit> {
+    let name_ident = field.name().to_ident(RustIdentKind::Field)?;
     let name = field.name();
     let field_const = field.field_const();
     let number = field.number();
@@ -406,6 +445,9 @@ fn emit_repeated(field: &PlannedField<'_>, name_ident: Ident) -> Result<Repeated
     };
     let marker = catalog.marker;
     let slice_elem_ty = catalog.views.slice_elem;
+    let validate_nested = wire
+        .as_nested_message()
+        .is_some_and(|m| ctx.global.required.may_have_required(m));
 
     Ok(RepeatedEmit {
         name: name_ident,
@@ -417,16 +459,17 @@ fn emit_repeated(field: &PlannedField<'_>, name_ident: Ident) -> Result<Repeated
         encoding_ty,
         style,
         slice_elem_ty,
+        validate_nested,
     })
 }
 
-fn emit_map(field: &PlannedField<'_>, name_ident: Ident) -> Result<MapEmit> {
-    let FieldKind::Map { key, value } = field.kind() else {
-        return Err(Error::internal(format!(
-            "field `{}` is not a map",
-            field.name()
-        )));
-    };
+fn emit_map<'a>(
+    field: &PlannedField<'a>,
+    key: &WireTypeKind<'a>,
+    value: &WireTypeKind<'a>,
+    ctx: &MessageEmitContext<'_, 'a>,
+) -> Result<MapEmit> {
+    let name_ident = field.name().to_ident(RustIdentKind::Field)?;
     let name = field.name();
     let field_const = field.field_const();
     let number = field.number();
@@ -437,6 +480,9 @@ fn emit_map(field: &PlannedField<'_>, name_ident: Ident) -> Result<MapEmit> {
     let value_wire = wire_catalog(value)?;
     let value_marker = value_wire.marker;
     let value_view = value_wire.views.map_value;
+    let validate_nested = value
+        .as_nested_message()
+        .is_some_and(|m| ctx.global.required.may_have_required(m));
     Ok(MapEmit {
         name: name_ident,
         proto_name: name.clone(),
@@ -448,36 +494,36 @@ fn emit_map(field: &PlannedField<'_>, name_ident: Ident) -> Result<MapEmit> {
         key_view,
         value_view,
         mut_target: value_wire.views.map_value_mut,
+        validate_nested,
     })
 }
 
-fn emit_scalar(
-    field: &PlannedField<'_>,
-    name_ident: Ident,
-    companion: &Ident,
+fn emit_scalar<'a>(
+    field: &PlannedField<'a>,
+    wire: &WireTypeKind<'a>,
+    presence: &PlannedPresence,
+    layout: &PlannedLayout,
+    custom_default: Option<&CustomDefault>,
+    ctx: &MessageEmitContext<'_, 'a>,
 ) -> Result<ScalarEmit> {
-    let FieldKind::Singular {
-        wire,
-        presence:
-            presence @ (PlannedPresence::Implicit
-            | PlannedPresence::Explicit { .. }
-            | PlannedPresence::LegacyRequired { .. }
-            | PlannedPresence::Message),
-        layout,
-        custom_default,
-    } = field.kind()
-    else {
-        return Err(Error::internal(format!(
-            "emit_scalar on oneof or non-singular field `{}`",
-            field.name()
-        )));
-    };
+    let name_ident = field.name().to_ident(RustIdentKind::Field)?;
+    let companion = &ctx.companion;
     let name = field.name();
     let field_const = field.field_const();
     let number = field.number();
-    let custom_default = custom_default.as_ref();
-    let required = matches!(presence, PlannedPresence::LegacyRequired { .. })
+    let is_required = matches!(presence, PlannedPresence::LegacyRequired { .. })
         || (matches!(presence, PlannedPresence::Message) && field.field().is_legacy_required());
+    if wire.is_group() && field.child_parse() == ResolvedChildParse::Lazy {
+        return Err(Error::internal(format!(
+            "group field `{}` cannot use Lazy<M>",
+            field.name()
+        )));
+    }
+    let is_lazy =
+        matches!(wire, WireTypeKind::Message(_)) && field.child_parse() == ResolvedChildParse::Lazy;
+    let validate_nested = wire
+        .as_nested_message()
+        .is_some_and(|m| ctx.global.required.may_have_required(m));
     let (presence_ty, presence_bit) = match presence {
         PlannedPresence::Implicit => (parse_quote! { ::puroro_rt::Implicit }, None),
         PlannedPresence::Explicit { bit, bit_const } => {
@@ -495,7 +541,12 @@ fn emit_scalar(
             )
         }
         PlannedPresence::Message => (parse_quote! { ::puroro_rt::Message }, None),
-        PlannedPresence::Oneof => unreachable!("rejected above"),
+        PlannedPresence::Oneof => {
+            return Err(Error::internal(format!(
+                "emit_scalar on oneof field `{}`",
+                field.name()
+            )));
+        }
     };
 
     let plan = plan_singular(
@@ -503,6 +554,7 @@ fn emit_scalar(
         layout,
         custom_default,
         SingularSite::Field { companion },
+        is_lazy,
     )?;
 
     Ok(ScalarEmit {
@@ -517,8 +569,11 @@ fn emit_scalar(
         presence_bit,
         value_bit: plan.value_bit,
         getter_shape: scalar_getter_shape(wire, presence),
-        required,
+        required: is_required,
+        is_lazy,
+        validate_nested,
         mut_target: plan.mut_target,
+        set_target: plan.set_target,
         implicit_ty: plan.implicit_ty,
         optional_ty: plan.optional_ty,
         custom_default: plan.custom_default,
@@ -543,6 +598,7 @@ struct SingularPlan {
     value_bit: Option<(Ident, usize)>,
     marker: Type,
     mut_target: Type,
+    set_target: Type,
     implicit_ty: Type,
     optional_ty: Type,
     custom_default: Option<(CustomDefault, Vec<Item>)>,
@@ -554,6 +610,7 @@ fn plan_singular(
     layout: &PlannedLayout,
     custom_default: Option<&CustomDefault>,
     site: SingularSite<'_>,
+    is_lazy: bool,
 ) -> Result<SingularPlan> {
     let (layout_ty, value_bit) = planned_layout_ty(
         layout,
@@ -565,13 +622,14 @@ fn plan_singular(
         custom_default.is_some(),
     );
 
-    let catalog = wire_catalog(wire)?;
+    let catalog = wire_catalog_with_lazy(wire, is_lazy)?;
 
     Ok(SingularPlan {
         layout_ty,
         value_bit,
         marker: catalog.marker,
         mut_target: catalog.views.mut_target,
+        set_target: catalog.views.set_target,
         implicit_ty: catalog.views.implicit,
         optional_ty: catalog.views.optional,
         custom_default: match custom_default {
@@ -600,6 +658,10 @@ fn copy_catalog(marker: Type, ty: Type) -> WireCatalog {
 }
 
 fn wire_catalog(wire: &WireTypeKind<'_>) -> Result<WireCatalog> {
+    wire_catalog_with_lazy(wire, false)
+}
+
+fn wire_catalog_with_lazy(wire: &WireTypeKind<'_>, is_lazy: bool) -> Result<WireCatalog> {
     Ok(match wire {
         WireTypeKind::Double => copy_catalog(
             parse_quote! { ::puroro_rt::ProtoDouble },
@@ -680,7 +742,12 @@ fn wire_catalog(wire: &WireTypeKind<'_>) -> Result<WireCatalog> {
         }
         WireTypeKind::Message(m) | WireTypeKind::Group(m) => {
             let path = fqn_to_message_root_path(m)?;
-            let ty: Type = parse_quote! { #path<A> };
+            let inner_ty: Type = parse_quote! { #path<A> };
+            let ty: Type = if is_lazy {
+                parse_quote! { ::puroro::Lazy<#inner_ty> }
+            } else {
+                inner_ty.clone()
+            };
             let marker_path: Type = if wire.is_group() {
                 parse_quote! { ::puroro_rt::ProtoGroup }
             } else {
@@ -692,6 +759,7 @@ fn wire_catalog(wire: &WireTypeKind<'_>) -> Result<WireCatalog> {
                     implicit: parse_quote! { () },
                     optional: parse_quote! { () },
                     mut_target: ty.clone(),
+                    set_target: inner_ty,
                     slice_elem: ty.clone(),
                     map_value: ty,
                     map_value_mut: None,
@@ -706,6 +774,8 @@ struct WireViews {
     implicit: Type,
     optional: Type,
     mut_target: Type,
+    /// Owned argument type for `set_*` (concrete message `Child<A>`, even when lazy).
+    set_target: Type,
     /// Repeated `as_slice` element (`i32`, `impl Deref<Target = str>`, …).
     slice_elem: Type,
     /// Map value view (`i32`, `str`, `Address<A>`, …).
@@ -719,6 +789,7 @@ fn copy_views(ty: Type) -> WireViews {
         implicit: ty.clone(),
         optional: ty.clone(),
         mut_target: ty.clone(),
+        set_target: ty.clone(),
         slice_elem: ty.clone(),
         map_value: ty,
         map_value_mut: None,
@@ -731,6 +802,7 @@ fn string_views() -> WireViews {
         implicit: parse_quote! { &str },
         optional: parse_quote! { &'a str },
         mut_target: owned.clone(),
+        set_target: owned.clone(),
         slice_elem: parse_quote! { impl ::core::ops::Deref<Target = str> },
         map_value: parse_quote! { str },
         map_value_mut: Some(owned),
@@ -743,6 +815,7 @@ fn len_bytes_views() -> WireViews {
         implicit: parse_quote! { &[u8] },
         optional: parse_quote! { &'a [u8] },
         mut_target: owned.clone(),
+        set_target: owned.clone(),
         slice_elem: parse_quote! { impl ::core::ops::Deref<Target = [u8]> },
         map_value: parse_quote! { [u8] },
         map_value_mut: Some(owned),
