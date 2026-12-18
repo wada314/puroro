@@ -305,12 +305,14 @@ pub fn generate(request: &CodegenRequest) -> Result<CodeGeneratorResponse> {
     Ok(CodeGeneratorResponse::from_files(vec![file, manifest]))
 }
 
-/// Validate `(puroro.child_parse) = LAZY` / `(puroro.message_child_parse) = LAZY`.
+/// Validate `(puroro.child_parse) = CHILD_PARSE_LAZY` /
+/// `(puroro.message_child_parse) = CHILD_PARSE_LAZY`.
 ///
-/// v1 allows `LAZY` only on non-`oneof` singular length-delimited message fields.
-/// Rejects `LAZY` (explicit or inherited without an `EAGER` override) on `oneof`,
-/// `repeated`, `map` message values, and `DELIMITED` group fields, as well as
-/// explicit field-level `LAZY` on non-message fields.
+/// Currently allows `CHILD_PARSE_LAZY` only on non-`oneof` singular
+/// length-delimited message fields. Rejects `CHILD_PARSE_LAZY` (explicit or
+/// inherited without a `CHILD_PARSE_EAGER` override) on `oneof`, `repeated`,
+/// `map` message values, and `DELIMITED` group fields, as well as explicit
+/// field-level `CHILD_PARSE_LAZY` on non-message fields.
 fn validate_lazy_child_parse(file: &File<'_>) -> Result<()> {
     use crate::descriptor::ChildParse;
     use crate::field_kind::{ResolvedChildParse, resolve_child_parse};

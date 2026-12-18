@@ -70,9 +70,10 @@ enum UnknownFieldsPolicy {
 // unspecified). Orthogonal to `message_layout`, except that unspecified
 // layout picks boxed for lazy fields so unset slots stay pointer-sized.
 //
-// v1 rejects `LAZY` (explicit or inherited) on `oneof`, `repeated`, `map`
-// message values, and `DELIMITED` / group fields unless overridden to
-// `CHILD_PARSE_EAGER`, as well as explicit `LAZY` on non-message fields.
+// Codegen currently rejects `CHILD_PARSE_LAZY` (explicit or inherited) on
+// `oneof`, `repeated`, `map` message values, and `DELIMITED` / group fields
+// unless overridden to `CHILD_PARSE_EAGER`, as well as explicit
+// `CHILD_PARSE_LAZY` on non-message fields.
 //
 // On a message, this is the default for fields declared on that message.
 // It does not force every embedding of that type elsewhere. A field option

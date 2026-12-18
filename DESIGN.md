@@ -797,13 +797,13 @@ Resolution, for a message field:
 
 `(puroro.message_layout)` (inline versus boxed) is a separate choice, except that when `message_layout` is `UNSPECIFIED`, `LAZY` defaults to boxed so unset slots remain pointer-sized. `CHILD_PARSE_UNSPECIFIED` and `CHILD_PARSE_EAGER` parse eagerly.
 
-In v1, `CHILD_PARSE_LAZY` wraps non-`oneof` singular length-delimited message fields in [`::puroro::Lazy<M>`](src/lazy.rs):
+`CHILD_PARSE_LAZY` wraps non-`oneof` singular length-delimited message fields in [`::puroro::Lazy<M>`](src/lazy.rs):
 
 - **Getters / mutators:** `field(&self) -> Option<&Lazy<Child<A>>>`, `field_mut(&mut self) -> &mut Lazy<Child<A>>`, `set_field(&mut self, src: impl Into<Lazy<Child<A>>>)`, `clear_field(&mut self)`.
 - **Wire decode / encode:** decoding buffers raw bytes in `Vec<u8, M::Alloc>` without parsing inner fields (deferring errors such as `InvalidUtf8` until `get()`); multiple wire occurrences record frame boundaries so malformed/truncated frames cannot splice across boundaries and invalidate any cached parse, while `RECURSION_LIMIT` is preserved across lazy boundaries. Re-encoding an untouched `Lazy<M>` writes back the raw wire bytes directly.
 - **`PartialEq`:** always parses both sides via `get()` (no raw-byte equality shortcut, preserving `NaN != NaN` semantics; decode failure returns `false`).
 - **Concurrency & allocators:** backed by `cached_pair::sync::Pair`, so `Lazy<M>` is `Send + Sync` when `M` and `M::Alloc` are (e.g. `Global`), while `!Send` / `!Sync` allocators such as `&Bump` work on a single thread.
-- **v1 scope limits:** `oneof` variants, `repeated` messages, `map` message values, and `DELIMITED` / group fields reject `LAZY` at codegen time unless overridden with `(puroro.child_parse) = CHILD_PARSE_EAGER`. Explicit field-level `LAZY` on non-message fields is also rejected.
+- **Current scope limits:** `oneof` variants, `repeated` messages, `map` message values, and `DELIMITED` / group fields reject `CHILD_PARSE_LAZY` at codegen time unless overridden with `(puroro.child_parse) = CHILD_PARSE_EAGER`. Explicit field-level `CHILD_PARSE_LAZY` on non-message fields is also rejected.
 
 ---
 
@@ -1421,7 +1421,7 @@ These traits are **not** yet emitted by `protoc-gen-puroro`. The hand-written [`
 
 Message-level lazy aliases (`NameLazy`) and `TaskView` remain removed / superseded (the archived `Address` view spike remains in [`archive/address-view-spike`](archive/address-view-spike/) for history only).
 
-Field-level `::puroro::Lazy<M>` is shipped in v1 for non-`oneof` singular length-delimited message fields (`(puroro.child_parse) = CHILD_PARSE_LAZY` / `(puroro.message_child_parse) = CHILD_PARSE_LAZY`; see [§4.5](#child-parse-timing-lazym)). Supporting `LAZY` in `oneof` variants, `repeated` messages, `map` message values, and `DELIMITED` group fields remains deferred.
+Field-level `::puroro::Lazy<M>` is shipped for non-`oneof` singular length-delimited message fields (`(puroro.child_parse) = CHILD_PARSE_LAZY` / `(puroro.message_child_parse) = CHILD_PARSE_LAZY`; see [§4.5](#child-parse-timing-lazym)). Supporting `CHILD_PARSE_LAZY` in `oneof` variants, `repeated` messages, `map` message values, and `DELIMITED` group fields remains deferred.
 
 ---
 
@@ -1429,7 +1429,7 @@ Field-level `::puroro::Lazy<M>` is shipped in v1 for non-`oneof` singular length
 
 - **Unknown-field preservation opt-out.** `(puroro.unknown_fields) = DISCARD` bakes [`DiscardUnknowns`](puroro-rt/src/unknown_fields.rs). File-level / package default is not wired.
 - **Unknown-field reject-on-decode.** Shipped as `(puroro.unknown_fields) = REJECT` ([§4.9](#49-unknown-fields)). This failure is outside the protobuf spec. File-level / package default is not wired, same as Discard.
-- **Service / RPC stub codegen.** Shipped (v1): `protoc-gen-puroro` emits cfg-gated tonic client/server stubs (generated-crate feature `tonic`) wired to `puroro::tonic::PuroroCodec`. Unary and server-streaming loopback round-trips are covered by `puroro-codegen-tests` `grpc_helloworld`. Open follow-up (module-name clash guard) lives in [`.cursor/plans/service-rpc-stub-codegen.md`](.cursor/plans/service-rpc-stub-codegen.md) Future work.
+- **Service / RPC stub codegen.** Shipped: `protoc-gen-puroro` emits cfg-gated tonic client/server stubs (generated-crate feature `tonic`) wired to `puroro::tonic::PuroroCodec`. Unary and server-streaming loopback round-trips are covered by `puroro-codegen-tests` `grpc_helloworld`. Open follow-up (module-name clash guard) lives in [`.cursor/plans/service-rpc-stub-codegen.md`](.cursor/plans/service-rpc-stub-codegen.md) Future work.
 - **gRPC with custom allocators.** Not supported via tonic stubs (tonic’s `Default` codec construction and `Send + 'static` bounds). Separate companion (`puroro-rpc`, phases 2–5 + bidi + client-streaming): [`.cursor/plans/puroro-rpc.md`](.cursor/plans/puroro-rpc.md) (`AReq` / `AResp` independent, async unary and client-streaming with one response, async server-streaming / bidi `Response<Stream>`, handler futures not `Send`, convenience `h2`, `rpc::{…}_client` over `Channel`). Remaining: user-facing docs. Tonic posture: [plan decision](.cursor/plans/service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).
 - **Well-known types / descriptor messages.** Leaf crate [`puroro-types`](puroro-types/) ships generated `google.protobuf` descriptor messages and common WKTs (`descriptors` / `wkt` features). `puroro` / `puroro-rt` do not depend on it (avoids a cycle). Hand-written `Timestamp` ↔ [`SystemTime`](https://doc.rust-lang.org/std/time/struct.SystemTime.html) and `Duration` ↔ [`std::time::Duration`](https://doc.rust-lang.org/std/time/struct.Duration.html) helpers (plus `normalize`) ship in that crate; richer packing for `Any` is still open. Wrapper `From`/`Into` would need codegen special cases and is not planned.
 - **Descriptor set embedding.** [`Message::FULL_NAME`](#31-message-identity-and-descriptors) and the generated-crate `descriptors::FILE_DESCRIPTOR_SET` embedding (raw `proto_file` LEN bodies) are shipped. Parsed descriptor object graphs / reflection stay below.
