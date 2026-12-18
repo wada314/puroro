@@ -13,17 +13,17 @@ use crate::resolved::{FileSet, Message};
 use ::proc_macro2::Ident;
 
 /// FileSet-wide emission context shared across every file, message, and field.
-pub(crate) struct EmitContext {
-    storage: MessageStoragePlan,
-    required: RequiredFieldsPlan,
+pub(crate) struct EmitContext<'a> {
+    storage: MessageStoragePlan<'a>,
+    required: RequiredFieldsPlan<'a>,
     tonic: Option<TonicEmitOptions>,
     emit_rpc: bool,
 }
 
-impl EmitContext {
+impl<'a> EmitContext<'a> {
     /// Plan global schema state for `file_set` and capture codegen emit options.
     pub(crate) fn new(
-        file_set: &FileSet<'_>,
+        file_set: &FileSet<'a>,
         tonic: Option<TonicEmitOptions>,
         emit_rpc: bool,
     ) -> Self {
@@ -43,15 +43,15 @@ impl EmitContext {
         self.emit_rpc
     }
 
-    pub(super) fn may_have_required(&self, message: &Message<'_>) -> bool {
+    pub(super) fn may_have_required(&self, message: &Message<'a>) -> bool {
         self.required.may_have_required(message)
     }
 
     /// Derive per-message emission context (planned fields, idents, flags) for `message`.
-    pub(super) fn for_message<'a>(
-        &'a self,
+    pub(super) fn for_message<'ctx>(
+        &'ctx self,
         message: &'a Message<'a>,
-    ) -> Result<MessageEmitContext<'a>> {
+    ) -> Result<MessageEmitContext<'ctx, 'a>> {
         let type_name = message.name().to_ident(RustIdentKind::Type)?;
         let companion = type_name_to_module_ident(message.name())?;
         let fields_name = message
@@ -76,8 +76,8 @@ impl EmitContext {
 }
 
 /// Per-message emission context shared between message and field emitters.
-pub(super) struct MessageEmitContext<'a> {
-    global: &'a EmitContext,
+pub(super) struct MessageEmitContext<'ctx, 'a> {
+    global: &'ctx EmitContext<'a>,
     message: &'a Message<'a>,
     field_plan: MessageFieldPlan<'a>,
     type_name: Ident,
@@ -87,7 +87,7 @@ pub(super) struct MessageEmitContext<'a> {
     may_have_required: bool,
 }
 
-impl<'a> MessageEmitContext<'a> {
+impl<'a> MessageEmitContext<'_, 'a> {
     pub(super) fn field_plan(&self) -> &MessageFieldPlan<'a> {
         &self.field_plan
     }
@@ -124,7 +124,7 @@ impl<'a> MessageEmitContext<'a> {
         self.may_have_required
     }
 
-    pub(super) fn child_may_have_required(&self, child: &Message<'_>) -> bool {
+    pub(super) fn child_may_have_required(&self, child: &Message<'a>) -> bool {
         self.global.may_have_required(child)
     }
 }

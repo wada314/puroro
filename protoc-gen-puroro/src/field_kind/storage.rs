@@ -1,8 +1,8 @@
 //! FileSet-wide nested-message storage (boxed vs inlined).
 
+use super::MessageKey;
 use super::tarjan::tarjan;
 use crate::descriptor::MessageLayout;
-use crate::descriptor::ProtoFqn;
 use crate::resolved::{Field, FieldOccurrence, FileSet, Message, SingularPresence, TypeRef};
 use ::std::collections::{HashMap, HashSet};
 
@@ -10,16 +10,16 @@ use ::std::collections::{HashMap, HashSet};
 ///
 /// Missing keys are boxed (repeated / map / ineligible / default).
 #[derive(Debug, Default)]
-pub struct MessageStoragePlan {
-    /// Owner FQN → field numbers stored inline in the parent struct.
-    inline: HashMap<ProtoFqn, HashSet<i32>>,
+pub struct MessageStoragePlan<'a> {
+    /// Owner message pointer → field numbers stored inline in the parent struct.
+    inline: HashMap<MessageKey<'a>, HashSet<i32>>,
 }
 
-impl MessageStoragePlan {
+impl<'a> MessageStoragePlan<'a> {
     /// Whether `owner`'s singular field `field_number` is inlined.
-    pub fn is_inline(&self, owner: &Message<'_>, field_number: i32) -> bool {
+    pub fn is_inline(&self, owner: &Message<'a>, field_number: i32) -> bool {
         self.inline
-            .get(owner.fqn())
+            .get(&MessageKey::of(owner))
             .is_some_and(|fields| fields.contains(&field_number))
     }
 }
@@ -30,9 +30,10 @@ impl MessageStoragePlan {
 /// Same-SCC edges (self / mutual recursion) always box. `(puroro.message_layout)
 /// = BOXED` is always honored; `INLINE` is ignored when illegal. Unspecified
 /// uses the auto-inline heuristic (1..=4 Copy scalar / enum fields on the child).
-pub fn plan_message_storage<'a>(file_set: &FileSet<'a>) -> MessageStoragePlan {
+pub fn plan_message_storage<'a>(file_set: &FileSet<'a>) -> MessageStoragePlan<'a> {
     let messages = super::collect_messages(file_set);
-    let scc = scc_ids(&messages);
+    let index_by_key = super::message_index(&messages);
+    let scc = scc_ids(&messages, &index_by_key);
     let mut plan = MessageStoragePlan::default();
     for (idx, owner) in messages.iter().enumerate() {
         for field in owner.fields() {
@@ -45,23 +46,19 @@ pub fn plan_message_storage<'a>(file_set: &FileSet<'a>) -> MessageStoragePlan {
             if child.is_map_entry() {
                 continue;
             }
-            let Some(child_idx) = index_of(&messages, child) else {
+            let Some(&child_idx) = index_by_key.get(&MessageKey::of(child)) else {
                 continue;
             };
             let same_scc = scc[idx] == scc[child_idx];
             if decide_inline(owner, field, child, same_scc) {
                 plan.inline
-                    .entry(owner.fqn().clone())
+                    .entry(MessageKey::of(owner))
                     .or_default()
                     .insert(field.number());
             }
         }
     }
     plan
-}
-
-fn index_of<'a>(messages: &[&'a Message<'a>], target: &'a Message<'a>) -> Option<usize> {
-    messages.iter().position(|m| m.fqn() == target.fqn())
 }
 
 fn is_singular_message(field: &Field<'_>) -> bool {
@@ -149,12 +146,11 @@ fn is_copy_scalar_or_enum(field: &Field<'_>) -> bool {
 /// Isolated types (no message edges) each get their own component.
 ///
 /// Implemented with Tarjan's SCC algorithm (one DFS; see [`super::tarjan`]).
-fn scc_ids(messages: &[&Message<'_>]) -> Vec<usize> {
+fn scc_ids<'a>(
+    messages: &[&'a Message<'a>],
+    index_by_key: &HashMap<MessageKey<'a>, usize>,
+) -> Vec<usize> {
     let n = messages.len();
-    let mut index_by_fqn = HashMap::with_capacity(n);
-    for (i, m) in messages.iter().enumerate() {
-        index_by_fqn.insert(m.fqn(), i);
-    }
     let mut adj = vec![Vec::new(); n];
     for (i, owner) in messages.iter().enumerate() {
         for field in owner.fields() {
@@ -164,7 +160,7 @@ fn scc_ids(messages: &[&Message<'_>]) -> Vec<usize> {
             let TypeRef::Message(child) = field.type_ref() else {
                 continue;
             };
-            if let Some(&j) = index_by_fqn.get(child.fqn()) {
+            if let Some(&j) = index_by_key.get(&MessageKey::of(child)) {
                 adj[i].push(j);
             }
         }
@@ -174,8 +170,8 @@ fn scc_ids(messages: &[&Message<'_>]) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::collect_messages;
-    use super::{index_of, plan_message_storage, scc_ids};
+    use super::super::{collect_messages, message_index};
+    use super::{plan_message_storage, scc_ids};
     use crate::descriptor::test_helpers as desc;
     use crate::descriptor::{
         FieldDesc, FieldType, MessageDesc, MessageLayout, ProtoFile, ProtoFqn,
@@ -224,19 +220,15 @@ mod tests {
 
     fn scc_of<'a>(set: &'a FileSet<'a>) -> (Vec<&'a Message<'a>>, Vec<usize>) {
         let messages = collect_messages(set);
-        let ids = scc_ids(&messages);
+        let index_by_key = message_index(&messages);
+        let ids = scc_ids(&messages, &index_by_key);
         (messages, ids)
     }
 
     fn msg_idx<'a>(messages: &[&'a Message<'a>], name: &str) -> usize {
-        index_of(messages, message_in(messages, name)).expect("index")
-    }
-
-    fn message_in<'a>(messages: &[&'a Message<'a>], name: &str) -> &'a Message<'a> {
         messages
             .iter()
-            .copied()
-            .find(|m| m.name() == name)
+            .position(|m| m.name() == name)
             .unwrap_or_else(|| panic!("missing {name}"))
     }
 

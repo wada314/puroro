@@ -27,7 +27,7 @@ pub(super) struct RenderedMessageItems {
 }
 
 /// Render the message struct (parent) and companion (`FIELD_*`, defaults, oneofs).
-pub(super) fn render_items(ctx: &MessageEmitContext<'_>) -> Result<RenderedMessageItems> {
+pub(super) fn render_items(ctx: &MessageEmitContext<'_, '_>) -> Result<RenderedMessageItems> {
     let field_plan = ctx.field_plan();
     let name = ctx.type_name();
     let companion = ctx.companion();
@@ -311,7 +311,7 @@ fn slot_applied(message_type_name: &str, field: &FieldEmit) -> Result<TokenStrea
 /// One catalog type per slot. The struct and `HasField` name this alias.
 fn render_slot_aliases(
     fields: &[FieldEmit],
-    ctx: &MessageEmitContext<'_>,
+    ctx: &MessageEmitContext<'_, '_>,
 ) -> Result<Vec<TokenStream>> {
     let message_type_name = ctx.type_name_str();
     let companion = ctx.companion();
@@ -329,7 +329,7 @@ fn render_slot_aliases(
 
 fn render_struct_fields(
     fields: &[FieldEmit],
-    ctx: &MessageEmitContext<'_>,
+    ctx: &MessageEmitContext<'_, '_>,
 ) -> Result<Vec<TokenStream>> {
     let message_type_name = ctx.type_name_str();
     fields
@@ -344,7 +344,7 @@ fn render_struct_fields(
 
 fn render_has_slot_impls(
     fields: &[FieldEmit],
-    ctx: &MessageEmitContext<'_>,
+    ctx: &MessageEmitContext<'_, '_>,
 ) -> Result<Vec<TokenStream>> {
     let fields_name = ctx.fields_name();
     let companion = ctx.companion();

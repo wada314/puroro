@@ -20,7 +20,39 @@ use crate::descriptor::features::{EnumType, RepeatedFieldEncoding, Utf8Validatio
 use crate::error::Result;
 use crate::proto_ident::{ProtoIdent, RustIdentKind};
 use crate::resolved::{Enum, Field, FileSet, Message, SingularPresence, TypeRef};
+use ::core::marker::PhantomData;
+use ::core::ptr;
+use ::std::collections::HashMap;
 use ::syn::Ident;
+
+/// Pointer-identity key for an arena-allocated [`Message`].
+///
+/// Every [`Message`] in a [`FileSet`] is allocated once inside the schema
+/// [`Arena`](crate::resolved::Arena) and never moves for `'a`, so its pointer
+/// address uniquely identifies the message without cloning or hashing its FQN.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct MessageKey<'a> {
+    ptr: *const (),
+    _lifetime: PhantomData<&'a Message<'a>>,
+}
+
+impl<'a> MessageKey<'a> {
+    pub(super) fn of(message: &Message<'a>) -> Self {
+        Self {
+            ptr: ptr::from_ref(message).cast(),
+            _lifetime: PhantomData,
+        }
+    }
+}
+
+/// Map each arena-allocated [`Message`] pointer to its index in `messages`.
+pub(super) fn message_index<'a>(messages: &[&'a Message<'a>]) -> HashMap<MessageKey<'a>, usize> {
+    let mut index = HashMap::with_capacity(messages.len());
+    for (i, &msg) in messages.iter().enumerate() {
+        index.insert(MessageKey::of(msg), i);
+    }
+    index
+}
 
 /// Collect every non-map-entry message across all files in `file_set`.
 pub(super) fn collect_messages<'a>(file_set: &FileSet<'a>) -> Vec<&'a Message<'a>> {

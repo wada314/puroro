@@ -119,7 +119,7 @@ impl<'a> PlannedOneof<'a> {
 /// [`MessageStoragePlan`] (SCC + `(puroro.message_layout)` + heuristic).
 pub fn plan_fields<'a>(
     message: &'a Message<'a>,
-    storage: &MessageStoragePlan,
+    storage: &MessageStoragePlan<'a>,
 ) -> Result<MessageFieldPlan<'a>> {
     let mut fields: Vec<&'a Field<'a>> = message.fields().collect();
     fields.sort_by_key(|f| f.number());
@@ -218,7 +218,7 @@ fn plan_field<'a>(
     owner: &'a Message<'a>,
     field: &'a Field<'a>,
     next_bit: &mut usize,
-    storage: &MessageStoragePlan,
+    storage: &MessageStoragePlan<'a>,
 ) -> Result<PlannedField<'a>> {
     let field_const = field_number_const(field.name())?;
 

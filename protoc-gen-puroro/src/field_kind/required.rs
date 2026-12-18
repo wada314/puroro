@@ -1,46 +1,52 @@
 //! FileSet-wide transitive `LEGACY_REQUIRED` reachability analysis.
 
-use crate::descriptor::ProtoFqn;
+use super::MessageKey;
 use crate::resolved::{FieldOccurrence, FileSet, Message, TypeRef};
-use ::std::collections::{HashMap, HashSet, VecDeque};
+use ::std::collections::{HashSet, VecDeque};
 
 /// Per-message `MAY_HAVE_REQUIRED` summary for a [`FileSet`].
 #[derive(Debug, Default)]
-pub struct RequiredFieldsPlan {
-    may_have_required: HashSet<ProtoFqn>,
+pub struct RequiredFieldsPlan<'a> {
+    may_have_required: HashSet<MessageKey<'a>>,
 }
 
-impl RequiredFieldsPlan {
+impl<'a> RequiredFieldsPlan<'a> {
     /// Whether `message` or any transitively nested message reachable from it
     /// declares a `LEGACY_REQUIRED` (`required`) field.
-    pub fn may_have_required(&self, message: &Message<'_>) -> bool {
-        self.may_have_required.contains(message.fqn())
+    pub fn may_have_required(&self, message: &Message<'a>) -> bool {
+        self.may_have_required.contains(&MessageKey::of(message))
     }
 }
 
 /// Compute transitive `LEGACY_REQUIRED` reachability across every message in `file_set`.
 ///
-/// Seeds with messages that declare any direct `is_legacy_required()` field,
-/// then propagates backward along `parent -> child` message references (singular,
-/// oneof, repeated, and map value edges) using BFS so cyclic schemas terminate.
-pub fn plan_may_have_required(file_set: &FileSet<'_>) -> RequiredFieldsPlan {
+/// Scans messages for any direct `is_legacy_required()` field and returns early
+/// with an empty plan if none exist. Otherwise builds reverse parent edges keyed
+/// by message pointer identity and propagates backward using BFS so cyclic
+/// schemas terminate.
+pub fn plan_may_have_required<'a>(file_set: &FileSet<'a>) -> RequiredFieldsPlan<'a> {
     let messages = super::collect_messages(file_set);
-    let n = messages.len();
-    let mut index_by_fqn = HashMap::with_capacity(n);
-    for (i, msg) in messages.iter().enumerate() {
-        index_by_fqn.insert(msg.fqn(), i);
+    let mut queue: VecDeque<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, msg)| msg.fields().any(|f| f.is_legacy_required()))
+        .map(|(idx, _)| idx)
+        .collect();
+
+    if queue.is_empty() {
+        return RequiredFieldsPlan::default();
     }
 
+    let n = messages.len();
+    let index_by_key = super::message_index(&messages);
     let mut parents = vec![Vec::new(); n];
     let mut marked = vec![false; n];
-    let mut queue = VecDeque::new();
+    for &idx in &queue {
+        marked[idx] = true;
+    }
 
     for (parent_idx, msg) in messages.iter().enumerate() {
         for field in msg.fields() {
-            if field.is_legacy_required() && !marked[parent_idx] {
-                marked[parent_idx] = true;
-                queue.push_back(parent_idx);
-            }
             let child_msg = match (field.occurrence(), field.type_ref()) {
                 (FieldOccurrence::Map, TypeRef::Message(entry)) if entry.is_map_entry() => entry
                     .fields()
@@ -54,7 +60,7 @@ pub fn plan_may_have_required(file_set: &FileSet<'_>) -> RequiredFieldsPlan {
                 _ => None,
             };
             if let Some(child) = child_msg
-                && let Some(&child_idx) = index_by_fqn.get(child.fqn())
+                && let Some(&child_idx) = index_by_key.get(&MessageKey::of(child))
             {
                 parents[child_idx].push(parent_idx);
             }
@@ -74,7 +80,7 @@ pub fn plan_may_have_required(file_set: &FileSet<'_>) -> RequiredFieldsPlan {
         .into_iter()
         .enumerate()
         .filter(|&(i, _)| marked[i])
-        .map(|(_, m)| m.fqn().clone())
+        .map(|(_, m)| MessageKey::of(m))
         .collect();
 
     RequiredFieldsPlan { may_have_required }
@@ -253,5 +259,55 @@ mod tests {
             .unwrap();
         assert!(plan.may_have_required(inner));
         assert!(plan.may_have_required(outer));
+    }
+
+    #[test]
+    fn proto3_referencing_proto2_required_still_propagates() {
+        let arena = Arena::new();
+        let req_field = FieldDesc {
+            label: FieldLabel::Required,
+            ..desc::field("id", 1, FieldType::Int32)
+        };
+        let mut opt_field = desc::field("id", 1, FieldType::Int32);
+        opt_field.label = FieldLabel::Optional;
+
+        let files = [
+            ProtoFile {
+                syntax: Syntax::Proto2,
+                messages: vec![
+                    MessageDesc {
+                        fields: vec![req_field],
+                        ..desc::message("ReqLeaf")
+                    },
+                    MessageDesc {
+                        fields: vec![opt_field],
+                        ..desc::message("OptLeaf")
+                    },
+                ],
+                ..desc::proto_file("dep.proto", "dep")
+            },
+            ProtoFile {
+                syntax: Syntax::Proto3,
+                dependency: vec!["dep.proto".into()],
+                messages: vec![
+                    MessageDesc {
+                        fields: vec![msg_field("req", 1, ".dep.ReqLeaf")],
+                        ..desc::message("ReqHolder")
+                    },
+                    MessageDesc {
+                        fields: vec![msg_field("opt", 1, ".dep.OptLeaf")],
+                        ..desc::message("OptHolder")
+                    },
+                ],
+                ..desc::proto_file("app.proto", "app")
+            },
+        ];
+
+        let set = resolve(&arena, &files).unwrap();
+        let plan = plan_may_have_required(&set);
+        assert!(plan.may_have_required(message(&set, "ReqLeaf")));
+        assert!(plan.may_have_required(message(&set, "ReqHolder")));
+        assert!(!plan.may_have_required(message(&set, "OptLeaf")));
+        assert!(!plan.may_have_required(message(&set, "OptHolder")));
     }
 }

@@ -114,7 +114,7 @@ pub(crate) struct TonicEmitOptions {
     pub build_server: bool,
 }
 
-fn prepare_message(message: &Message<'_>, ctx: &EmitContext) -> Result<PreparedMessage> {
+fn prepare_message<'a>(message: &'a Message<'a>, ctx: &EmitContext<'a>) -> Result<PreparedMessage> {
     let msg_ctx = ctx.for_message(message)?;
     let rendered = message::render_items(&msg_ctx)?;
 
@@ -144,7 +144,7 @@ fn prepare_enum(enumeration: &Enum<'_>) -> Result<PreparedEnum> {
     })
 }
 
-pub(crate) fn prepare_file(file: &File<'_>, ctx: &EmitContext) -> Result<PreparedFile> {
+pub(crate) fn prepare_file<'a>(file: &'a File<'a>, ctx: &EmitContext<'a>) -> Result<PreparedFile> {
     let tonic = ctx.tonic();
     let emit_rpc = ctx.emit_rpc();
     let mut tonic_inner = Vec::new();

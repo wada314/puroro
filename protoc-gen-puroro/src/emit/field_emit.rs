@@ -290,9 +290,9 @@ impl FieldEmit {
     }
 }
 
-pub(super) fn emit_member(
-    member: &MessageMember<'_>,
-    ctx: &MessageEmitContext<'_>,
+pub(super) fn emit_member<'a>(
+    member: &MessageMember<'a>,
+    ctx: &MessageEmitContext<'_, 'a>,
 ) -> Result<FieldEmit> {
     match member {
         MessageMember::Oneof(o) => Ok(FieldEmit::Oneof(Box::new(emit_oneof(o, ctx)?))),
@@ -300,7 +300,7 @@ pub(super) fn emit_member(
     }
 }
 
-fn emit_oneof(o: &PlannedOneof<'_>, ctx: &MessageEmitContext<'_>) -> Result<OneofEmit> {
+fn emit_oneof<'a>(o: &PlannedOneof<'a>, ctx: &MessageEmitContext<'_, 'a>) -> Result<OneofEmit> {
     let name = o.name().to_ident(RustIdentKind::Field)?;
     let mod_name = o.name().to_ident(RustIdentKind::Module)?;
     if o.variants().is_empty() {
@@ -338,7 +338,7 @@ fn emit_oneof(o: &PlannedOneof<'_>, ctx: &MessageEmitContext<'_>) -> Result<Oneo
     })
 }
 
-fn emit_field(field: &PlannedField<'_>, ctx: &MessageEmitContext<'_>) -> Result<FieldEmit> {
+fn emit_field<'a>(field: &PlannedField<'a>, ctx: &MessageEmitContext<'_, 'a>) -> Result<FieldEmit> {
     let name_ident = field.name().to_ident(RustIdentKind::Field)?;
     Ok(match field.kind() {
         FieldKind::Map { .. } => FieldEmit::Map(Box::new(emit_map(field, name_ident, ctx)?)),
@@ -351,10 +351,10 @@ fn emit_field(field: &PlannedField<'_>, ctx: &MessageEmitContext<'_>) -> Result<
     })
 }
 
-fn emit_oneof_variant(
-    field: &PlannedField<'_>,
+fn emit_oneof_variant<'a>(
+    field: &PlannedField<'a>,
     index: usize,
-    ctx: &MessageEmitContext<'_>,
+    ctx: &MessageEmitContext<'_, 'a>,
 ) -> Result<OneofVariantEmit> {
     let name = field.name().to_ident(RustIdentKind::Method)?;
     let FieldKind::Singular {
@@ -407,10 +407,10 @@ fn emit_oneof_variant(
     })
 }
 
-fn emit_repeated(
-    field: &PlannedField<'_>,
+fn emit_repeated<'a>(
+    field: &PlannedField<'a>,
     name_ident: Ident,
-    ctx: &MessageEmitContext<'_>,
+    ctx: &MessageEmitContext<'_, 'a>,
 ) -> Result<RepeatedEmit> {
     let FieldKind::Repeated { wire, encoding } = field.kind() else {
         return Err(Error::internal(format!(
@@ -454,10 +454,10 @@ fn emit_repeated(
     })
 }
 
-fn emit_map(
-    field: &PlannedField<'_>,
+fn emit_map<'a>(
+    field: &PlannedField<'a>,
     name_ident: Ident,
-    ctx: &MessageEmitContext<'_>,
+    ctx: &MessageEmitContext<'_, 'a>,
 ) -> Result<MapEmit> {
     let FieldKind::Map { key, value } = field.kind() else {
         return Err(Error::internal(format!(
@@ -493,10 +493,10 @@ fn emit_map(
     })
 }
 
-fn emit_scalar(
-    field: &PlannedField<'_>,
+fn emit_scalar<'a>(
+    field: &PlannedField<'a>,
     name_ident: Ident,
-    ctx: &MessageEmitContext<'_>,
+    ctx: &MessageEmitContext<'_, 'a>,
 ) -> Result<ScalarEmit> {
     let companion = ctx.companion();
     let FieldKind::Singular {
