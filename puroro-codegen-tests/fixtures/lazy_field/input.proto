@@ -21,6 +21,12 @@ message LazyDefaultOnly {
   SmallPoint point = 1 [(puroro.child_parse) = CHILD_PARSE_LAZY];
 }
 
+message RejectUnknownChild {
+  option (puroro.unknown_fields) = UNKNOWN_FIELDS_REJECT;
+
+  int32 x = 1;
+}
+
 message Envelope {
   Payload lazy_boxed = 1 [(puroro.child_parse) = CHILD_PARSE_LAZY];
   SmallPoint lazy_default_boxed = 2 [(puroro.child_parse) = CHILD_PARSE_LAZY];
@@ -31,6 +37,21 @@ message Envelope {
   Payload eager = 4;
   RequiredLeaf lazy_req_child = 5 [(puroro.child_parse) = CHILD_PARSE_LAZY];
   RequiredWrapper lazy_transitive_req = 6 [(puroro.child_parse) = CHILD_PARSE_LAZY];
+  RejectUnknownChild lazy_reject = 7 [(puroro.child_parse) = CHILD_PARSE_LAZY];
+}
+
+message DiscardInlineLazyOuter {
+  option (puroro.unknown_fields) = UNKNOWN_FIELDS_DISCARD;
+
+  SmallPoint p = 1 [
+    (puroro.child_parse) = CHILD_PARSE_LAZY,
+    (puroro.message_layout) = MESSAGE_LAYOUT_INLINE
+  ];
+  int32 y = 2;
+}
+
+message DiscardInlineLazyTop {
+  DiscardInlineLazyOuter outer = 1;
 }
 
 message MessageDefaultLazy {

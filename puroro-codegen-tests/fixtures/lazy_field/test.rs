@@ -1,16 +1,39 @@
 //! End-to-end tests for field-level `::puroro::Lazy<M>` and `MAY_HAVE_REQUIRED` validation.
 
 use crate::lazy_field::lazy_field::{
-    Envelope, LazyDefaultOnly, LazyNode, MessageDefaultLazy, Payload, RequiredLazyHolder,
+    DiscardInlineLazyOuter, DiscardInlineLazyTop, Envelope, LazyDefaultOnly, LazyNode,
+    MessageDefaultLazy, Payload, RejectUnknownChild, ReqLazyNode, RequiredLazyHolder,
     RequiredLeaf, RequiredWrapper, SmallPoint,
 };
 use ::allocator_api2::alloc::Global;
 use ::bumpalo::Bump;
 use ::bytes::Buf;
 use ::core::mem::size_of;
-use ::puroro::{BytesMut, DecodeError, Lazy, Message, StringMut};
+use ::puroro::{BytesMut, DecodeError, Lazy, Message, RECURSION_LIMIT, StringMut};
 use ::std::sync::{Arc, Barrier};
 use ::std::thread;
+
+fn push_varint(out: &mut Vec<u8>, mut val: usize) {
+    loop {
+        let mut b = (val & 0x7f) as u8;
+        val >>= 7;
+        if val != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if val == 0 {
+            break;
+        }
+    }
+}
+
+fn encode_len_field_long(field_number: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push((field_number << 3) | 2);
+    push_varint(&mut out, payload.len());
+    out.extend_from_slice(payload);
+    out
+}
 
 fn encode_len_field(field_number: u8, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -398,3 +421,144 @@ fn may_have_required_validate_skips_non_required_and_enforces_required() {
     holder.set_inline_req(ok2);
     holder.validate().expect("all required lazy fields valid");
 }
+
+fn encode_lazy_chain(levels: usize) -> Vec<u8> {
+    let mut payload = vec![0x08, 0x01];
+    for _ in 0..levels {
+        let mut outer = vec![0x08, 0x01];
+        outer.extend_from_slice(&encode_len_field_long(2, &payload));
+        payload = outer;
+    }
+    payload
+}
+
+#[test]
+fn recursion_limit_enforced_across_lazy_nodes_validate_and_partial_eq() {
+    // At RECURSION_LIMIT - 1 nested edges (leaf at depth = RECURSION_LIMIT - 1), all levels decode.
+    let wire_ok = encode_lazy_chain(RECURSION_LIMIT - 1);
+    let root_ok = LazyNode::<Global>::decode(wire_ok.as_slice()).unwrap();
+    let mut cur = &root_ok;
+    for _ in 0..(RECURSION_LIMIT - 1) {
+        cur = cur.next().unwrap().get().expect("within recursion limit");
+    }
+    assert!(cur.next().is_none());
+    assert_eq!(root_ok, LazyNode::<Global>::decode(wire_ok.as_slice()).unwrap());
+
+    // At RECURSION_LIMIT nested edges, root decode stays lazy, but deep get() hits RecursionLimitExceeded.
+    let wire_over = encode_lazy_chain(RECURSION_LIMIT);
+    let root_over = LazyNode::<Global>::decode(wire_over.as_slice()).unwrap();
+    let mut cur = &root_over;
+    for _ in 0..(RECURSION_LIMIT - 2) {
+        cur = cur.next().unwrap().get().unwrap();
+    }
+    assert_eq!(
+        cur.next().unwrap().get(),
+        Err(DecodeError::RecursionLimitExceeded)
+    );
+
+    // Very deep chain (500 levels) must terminate at RECURSION_LIMIT without stack overflow in PartialEq / validate().
+    let deep_wire = encode_lazy_chain(500);
+    let deep_a = LazyNode::<Global>::decode(deep_wire.as_slice()).unwrap();
+    let deep_b = LazyNode::<Global>::decode(deep_wire.as_slice()).unwrap();
+    assert_ne!(deep_a, deep_b);
+
+    let req_ok = ReqLazyNode::<Global>::decode(wire_ok.as_slice()).unwrap();
+    req_ok.validate().expect("required lazy chain within recursion limit");
+
+    let req_deep = ReqLazyNode::<Global>::decode(deep_wire.as_slice()).unwrap();
+    assert_eq!(req_deep.validate(), Err(DecodeError::RecursionLimitExceeded));
+}
+
+#[test]
+fn inline_lazy_with_discard_unknowns_encodes_without_pointer_collision() {
+    // Unparsed inline lazy field inside DISCARD parent + Top wrapper.
+    let mut p_wire = SmallPoint::new();
+    *p_wire.x_mut() = 1;
+    let p_bytes = p_wire.encode_to_vec();
+
+    let mut outer_wire = encode_len_field(1, &p_bytes);
+    outer_wire.extend_from_slice(&[0x10, 2]); // y = 2
+
+    let outer_decoded = DiscardInlineLazyOuter::<Global>::decode(outer_wire.as_slice()).unwrap();
+    assert_eq!(outer_decoded.encode_to_vec(), outer_wire);
+
+    let top_wire = encode_len_field(1, &outer_wire);
+    let top_decoded = DiscardInlineLazyTop::<Global>::decode(top_wire.as_slice()).unwrap();
+    assert_eq!(top_decoded.encode_to_vec(), top_wire);
+
+    let mut buf = Vec::new();
+    top_decoded.encode(&mut buf);
+    assert_eq!(buf, top_wire);
+
+    // Materialized / constructed inline lazy field encodes identically without corruption.
+    let mut top = DiscardInlineLazyTop::new();
+    let mut p = SmallPoint::new();
+    *p.x_mut() = 1;
+    top.outer_mut().set_p(p);
+    *top.outer_mut().y_mut() = 2;
+
+    let mut direct_buf = Vec::new();
+    top.encode(&mut direct_buf);
+    assert_eq!(top.encode_to_vec(), top_wire);
+    assert_eq!(direct_buf, top_wire);
+
+    let rt = DiscardInlineLazyTop::<Global>::decode(direct_buf.as_slice()).unwrap();
+    assert_eq!(rt.outer().unwrap().p().unwrap().get().unwrap().x().get(), 1);
+    assert_eq!(rt.outer().unwrap().y().get(), 2);
+}
+
+#[test]
+fn duplicate_malformed_frames_do_not_splice_and_get_mut_reencodes() {
+    // Frame 1: truncated varint `[0x18, 0x80]` (field 3/count). Frame 2: `[0x01]` (InvalidTag alone).
+    // Naive concatenation `[0x18, 0x80, 0x01]` would wrongly parse count=128; frame tracking must fail.
+    let f1 = encode_len_field(1, &[0x18, 0x80]);
+    let f2 = encode_len_field(1, &[0x01]);
+    let mut combined = f1.clone();
+    combined.extend_from_slice(&f2);
+
+    let env = Envelope::<Global>::decode(combined.as_slice()).unwrap();
+    assert_eq!(
+        env.lazy_boxed().unwrap().get(),
+        Err(DecodeError::UnexpectedEof)
+    );
+
+    // Consistent with materializing frame 1 first.
+    let mut env_mat = Envelope::<Global>::decode(f1.as_slice()).unwrap();
+    assert_eq!(
+        env_mat.lazy_boxed_mut().materialize(),
+        Err(DecodeError::UnexpectedEof)
+    );
+
+    // Mutating via get_mut() updates re-encoded wire output.
+    let mut p = Payload::new();
+    p.text_mut().set("before");
+    let wire = encode_len_field(1, &p.encode_to_vec());
+    let mut env_edit = Envelope::<Global>::decode(wire.as_slice()).unwrap();
+    env_edit
+        .lazy_boxed_mut()
+        .get_mut()
+        .unwrap()
+        .text_mut()
+        .set("after");
+    assert!(env_edit.lazy_boxed().unwrap().raw_bytes().is_none());
+    let reencoded = env_edit.encode_to_vec();
+    let rt = Envelope::<Global>::decode(reencoded.as_slice()).unwrap();
+    assert_eq!(rt.lazy_boxed().unwrap().get().unwrap().text().get(), "after");
+}
+
+#[test]
+fn reject_unknown_child_defers_unrecognized_field_until_get() {
+    // Field 9 varint=1 is unrecognized on RejectUnknownChild.
+    let inner_bad = [0x48u8, 0x01];
+    let outer_wire = encode_len_field(7, &inner_bad);
+
+    let env = Envelope::<Global>::decode(outer_wire.as_slice()).unwrap();
+    assert_eq!(env.encode_to_vec(), outer_wire);
+    let lazy_rej: &Lazy<RejectUnknownChild> = env.lazy_reject().unwrap();
+    assert!(!lazy_rej.is_parsed());
+    assert_eq!(
+        lazy_rej.get(),
+        Err(DecodeError::UnrecognizedField { field_number: 9 })
+    );
+}
+

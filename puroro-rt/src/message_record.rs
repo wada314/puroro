@@ -413,6 +413,18 @@ where
         merge_message(self, buf)
     }
 
+    #[inline]
+    fn __merge_from_slice_with_depth(
+        &mut self,
+        slice: &[u8],
+        depth: usize,
+    ) -> Result<(), DecodeError>
+    where
+        A: Clone,
+    {
+        MessageMerge::merge_from_slice(self, slice, depth)
+    }
+
     fn unknown_fields(&self) -> impl Iterator<Item = ::puroro::UnknownField<'_>> + '_ {
         self.common.iter_unknown_fields()
     }
@@ -650,6 +662,18 @@ macro_rules! forward_record {
                 A: ::core::clone::Clone,
             {
                 ::puroro::Message::merge_from(&mut self.record, buf)
+            }
+
+            #[inline]
+            fn __merge_from_slice_with_depth(
+                &mut self,
+                slice: &[u8],
+                depth: usize,
+            ) -> ::core::result::Result<(), ::puroro::DecodeError>
+            where
+                A: ::core::clone::Clone,
+            {
+                ::puroro::Message::__merge_from_slice_with_depth(&mut self.record, slice, depth)
             }
 
             #[inline]

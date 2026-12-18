@@ -130,6 +130,23 @@ pub trait Message: Sized {
     where
         Self::Alloc: Clone;
 
+    /// Internal depth-aware slice merge used by [`Lazy`](crate::Lazy) so
+    /// deferred decoding enforces [`RECURSION_LIMIT`] across lazy boundaries.
+    #[doc(hidden)]
+    fn __merge_from_slice_with_depth(
+        &mut self,
+        mut slice: &[u8],
+        depth: usize,
+    ) -> Result<(), DecodeError>
+    where
+        Self::Alloc: Clone,
+    {
+        if depth >= RECURSION_LIMIT {
+            return Err(DecodeError::RecursionLimitExceeded);
+        }
+        self.merge_from(&mut slice)
+    }
+
     /// Decodes a complete message. Provided; requires `Self: Default`.
     fn decode<B: Buf>(mut buf: B) -> Result<Self, DecodeError>
     where

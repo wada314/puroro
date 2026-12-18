@@ -29,7 +29,8 @@ enum BytesLayout {
 // Layout of a singular nested message field in generated Rust.
 //
 // Unset and `MESSAGE_LAYOUT_UNSPECIFIED` let the generator pick (auto-inline
-// a tiny scalar-only child, otherwise boxed). `MESSAGE_LAYOUT_INLINE` requests
+// a tiny scalar-only child, otherwise boxed; `CHILD_PARSE_LAZY` defaults
+// unspecified layout to boxed). `MESSAGE_LAYOUT_INLINE` requests
 // embedding; `MESSAGE_LAYOUT_BOXED` pins a heap box. Repeated / map /
 // same-SCC (recursive) fields always box and ignore INLINE. Oneof message
 // variants use the same boxed-vs-inline rules as ordinary singular messages.

@@ -718,6 +718,7 @@ fn render_singular_accessors(
     let optional_ty = &field.optional_ty;
     let get = record_field(companion, &field.field_const);
     let get_mut = record_field_mut(companion, &field.field_const);
+    let set = record_field_mut(companion, &field.field_const);
     let clear = record_field_mut(companion, &field.field_const);
     let doc = &field.doc;
 
@@ -735,7 +736,7 @@ fn render_singular_accessors(
         let setter = if field.is_lazy {
             quote! {
                 pub fn #set_name(&mut self, src: impl ::core::convert::Into<#mut_target>) {
-                    *self.#name_mut() = src.into();
+                    #set.set(src.into());
                 }
             }
         } else {
@@ -831,7 +832,7 @@ fn render_validate(fields: &[FieldEmit], companion: &Ident) -> Option<TokenStrea
                     if f.is_lazy {
                         stmts.push(quote! {
                             if let ::core::option::Option::Some(child) = #slot.bind(common).get() {
-                                child.validate()?;
+                                ::puroro::Lazy::validate(child)?;
                             }
                         });
                     } else {

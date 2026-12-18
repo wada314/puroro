@@ -218,7 +218,7 @@ impl<M: MessageEncode> EncodeType for ProtoMessage<M> {
     {
         let n = ctx.body_len_for(value);
         encode::encode_varint(Varint::from_uint64(n as u64), buf);
-        value.encode_raw(ctx, buf);
+        ctx.with_nested(|ctx| value.encode_raw(ctx, buf));
     }
 }
 
@@ -239,7 +239,7 @@ impl<M: MessageEncode> EncodeType for ProtoGroup<M> {
     where
         Self: 'a,
     {
-        ctx.body_len_for(value)
+        ctx.with_nested(|ctx| value.encoded_len(ctx))
     }
 
     #[inline]
@@ -250,6 +250,6 @@ impl<M: MessageEncode> EncodeType for ProtoGroup<M> {
         B: BufMut,
         CA: Allocator + Clone,
     {
-        value.encode_raw(ctx, buf);
+        ctx.with_nested(|ctx| value.encode_raw(ctx, buf));
     }
 }

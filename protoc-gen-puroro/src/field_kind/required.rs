@@ -222,4 +222,54 @@ mod tests {
         assert!(plan.may_have_required(message(&set, "CycleB")));
         assert!(!plan.may_have_required(message(&set, "Unrelated")));
     }
+
+    #[test]
+    fn cross_file_nested_and_delimited_group_reachability() {
+        let arena = Arena::new();
+        let req_field = FieldDesc {
+            label: FieldLabel::Required,
+            ..desc::field("id", 1, FieldType::Int32)
+        };
+        let grp_field = FieldDesc {
+            type_name: Some(ProtoFqn::parse(".leaf.Req")),
+            ..desc::field("grp", 1, FieldType::Group)
+        };
+        let files = [
+            ProtoFile {
+                syntax: Syntax::Proto2,
+                messages: vec![MessageDesc {
+                    fields: vec![req_field],
+                    ..desc::message("Req")
+                }],
+                ..desc::proto_file("leaf.proto", "leaf")
+            },
+            ProtoFile {
+                syntax: Syntax::Proto2,
+                messages: vec![MessageDesc {
+                    nested_messages: vec![MessageDesc {
+                        fields: vec![grp_field],
+                        ..desc::message("Inner")
+                    }],
+                    fields: vec![msg_field("inner", 1, ".outer.Outer.Inner")],
+                    ..desc::message("Outer")
+                }],
+                ..desc::proto_file("outer.proto", "outer")
+            },
+        ];
+        let set = resolve(&arena, &files).unwrap();
+        let plan = plan_may_have_required(&set);
+        let outer = set
+            .files()
+            .find(|f| f.name() == "outer.proto")
+            .unwrap()
+            .messages()
+            .find(|m| m.name() == "Outer")
+            .unwrap();
+        let inner = outer
+            .nested_messages()
+            .find(|m| m.name() == "Inner")
+            .unwrap();
+        assert!(plan.may_have_required(inner));
+        assert!(plan.may_have_required(outer));
+    }
 }

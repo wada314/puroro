@@ -82,6 +82,7 @@ where
             return Err(DecodeError::InvalidTag);
         }
         self.__merge_with(
+            depth,
             buf,
             |buf, raw| {
                 let rem = buf.remaining();
@@ -103,6 +104,7 @@ where
             return Err(DecodeError::RecursionLimitExceeded);
         }
         self.__merge_with(
+            depth,
             slice,
             |slice, raw| {
                 raw.extend_from_slice(slice);
@@ -251,6 +253,14 @@ mod tests {
             crate::merge_message(self, buf)
         }
 
+        fn __merge_from_slice_with_depth(
+            &mut self,
+            slice: &[u8],
+            depth: usize,
+        ) -> Result<(), DecodeError> {
+            MessageMerge::merge_from_slice(self, slice, depth)
+        }
+
         fn unknown_fields(&self) -> impl Iterator<Item = UnknownField<'_>> + '_ {
             iter::empty()
         }
@@ -348,6 +358,74 @@ mod tests {
 
         field.deallocate(&common);
         field2.deallocate(&common);
+        common.deallocate();
+    }
+
+    #[test]
+    fn recursion_limit_given_left_encode_and_duplicate_malformed_frames() {
+        let mut common = TestCommon::new_in(Bits1::ZERO, Global);
+        let mut field =
+            SingularField::<ProtoMessage<Lazy<Leaf>>, MsgPresence, 1, Global, Boxed>::new_in(
+                Global,
+            );
+
+        // depth >= RECURSION_LIMIT fails on both slice and split-chunk merges.
+        let mut wire: &[u8] = &[2, 0x08, 0x01];
+        let mut scoped = ScopedBuf::new(&mut wire);
+        assert_eq!(
+            field
+                .bind_mut(&mut common)
+                .merge(WireType::Len, &mut scoped, RECURSION_LIMIT - 1),
+            Err(DecodeError::RecursionLimitExceeded)
+        );
+        let mut lazy_direct = Lazy::<Leaf>::new();
+        assert_eq!(
+            MessageMerge::merge_from_slice(&mut lazy_direct, &[0x08, 0x01], RECURSION_LIMIT),
+            Err(DecodeError::RecursionLimitExceeded)
+        );
+        let mut s: &[u8] = &[0x08, 0x01];
+        let mut sb = ScopedBuf::new(&mut s);
+        assert_eq!(
+            MessageMerge::merge_from_with_depth(&mut lazy_direct, &mut sb, RECURSION_LIMIT, None),
+            Err(DecodeError::RecursionLimitExceeded)
+        );
+
+        // Duplicate malformed frames: truncated varint `[0x08, 0x80]` + `[0x01]` must NOT splice
+        // into valid `x = 128`.
+        let mut bad_part1: &[u8] = &[2, 0x08, 0x80];
+        let mut s1 = ScopedBuf::new(&mut bad_part1);
+        field
+            .bind_mut(&mut common)
+            .merge(WireType::Len, &mut s1, 0)
+            .unwrap();
+        let mut bad_part2: &[u8] = &[1, 0x01];
+        let mut s2 = ScopedBuf::new(&mut bad_part2);
+        field
+            .bind_mut(&mut common)
+            .merge(WireType::Len, &mut s2, 0)
+            .unwrap();
+        assert_eq!(
+            field.bind(&common).get().unwrap().get().unwrap_err(),
+            DecodeError::UnexpectedEof
+        );
+
+        // Mutating via get_mut() enters GivenLeft and encoded_len / encode_raw encode the mutated M.
+        field.bind_mut(&mut common).clear();
+        let mut valid_wire: &[u8] = &[2, 0x08, 0x05];
+        let mut sv = ScopedBuf::new(&mut valid_wire);
+        field
+            .bind_mut(&mut common)
+            .merge(WireType::Len, &mut sv, 0)
+            .unwrap();
+        field.bind_mut(&mut common).get_mut().get_mut().unwrap().x = 42;
+        assert!(field.bind(&common).get().unwrap().raw_bytes().is_none());
+        let mut ctx = EncodeCtx::new();
+        assert_eq!(field.encoded_len(&common, &mut ctx), 4);
+        let mut out = Vec::new();
+        field.encode_raw(&common, &mut ctx, &mut out);
+        assert_eq!(out, vec![0x0a, 2, 0x08, 42]);
+
+        field.deallocate(&common);
         common.deallocate();
     }
 }

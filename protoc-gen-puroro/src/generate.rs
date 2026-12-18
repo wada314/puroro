@@ -333,8 +333,8 @@ fn validate_lazy_child_parse(file: &File<'_>) -> Result<()> {
                 (FieldOccurrence::Singular(SingularPresence::Oneof), TypeRef::Message(_)) => {
                     if effective_lazy {
                         return Err(Error::Codegen(format!(
-                            "oneof message field `{}.{}` resolves to `(puroro.child_parse) = LAZY`, \
-                             which is not supported for oneof variants (set `(puroro.child_parse) = EAGER` to override)",
+                            "oneof message field `{}.{}` resolves to `(puroro.child_parse) = CHILD_PARSE_LAZY`, \
+                             which is not supported for oneof variants (set `(puroro.child_parse) = CHILD_PARSE_EAGER` to override)",
                             message.fqn(),
                             field.name()
                         )));
@@ -343,8 +343,8 @@ fn validate_lazy_child_parse(file: &File<'_>) -> Result<()> {
                 (FieldOccurrence::Singular(_), TypeRef::Message(_)) => {
                     if field.is_group_wire() && effective_lazy {
                         return Err(Error::Codegen(format!(
-                            "delimited/group field `{}.{}` resolves to `(puroro.child_parse) = LAZY`, \
-                             which is not supported for DELIMITED fields (only length-delimited messages support LAZY; set `(puroro.child_parse) = EAGER` to override)",
+                            "delimited/group field `{}.{}` resolves to `(puroro.child_parse) = CHILD_PARSE_LAZY`, \
+                             which is not supported for DELIMITED fields (only length-delimited messages support CHILD_PARSE_LAZY; set `(puroro.child_parse) = CHILD_PARSE_EAGER` to override)",
                             message.fqn(),
                             field.name()
                         )));
@@ -353,8 +353,8 @@ fn validate_lazy_child_parse(file: &File<'_>) -> Result<()> {
                 (FieldOccurrence::Repeated(_), TypeRef::Message(_)) => {
                     if effective_lazy {
                         return Err(Error::Codegen(format!(
-                            "repeated message field `{}.{}` resolves to `(puroro.child_parse) = LAZY`, \
-                             which is not supported for repeated fields (set `(puroro.child_parse) = EAGER` to override)",
+                            "repeated message field `{}.{}` resolves to `(puroro.child_parse) = CHILD_PARSE_LAZY`, \
+                             which is not supported for repeated fields (set `(puroro.child_parse) = CHILD_PARSE_EAGER` to override)",
                             message.fqn(),
                             field.name()
                         )));
@@ -367,15 +367,15 @@ fn validate_lazy_child_parse(file: &File<'_>) -> Result<()> {
                         .is_some_and(|val| matches!(val.type_ref(), TypeRef::Message(_)));
                     if is_msg_value && effective_lazy {
                         return Err(Error::Codegen(format!(
-                            "map field `{}.{}` with message values resolves to `(puroro.child_parse) = LAZY`, \
-                             which is not supported for map values (set `(puroro.child_parse) = EAGER` to override)",
+                            "map field `{}.{}` with message values resolves to `(puroro.child_parse) = CHILD_PARSE_LAZY`, \
+                             which is not supported for map values (set `(puroro.child_parse) = CHILD_PARSE_EAGER` to override)",
                             message.fqn(),
                             field.name()
                         )));
                     }
                     if !is_msg_value && explicit_lazy {
                         return Err(Error::Codegen(format!(
-                            "field `{}.{}` sets `(puroro.child_parse) = LAZY`, which is only valid on singular length-delimited message fields",
+                            "field `{}.{}` sets `(puroro.child_parse) = CHILD_PARSE_LAZY`, which is only valid on singular length-delimited message fields",
                             message.fqn(),
                             field.name()
                         )));
@@ -384,7 +384,7 @@ fn validate_lazy_child_parse(file: &File<'_>) -> Result<()> {
                 _ => {
                     if explicit_lazy {
                         return Err(Error::Codegen(format!(
-                            "field `{}.{}` sets `(puroro.child_parse) = LAZY`, which is only valid on singular length-delimited message fields",
+                            "field `{}.{}` sets `(puroro.child_parse) = CHILD_PARSE_LAZY`, which is only valid on singular length-delimited message fields",
                             message.fqn(),
                             field.name()
                         )));
@@ -788,6 +788,8 @@ mod tests {
         }]);
         let err = generate(&oneof_req).unwrap_err().to_string();
         assert!(err.contains("oneof"), "got {err}");
+        assert!(err.contains("CHILD_PARSE_LAZY"), "got {err}");
+        assert!(err.contains("CHILD_PARSE_EAGER"), "got {err}");
 
         // 2. Repeated message field inheriting message_child_parse = LAZY.
         let mut rep_field = desc::field("items", 1, FieldType::Message);
@@ -806,6 +808,8 @@ mod tests {
         }]);
         let err = generate(&rep_req).unwrap_err().to_string();
         assert!(err.contains("repeated"), "got {err}");
+        assert!(err.contains("CHILD_PARSE_LAZY"), "got {err}");
+        assert!(err.contains("CHILD_PARSE_EAGER"), "got {err}");
 
         // Overriding the repeated field to EAGER succeeds.
         rep_req.proto_files[0].messages[1].fields[0].child_parse = Some(ChildParse::Eager);
@@ -838,6 +842,8 @@ mod tests {
         }]);
         let err = generate(&map_req).unwrap_err().to_string();
         assert!(err.contains("map"), "got {err}");
+        assert!(err.contains("CHILD_PARSE_LAZY"), "got {err}");
+        assert!(err.contains("CHILD_PARSE_EAGER"), "got {err}");
 
         // 4. DELIMITED group field resolving to LAZY.
         let mut grp_field = desc::field("grp", 1, FieldType::Group);
@@ -856,6 +862,8 @@ mod tests {
         }]);
         let err = generate(&grp_req).unwrap_err().to_string();
         assert!(err.contains("DELIMITED"), "got {err}");
+        assert!(err.contains("CHILD_PARSE_LAZY"), "got {err}");
+        assert!(err.contains("CHILD_PARSE_EAGER"), "got {err}");
 
         // 5. Explicit field-level LAZY on scalar field.
         let mut scalar_req = empty_request("Holder");
@@ -865,6 +873,160 @@ mod tests {
         }];
         let err = generate(&scalar_req).unwrap_err().to_string();
         assert!(err.contains("singular length-delimited"), "got {err}");
+        assert!(err.contains("CHILD_PARSE_LAZY"), "got {err}");
+    }
+
+    #[test]
+    fn lazy_proto3_optional_message_is_accepted_and_inheritance_rules_hold() {
+        use crate::descriptor::features::MessageEncoding;
+        use crate::descriptor::{ChildParse, OneofDesc};
+
+        // 1. Proto3 `optional` message field (synthetic oneof) accepts CHILD_PARSE_LAZY.
+        let mut p3_opt = msg_field("child", 1, ".Child");
+        p3_opt.proto3_optional = true;
+        p3_opt.oneof_index = Some(0);
+        p3_opt.child_parse = Some(ChildParse::Lazy);
+        let p3_req = desc::request(vec![ProtoFile {
+            syntax: Syntax::Proto3,
+            messages: vec![
+                desc::message("Child"),
+                MessageDesc {
+                    fields: vec![p3_opt],
+                    oneofs: vec![OneofDesc {
+                        name: "_child".into(),
+                        comments: Comments::default(),
+                    }],
+                    ..desc::message("Holder")
+                },
+            ],
+            ..desc::proto_file("p3opt.proto", "")
+        }]);
+        let p3_lib = generate_lib(&p3_req);
+        assert!(
+            p3_lib.contains("::puroro::Lazy<self::_root::Child<A>>"),
+            "proto3 optional message should support LAZY: {p3_lib}"
+        );
+
+        // 2. message_child_parse = LAZY rejects inherited oneof / map-msg / DELIMITED until EAGER override.
+        let mut oneof_v = msg_field("c", 1, ".Child");
+        oneof_v.oneof_index = Some(0);
+        let mut inh_oneof = desc::request(vec![ProtoFile {
+            messages: vec![
+                desc::message("Child"),
+                MessageDesc {
+                    child_parse: ChildParse::Lazy,
+                    fields: vec![oneof_v],
+                    oneofs: vec![OneofDesc {
+                        name: "choice".into(),
+                        comments: Comments::default(),
+                    }],
+                    ..desc::message("Holder")
+                },
+            ],
+            ..desc::proto_file("inh_oneof.proto", "")
+        }]);
+        assert!(generate(&inh_oneof).is_err());
+        inh_oneof.proto_files[0].messages[1].fields[0].child_parse = Some(ChildParse::Eager);
+        let _ = generate_lib(&inh_oneof);
+
+        let mut msg_entry = desc::message("ItemsEntry");
+        msg_entry.map_entry = true;
+        msg_entry.fields = vec![
+            desc::field("key", 1, FieldType::String),
+            msg_field("value", 2, ".Child"),
+        ];
+        let mut map_msg_field = desc::field("items", 1, FieldType::Message);
+        map_msg_field.label = FieldLabel::Repeated;
+        map_msg_field.type_name = Some(ProtoFqn::parse(".Holder.ItemsEntry"));
+        let mut inh_map = desc::request(vec![ProtoFile {
+            messages: vec![
+                desc::message("Child"),
+                MessageDesc {
+                    child_parse: ChildParse::Lazy,
+                    fields: vec![map_msg_field],
+                    nested_messages: vec![msg_entry],
+                    ..desc::message("Holder")
+                },
+            ],
+            ..desc::proto_file("inh_map.proto", "")
+        }]);
+        assert!(generate(&inh_map).is_err());
+        inh_map.proto_files[0].messages[1].fields[0].child_parse = Some(ChildParse::Eager);
+        let _ = generate_lib(&inh_map);
+
+        // Editions 2023 DELIMITED inherits message_child_parse = LAZY -> rejected unless EAGER override.
+        let mut delim_field = msg_field("d", 1, ".Child");
+        delim_field.features = FeatureSet {
+            message_encoding: Some(MessageEncoding::Delimited),
+            ..FeatureSet::default()
+        };
+        let mut inh_delim = desc::request(vec![ProtoFile {
+            syntax: Syntax::Editions(Edition::Edition2023),
+            messages: vec![
+                desc::message("Child"),
+                MessageDesc {
+                    child_parse: ChildParse::Lazy,
+                    fields: vec![delim_field],
+                    ..desc::message("Holder")
+                },
+            ],
+            ..desc::proto_file("inh_delim.proto", "")
+        }]);
+        let delim_err = generate(&inh_delim).unwrap_err().to_string();
+        assert!(delim_err.contains("DELIMITED"), "got {delim_err}");
+        inh_delim.proto_files[0].messages[1].fields[0].child_parse = Some(ChildParse::Eager);
+        let _ = generate_lib(&inh_delim);
+
+        // 3. map<string, int32> (scalar value) is allowed under message_child_parse = LAZY,
+        //    but rejected if explicitly marked CHILD_PARSE_LAZY.
+        let mut scalar_entry = desc::message("CountsEntry");
+        scalar_entry.map_entry = true;
+        scalar_entry.fields = vec![
+            desc::field("key", 1, FieldType::String),
+            desc::field("value", 2, FieldType::Int32),
+        ];
+        let mut scalar_map_field = desc::field("counts", 1, FieldType::Message);
+        scalar_map_field.label = FieldLabel::Repeated;
+        scalar_map_field.type_name = Some(ProtoFqn::parse(".Holder.CountsEntry"));
+        let mut scalar_map_req = desc::request(vec![ProtoFile {
+            messages: vec![MessageDesc {
+                child_parse: ChildParse::Lazy,
+                fields: vec![scalar_map_field],
+                nested_messages: vec![scalar_entry],
+                ..desc::message("Holder")
+            }],
+            ..desc::proto_file("smap.proto", "")
+        }]);
+        let _ = generate_lib(&scalar_map_req);
+        scalar_map_req.proto_files[0].messages[0].fields[0].child_parse = Some(ChildParse::Lazy);
+        assert!(generate(&scalar_map_req).is_err());
+
+        // 4. Nested message does NOT inherit parent's message_child_parse, and invalid LAZY
+        //    inside a nested message is caught recursively.
+        let mut nested_req = desc::request(vec![ProtoFile {
+            messages: vec![
+                desc::message("Child"),
+                MessageDesc {
+                    child_parse: ChildParse::Lazy,
+                    nested_messages: vec![MessageDesc {
+                        fields: vec![msg_field("eager_child", 1, ".Child")],
+                        ..desc::message("Inner")
+                    }],
+                    ..desc::message("Outer")
+                },
+            ],
+            ..desc::proto_file("nested.proto", "")
+        }]);
+        let nested_lib = generate_lib(&nested_req);
+        assert!(
+            !nested_lib.contains("::puroro::Lazy<"),
+            "nested message must not inherit parent message_child_parse: {nested_lib}"
+        );
+        nested_req.proto_files[0].messages[1].nested_messages[0].fields = vec![FieldDesc {
+            child_parse: Some(ChildParse::Lazy),
+            ..desc::field("bad_scalar", 1, FieldType::Int32)
+        }];
+        assert!(generate(&nested_req).is_err());
     }
 
     #[test]
@@ -898,8 +1060,77 @@ mod tests {
             "Outer and ReqLeaf should emit MAY_HAVE_REQUIRED = true: {content}"
         );
         assert!(
-            content.contains("child.validate()?"),
+            content.contains("::puroro::Lazy::validate(child)?"),
             "Outer validate() should delegate to Lazy::validate(): {content}"
+        );
+    }
+
+    #[test]
+    fn render_validate_covers_oneof_single_multi_with_and_without_wildcard() {
+        use crate::descriptor::{Comments, OneofDesc};
+
+        let mut single_only = msg_field("req_a", 1, ".ReqLeaf");
+        single_only.oneof_index = Some(0);
+
+        let mut multi_a = msg_field("req_a", 1, ".ReqLeaf");
+        multi_a.oneof_index = Some(0);
+        let mut multi_b = msg_field("req_b", 2, ".ReqLeaf");
+        multi_b.oneof_index = Some(0);
+
+        let mut mixed_a = msg_field("req_a", 1, ".ReqLeaf");
+        mixed_a.oneof_index = Some(0);
+        let mut mixed_b = msg_field("req_b", 2, ".ReqLeaf");
+        mixed_b.oneof_index = Some(0);
+        let mut mixed_scalar = desc::field("num", 3, FieldType::Int32);
+        mixed_scalar.oneof_index = Some(0);
+
+        let oneof_desc = |name: &str| OneofDesc {
+            name: name.into(),
+            comments: Comments::default(),
+        };
+
+        let req = desc::request(vec![ProtoFile {
+            syntax: Syntax::Proto2,
+            messages: vec![
+                MessageDesc {
+                    fields: vec![FieldDesc {
+                        label: FieldLabel::Required,
+                        ..desc::field("id", 1, FieldType::Int32)
+                    }],
+                    ..desc::message("ReqLeaf")
+                },
+                MessageDesc {
+                    fields: vec![single_only],
+                    oneofs: vec![oneof_desc("only_req")],
+                    ..desc::message("SingleVariantOneof")
+                },
+                MessageDesc {
+                    fields: vec![multi_a, multi_b],
+                    oneofs: vec![oneof_desc("all_req")],
+                    ..desc::message("AllReqMultiOneof")
+                },
+                MessageDesc {
+                    fields: vec![mixed_a, mixed_b, mixed_scalar],
+                    oneofs: vec![oneof_desc("mixed_req")],
+                    ..desc::message("MixedMultiOneof")
+                },
+            ],
+            ..desc::proto_file("oneof_val.proto", "")
+        }]);
+
+        let content = generate_lib(&req);
+        assert!(
+            content.contains("_ => {}"),
+            "MixedMultiOneof should emit wildcard arm: {content}"
+        );
+        // All three messages are compile-checked/parsed as valid Rust by generate_lib
+        // and carry MAY_HAVE_REQUIRED = true.
+        assert_eq!(
+            content
+                .matches("const MAY_HAVE_REQUIRED: bool = true;")
+                .count(),
+            4,
+            "ReqLeaf + 3 oneof holders must have MAY_HAVE_REQUIRED = true: {content}"
         );
     }
 

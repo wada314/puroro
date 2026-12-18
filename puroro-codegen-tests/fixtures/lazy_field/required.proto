@@ -20,3 +20,8 @@ message RequiredLazyHolder {
     (puroro.message_layout) = MESSAGE_LAYOUT_INLINE
   ];
 }
+
+message ReqLazyNode {
+  required int32 id = 1;
+  optional ReqLazyNode next = 2 [(puroro.child_parse) = CHILD_PARSE_LAZY];
+}
