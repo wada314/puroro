@@ -379,7 +379,7 @@ fn emit_oneof_variant<'a>(
     )?;
     let validate_nested = wire
         .as_nested_message()
-        .is_some_and(|m| ctx.child_may_have_required(m));
+        .is_some_and(|m| ctx.global.required.may_have_required(m));
     let variant_name = field.name().to_ident(RustIdentKind::Type)?;
     let field_alias = field
         .name()
@@ -438,7 +438,7 @@ fn emit_repeated<'a>(
     let slice_elem_ty = catalog.views.slice_elem;
     let validate_nested = wire
         .as_nested_message()
-        .is_some_and(|m| ctx.child_may_have_required(m));
+        .is_some_and(|m| ctx.global.required.may_have_required(m));
 
     Ok(RepeatedEmit {
         name: name_ident,
@@ -477,7 +477,7 @@ fn emit_map<'a>(
     let value_view = value_wire.views.map_value;
     let validate_nested = value
         .as_nested_message()
-        .is_some_and(|m| ctx.child_may_have_required(m));
+        .is_some_and(|m| ctx.global.required.may_have_required(m));
     Ok(MapEmit {
         name: name_ident,
         proto_name: name.clone(),
@@ -498,7 +498,7 @@ fn emit_scalar<'a>(
     name_ident: Ident,
     ctx: &MessageEmitContext<'_, 'a>,
 ) -> Result<ScalarEmit> {
-    let companion = ctx.companion();
+    let companion = &ctx.companion;
     let FieldKind::Singular {
         wire,
         presence:
@@ -531,7 +531,7 @@ fn emit_scalar<'a>(
         matches!(wire, WireTypeKind::Message(_)) && field.child_parse() == ResolvedChildParse::Lazy;
     let validate_nested = wire
         .as_nested_message()
-        .is_some_and(|m| ctx.child_may_have_required(m));
+        .is_some_and(|m| ctx.global.required.may_have_required(m));
     let (presence_ty, presence_bit) = match presence {
         PlannedPresence::Implicit => (parse_quote! { ::puroro_rt::Implicit }, None),
         PlannedPresence::Explicit { bit, bit_const } => {

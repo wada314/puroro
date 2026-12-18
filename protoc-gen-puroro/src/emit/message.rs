@@ -28,14 +28,14 @@ pub(super) struct RenderedMessageItems {
 
 /// Render the message struct (parent) and companion (`FIELD_*`, defaults, oneofs).
 pub(super) fn render_items(ctx: &MessageEmitContext<'_, '_>) -> Result<RenderedMessageItems> {
-    let field_plan = ctx.field_plan();
-    let name = ctx.type_name();
-    let companion = ctx.companion();
-    let fields_name = ctx.fields_name();
-    let name_str = ctx.proto_name_str();
-    let full_name = ctx.full_name();
-    let may_have_required = ctx.may_have_required();
-    let comments = ctx.comments();
+    let field_plan = &ctx.field_plan;
+    let name = &ctx.type_name;
+    let companion = &ctx.companion;
+    let fields_name = &ctx.fields_name;
+    let name_str = ctx.message.name().as_str();
+    let full_name = ctx.message.fqn().without_leading_dot();
+    let may_have_required = ctx.may_have_required;
+    let comments = ctx.message.comments();
 
     let fields = field_plan
         .members()
@@ -313,8 +313,8 @@ fn render_slot_aliases(
     fields: &[FieldEmit],
     ctx: &MessageEmitContext<'_, '_>,
 ) -> Result<Vec<TokenStream>> {
-    let message_type_name = ctx.type_name_str();
-    let companion = ctx.companion();
+    let message_type_name = &ctx.type_name_str;
+    let companion = &ctx.companion;
     fields
         .iter()
         .map(|field| {
@@ -331,7 +331,7 @@ fn render_struct_fields(
     fields: &[FieldEmit],
     ctx: &MessageEmitContext<'_, '_>,
 ) -> Result<Vec<TokenStream>> {
-    let message_type_name = ctx.type_name_str();
+    let message_type_name = &ctx.type_name_str;
     fields
         .iter()
         .map(|field| {
@@ -346,9 +346,9 @@ fn render_has_slot_impls(
     fields: &[FieldEmit],
     ctx: &MessageEmitContext<'_, '_>,
 ) -> Result<Vec<TokenStream>> {
-    let fields_name = ctx.fields_name();
-    let companion = ctx.companion();
-    let message_type_name = ctx.type_name_str();
+    let fields_name = &ctx.fields_name;
+    let companion = &ctx.companion;
+    let message_type_name = &ctx.type_name_str;
     let mut impls = Vec::new();
     for field in fields {
         match field {

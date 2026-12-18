@@ -130,7 +130,7 @@ fn prepare_message<'a>(message: &'a Message<'a>, ctx: &EmitContext<'a>) -> Resul
 
     Ok(PreparedMessage {
         type_items: rendered.type_items,
-        module_name: msg_ctx.companion().clone(),
+        module_name: msg_ctx.companion,
         proto_fqn: message.fqn().clone(),
         companion_items: rendered.companion_items,
         nested_enums,
@@ -145,8 +145,8 @@ fn prepare_enum(enumeration: &Enum<'_>) -> Result<PreparedEnum> {
 }
 
 pub(crate) fn prepare_file<'a>(file: &'a File<'a>, ctx: &EmitContext<'a>) -> Result<PreparedFile> {
-    let tonic = ctx.tonic();
-    let emit_rpc = ctx.emit_rpc();
+    let tonic = ctx.tonic;
+    let emit_rpc = ctx.emit_rpc;
     let mut tonic_inner = Vec::new();
     let mut tonic_mod_names = Vec::new();
     let mut rpc_inner = Vec::new();

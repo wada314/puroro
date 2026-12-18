@@ -8,6 +8,7 @@ use crate::descriptor::CodegenRequest;
 use crate::descriptor::features::Utf8Validation;
 use crate::emit::{EmitContext, TonicEmitOptions, generated_file_attrs, prepare_file};
 use crate::error::{Error, Result};
+use crate::field_kind::{plan_may_have_required, plan_message_storage};
 use crate::module_tree::ModuleForest;
 use crate::module_tree::layout::{ModuleLayout, render};
 use crate::plugin_io::{CodeGeneratorResponse, ResponseFile, encode_file_descriptor_set};
@@ -276,7 +277,12 @@ pub fn generate(request: &CodegenRequest) -> Result<CodeGeneratorResponse> {
         .append_inner_attrs(generated_file_attrs(&targets)?);
 
     let tonic_emit = options.tonic_emit();
-    let emit_ctx = EmitContext::new(&file_set, tonic_emit, options.rpc);
+    let emit_ctx = EmitContext {
+        storage: plan_message_storage(&file_set),
+        required: plan_may_have_required(&file_set),
+        tonic: tonic_emit,
+        emit_rpc: options.rpc,
+    };
     let mut emitted_tonic = false;
     let mut emitted_rpc = false;
     for file in &targets {
