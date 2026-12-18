@@ -799,7 +799,7 @@ Resolution, for a message field:
 
 `CHILD_PARSE_LAZY` wraps non-`oneof` singular length-delimited message fields in [`::puroro::Lazy<M>`](src/lazy.rs):
 
-- **Getters / mutators:** `field(&self) -> Option<&Lazy<Child<A>>>`, `field_mut(&mut self) -> &mut Lazy<Child<A>>`, `set_field(&mut self, src: impl Into<Lazy<Child<A>>>)`, `clear_field(&mut self)`.
+- **Getters / mutators:** `field(&self) -> Option<&Lazy<Child<A>>>`, `field_mut(&mut self) -> &mut Lazy<Child<A>>`, `set_field(&mut self, src: Child<A>)` (matching eager fields; callers installing a raw `Lazy<Child<A>>` directly can assign through `*msg.field_mut() = lazy`), `clear_field(&mut self)`.
 - **Wire decode / encode:** decoding buffers raw bytes in `Vec<u8, M::Alloc>` without parsing inner fields (deferring errors such as `InvalidUtf8` until `get()`); multiple wire occurrences record frame boundaries so malformed/truncated frames cannot splice across boundaries and invalidate any cached parse, while `RECURSION_LIMIT` is preserved across lazy boundaries. Re-encoding an untouched `Lazy<M>` writes back the raw wire bytes directly.
 - **`PartialEq`:** always parses both sides via `get()` (no raw-byte equality shortcut, preserving `NaN != NaN` semantics; decode failure returns `false`).
 - **Concurrency & allocators:** backed by `cached_pair::sync::Pair`, so `Lazy<M>` is `Send + Sync` when `M` and `M::Alloc` are (e.g. `Global`), while `!Send` / `!Sync` allocators such as `&Bump` work on a single thread.

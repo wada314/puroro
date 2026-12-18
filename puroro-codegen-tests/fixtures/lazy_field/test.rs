@@ -80,7 +80,11 @@ fn accessors_setters_materialize_and_into_inner() {
     let mut env = Envelope::new();
     assert!(env.lazy_boxed().is_none());
 
-    // Set from concrete message (`Into<Lazy<Payload>>`).
+    // Set from concrete message (same signature as eager message fields); `Default::default()` infers `Payload`.
+    env.set_lazy_boxed(Default::default());
+    assert!(env.lazy_boxed().unwrap().is_parsed());
+    assert_eq!(env.lazy_boxed().unwrap().get().unwrap().count().get(), 0);
+
     let mut p = Payload::new();
     p.text_mut().set("hello");
     *p.count_mut() = 7;
@@ -104,11 +108,11 @@ fn accessors_setters_materialize_and_into_inner() {
         "hello world"
     );
 
-    // Set from raw `Lazy<Payload>` directly.
+    // Install a raw `Lazy<Payload>` directly via `lazy_boxed_mut()`.
     let mut p2 = Payload::new();
     p2.text_mut().set("raw-init");
     let p2_bytes = p2.encode_to_vec();
-    env.set_lazy_boxed(Lazy::from_raw(&p2_bytes));
+    *env.lazy_boxed_mut() = Lazy::from_raw(&p2_bytes);
     assert!(!env.lazy_boxed().unwrap().is_parsed());
     assert_eq!(
         env.lazy_boxed().unwrap().raw_bytes(),
@@ -264,7 +268,7 @@ fn bump_clone_in_and_non_send_allocator_do_not_parse() {
     p.text_mut().set("arena");
     let raw = p.encode_to_vec_in(&bump_src);
 
-    src_env.set_lazy_boxed(Lazy::from_raw_in(raw.as_slice(), &bump_src));
+    *src_env.lazy_boxed_mut() = Lazy::from_raw_in(raw.as_slice(), &bump_src);
     assert!(!src_env.lazy_boxed().unwrap().is_parsed());
 
     let dst_env = ::puroro_rt::CloneIn::clone_in(&src_env, &bump_dst);
@@ -362,7 +366,7 @@ fn may_have_required_validate_skips_non_required_and_enforces_required() {
     assert!(!env.lazy_boxed().unwrap().is_parsed());
 
     // 2. Present `lazy_req_child` missing required `key` (field 1) fails validate() on decode.
-    env.set_lazy_req_child(Lazy::from_raw(&[]));
+    *env.lazy_req_child_mut() = Lazy::from_raw(&[]);
     assert_eq!(
         env.validate(),
         Err(DecodeError::MissingRequiredField { field_number: 1 })
@@ -376,7 +380,7 @@ fn may_have_required_validate_skips_non_required_and_enforces_required() {
 
     // 3. Transitive `lazy_transitive_req` (`RequiredWrapper` -> lazy `RequiredLeaf`) is validated recursively.
     let mut bad_wrapper = RequiredWrapper::new();
-    bad_wrapper.set_inner(Lazy::from_raw(&[]));
+    *bad_wrapper.inner_mut() = Lazy::from_raw(&[]);
     let bad_wrapper_wire = encode_len_field(6, &bad_wrapper.encode_to_vec());
     env.merge_from(&mut bad_wrapper_wire.as_slice()).unwrap();
     assert!(!env.lazy_transitive_req().unwrap().is_parsed());
@@ -399,7 +403,7 @@ fn may_have_required_validate_skips_non_required_and_enforces_required() {
         holder.validate(),
         Err(DecodeError::MissingRequiredField { field_number: 1 })
     );
-    holder.set_boxed_req(Lazy::from_raw(&[]));
+    *holder.boxed_req_mut() = Lazy::from_raw(&[]);
     assert_eq!(
         holder.validate(),
         Err(DecodeError::MissingRequiredField { field_number: 1 })
@@ -411,7 +415,7 @@ fn may_have_required_validate_skips_non_required_and_enforces_required() {
         holder.validate(),
         Err(DecodeError::MissingRequiredField { field_number: 2 })
     );
-    holder.set_inline_req(Lazy::from_raw(&[]));
+    *holder.inline_req_mut() = Lazy::from_raw(&[]);
     assert_eq!(
         holder.validate(),
         Err(DecodeError::MissingRequiredField { field_number: 1 })

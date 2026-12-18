@@ -63,6 +63,8 @@ pub(super) struct ScalarEmit {
     pub(super) validate_nested: bool,
     /// `_mut` `DerefMut` target — `i32`, `::puroro::String<A>`, `Address<A>`, `::puroro::Lazy<Address<A>>`.
     pub(super) mut_target: Type,
+    /// `set_*` argument type — concrete child message `Address<A>` (even for `Lazy<Address<A>>`).
+    pub(super) set_target: Type,
     /// IMPLICIT `.value()` return — `i32`, `&str`, `&[u8]`.
     pub(super) implicit_ty: Type,
     /// Payload inside `Optional<…>` — `i32`, `&'a str`, `Status`.
@@ -571,6 +573,7 @@ fn emit_scalar<'a>(
         is_lazy,
         validate_nested,
         mut_target: plan.mut_target,
+        set_target: plan.set_target,
         implicit_ty: plan.implicit_ty,
         optional_ty: plan.optional_ty,
         custom_default: plan.custom_default,
@@ -595,6 +598,7 @@ struct SingularPlan {
     value_bit: Option<(Ident, usize)>,
     marker: Type,
     mut_target: Type,
+    set_target: Type,
     implicit_ty: Type,
     optional_ty: Type,
     custom_default: Option<(CustomDefault, Vec<Item>)>,
@@ -625,6 +629,7 @@ fn plan_singular(
         value_bit,
         marker: catalog.marker,
         mut_target: catalog.views.mut_target,
+        set_target: catalog.views.set_target,
         implicit_ty: catalog.views.implicit,
         optional_ty: catalog.views.optional,
         custom_default: match custom_default {
@@ -741,7 +746,7 @@ fn wire_catalog_with_lazy(wire: &WireTypeKind<'_>, is_lazy: bool) -> Result<Wire
             let ty: Type = if is_lazy {
                 parse_quote! { ::puroro::Lazy<#inner_ty> }
             } else {
-                inner_ty
+                inner_ty.clone()
             };
             let marker_path: Type = if wire.is_group() {
                 parse_quote! { ::puroro_rt::ProtoGroup }
@@ -754,6 +759,7 @@ fn wire_catalog_with_lazy(wire: &WireTypeKind<'_>, is_lazy: bool) -> Result<Wire
                     implicit: parse_quote! { () },
                     optional: parse_quote! { () },
                     mut_target: ty.clone(),
+                    set_target: inner_ty,
                     slice_elem: ty.clone(),
                     map_value: ty,
                     map_value_mut: None,
@@ -768,6 +774,8 @@ struct WireViews {
     implicit: Type,
     optional: Type,
     mut_target: Type,
+    /// Owned argument type for `set_*` (concrete message `Child<A>`, even when lazy).
+    set_target: Type,
     /// Repeated `as_slice` element (`i32`, `impl Deref<Target = str>`, …).
     slice_elem: Type,
     /// Map value view (`i32`, `str`, `Address<A>`, …).
@@ -781,6 +789,7 @@ fn copy_views(ty: Type) -> WireViews {
         implicit: ty.clone(),
         optional: ty.clone(),
         mut_target: ty.clone(),
+        set_target: ty.clone(),
         slice_elem: ty.clone(),
         map_value: ty,
         map_value_mut: None,
@@ -793,6 +802,7 @@ fn string_views() -> WireViews {
         implicit: parse_quote! { &str },
         optional: parse_quote! { &'a str },
         mut_target: owned.clone(),
+        set_target: owned.clone(),
         slice_elem: parse_quote! { impl ::core::ops::Deref<Target = str> },
         map_value: parse_quote! { str },
         map_value_mut: Some(owned),
@@ -805,6 +815,7 @@ fn len_bytes_views() -> WireViews {
         implicit: parse_quote! { &[u8] },
         optional: parse_quote! { &'a [u8] },
         mut_target: owned.clone(),
+        set_target: owned.clone(),
         slice_elem: parse_quote! { impl ::core::ops::Deref<Target = [u8]> },
         map_value: parse_quote! { [u8] },
         map_value_mut: Some(owned),

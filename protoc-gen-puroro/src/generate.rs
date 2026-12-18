@@ -752,8 +752,16 @@ mod tests {
             "missing ProtoMessage<Lazy<...>> in {content}"
         );
         assert!(
-            content.contains("impl ::core::convert::Into<::puroro::Lazy<self::_root::Child<A>>>"),
-            "missing Into<Lazy<...>> setter in {content}"
+            content.contains("pub fn set_lazy_default(&mut self, src: self::_root::Child<A>)"),
+            "missing concrete Child<A> setter in {content}"
+        );
+        assert!(
+            content.contains("::puroro::Lazy::from_message(src)"),
+            "missing Lazy::from_message conversion in {content}"
+        );
+        assert!(
+            !content.contains("Into<::puroro::Lazy"),
+            "unexpected Into<Lazy> setter in {content}"
         );
         assert!(
             content.contains(
@@ -1334,8 +1342,8 @@ mod tests {
             "singular message fields move-replace via set_*: {content}"
         );
         assert!(
-            content.contains("*self.origin_mut() = src"),
-            "follow-parent set_origin assigns the eager child: {content}"
+            content.contains("self.record.field_mut::<{ holder::FIELD_ORIGIN }>().set(src)"),
+            "follow-parent set_origin sets the eager child directly: {content}"
         );
     }
 
@@ -1371,8 +1379,8 @@ mod tests {
             "boxed assignee must not allocate a presence bit: {content}"
         );
         assert!(
-            content.contains("*self.assignee_mut() = src"),
-            "boxed follow-parent set_assignee assigns the eager child: {content}"
+            content.contains("self.record.field_mut::<{ holder::FIELD_ASSIGNEE }>().set(src)"),
+            "boxed follow-parent set_assignee sets the eager child directly: {content}"
         );
     }
 

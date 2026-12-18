@@ -732,25 +732,20 @@ fn render_singular_accessors(
             .proto_name
             .with_prefix("set_")
             .to_ident(RustIdentKind::Method)?;
-        let setter = if field.is_lazy {
-            quote! {
-                pub fn #set_name(&mut self, src: impl ::core::convert::Into<#mut_target>) {
-                    #set.set(src.into());
-                }
-            }
+        let set_target = &field.set_target;
+        let set_value = if field.is_lazy {
+            quote! { ::puroro::Lazy::from_message(src) }
         } else {
-            quote! {
-                pub fn #set_name(&mut self, src: #mut_target) {
-                    *self.#name_mut() = src;
-                }
-            }
+            quote! { src }
         };
         let mutator = quote! {
             pub fn #name_mut(&mut self) -> &mut #mut_target {
                 #get_mut.get_mut()
             }
 
-            #setter
+            pub fn #set_name(&mut self, src: #set_target) {
+                #set.set(#set_value);
+            }
 
             pub fn #clear_name(&mut self) {
                 #clear.clear();
