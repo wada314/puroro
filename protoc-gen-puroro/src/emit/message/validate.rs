@@ -95,7 +95,7 @@ fn render_oneof_validate(oneof: &OneofEmit, companion: &Ident) -> Option<TokenSt
     let validated_variants: Vec<_> = oneof
         .variants
         .iter()
-        .filter(|v| v.validate_nested)
+        .filter(|v| v.validate_nested())
         .collect();
     if validated_variants.is_empty() {
         return None;

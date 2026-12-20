@@ -1,6 +1,6 @@
 //! Group getter / clear and per-variant accessors for the parent message.
 
-use crate::emit::field_emit::{OneofEmit, OneofVariantEmit};
+use crate::emit::field_emit::{OneofEmit, OneofVariantEmit, OneofVariantKind};
 use crate::emit::message::{record_field, record_field_mut};
 use crate::error::Result;
 use crate::proto_ident::RustIdentKind;
@@ -79,45 +79,48 @@ fn render_variant_accessors(
         .with_span(vname.span())
         .to_ident(RustIdentKind::Method)?;
     let field_const = &variant.field_const;
-    let mut_target = &variant.mut_target;
-    let optional_ty = &variant.optional_ty;
     let get = record_field(companion, field_const);
     let get_mut = record_field_mut(companion, field_const);
     let vdoc = &variant.doc;
 
-    if variant.is_message {
-        let getter = quote! {
-            #vdoc
-            pub fn #vname(&self) -> ::core::option::Option<&#mut_target> {
-                #get.get()
-            }
-        };
-        let mutator = quote! {
-            pub fn #vname_mut(&mut self) -> &mut #mut_target {
-                #get_mut.get_mut()
-            }
-        };
-        Ok((getter, mutator))
-    } else {
-        let getter = quote! {
-            #vdoc
-            pub fn #vname<'a>(
-                &'a self,
-            ) -> ::puroro::Optional<#optional_ty, impl ::puroro::HasDefault<#optional_ty>>
-            where
-                A: 'a,
-            {
-                #get.optional()
-            }
-        };
-        let mut_ret = variant
-            .mut_style
-            .return_ty(&parse_quote! { 's }, mut_target);
-        let mutator = quote! {
-            pub fn #vname_mut<'s>(&'s mut self) -> #mut_ret {
-                #get_mut.value_mut()
-            }
-        };
-        Ok((getter, mutator))
+    match &variant.kind {
+        OneofVariantKind::Message { child_ty, .. } => {
+            let getter = quote! {
+                #vdoc
+                pub fn #vname(&self) -> ::core::option::Option<&#child_ty> {
+                    #get.get()
+                }
+            };
+            let mutator = quote! {
+                pub fn #vname_mut(&mut self) -> &mut #child_ty {
+                    #get_mut.get_mut()
+                }
+            };
+            Ok((getter, mutator))
+        }
+        OneofVariantKind::Value {
+            optional_ty,
+            mut_target,
+            mut_style,
+        } => {
+            let getter = quote! {
+                #vdoc
+                pub fn #vname<'a>(
+                    &'a self,
+                ) -> ::puroro::Optional<#optional_ty, impl ::puroro::HasDefault<#optional_ty>>
+                where
+                    A: 'a,
+                {
+                    #get.optional()
+                }
+            };
+            let mut_ret = mut_style.return_ty(&parse_quote! { 's }, mut_target);
+            let mutator = quote! {
+                pub fn #vname_mut<'s>(&'s mut self) -> #mut_ret {
+                    #get_mut.value_mut()
+                }
+            };
+            Ok((getter, mutator))
+        }
     }
 }

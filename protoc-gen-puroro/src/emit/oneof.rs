@@ -7,7 +7,7 @@ mod types;
 
 pub(super) use accessors::render_accessors;
 
-use super::field_emit::OneofEmit;
+use super::field_emit::{OneofEmit, OneofVariantKind};
 use crate::descriptor::UnknownFieldsPolicy;
 use crate::error::Result;
 use crate::module_tree::nested_root_alias;
@@ -76,14 +76,9 @@ pub(super) fn variant_ref_tys(oneof: &OneofEmit) -> Vec<TokenStream> {
     oneof
         .variants
         .iter()
-        .map(|v| {
-            if v.is_message {
-                let mut_target = &v.mut_target;
-                quote! { &'a #mut_target }
-            } else {
-                let optional_ty = &v.optional_ty;
-                quote! { #optional_ty }
-            }
+        .map(|v| match &v.kind {
+            OneofVariantKind::Message { child_ty, .. } => quote! { &'a #child_ty },
+            OneofVariantKind::Value { optional_ty, .. } => quote! { #optional_ty },
         })
         .collect()
 }

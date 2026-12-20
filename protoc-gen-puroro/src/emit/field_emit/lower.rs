@@ -2,8 +2,8 @@
 
 use super::wire::{WireCatalog, wire_catalog};
 use super::{
-    FieldEmit, MapEmit, OneofEmit, OneofVariantEmit, RepeatedAccessorStyle, RepeatedEmit,
-    SingularEmit, SingularKind, SingularMutStyle,
+    FieldEmit, MapEmit, OneofEmit, OneofVariantEmit, OneofVariantKind, RepeatedAccessorStyle,
+    RepeatedEmit, SingularEmit, SingularKind, SingularMutStyle,
 };
 use crate::default_value::CustomDefault;
 use crate::emit::context::MessageEmitContext;
@@ -111,7 +111,25 @@ fn emit_oneof_variant<'a>(
     };
 
     let plan = plan_singular(wire, layout, custom_default.as_ref(), SingularSite::Oneof)?;
-    let validate_nested = needs_nested_validate(wire, ctx);
+    let kind = match wire {
+        WireTypeKind::Message(child) | WireTypeKind::Group(child) => OneofVariantKind::Message {
+            child_ty: plan.catalog.views.into_mut_target(),
+            validate_nested: ctx.global.required.may_have_required(child),
+        },
+        _ => {
+            let optional_ty = plan.catalog.views.optional_ty().ok_or_else(|| {
+                Error::internal(format!(
+                    "oneof value variant `{}` has no optional type",
+                    field.name()
+                ))
+            })?;
+            OneofVariantKind::Value {
+                optional_ty,
+                mut_target: Box::new(plan.catalog.views.into_mut_target()),
+                mut_style: plan.mut_style,
+            }
+        }
+    };
     let variant_name = field.name().to_ident(RustIdentKind::Type)?;
     let field_alias = field
         .name()
@@ -130,12 +148,8 @@ fn emit_oneof_variant<'a>(
         layout_ty: plan.layout_ty,
         value_bit: plan.value_bit,
         is_bool: matches!(wire, WireTypeKind::Bool),
-        mut_style: plan.mut_style,
-        mut_target: plan.catalog.views.mut_target,
-        optional_ty: plan.catalog.views.optional,
         custom_default: plan.custom_default,
-        validate_nested,
-        is_message: wire.is_nested_message(),
+        kind,
     })
 }
 
@@ -163,7 +177,7 @@ fn emit_repeated<'a>(
         marker: catalog.marker,
         encoding_ty,
         style,
-        slice_elem_ty: catalog.views.slice_elem,
+        slice_elem_ty: catalog.views.into_slice_elem(),
         validate_nested,
     })
 }
@@ -190,6 +204,7 @@ fn emit_map<'a>(
     let key_wire = wire_catalog(key)?;
     let value_wire = wire_catalog(value)?;
     let validate_nested = needs_nested_validate(value, ctx);
+    let mut_target = value_wire.views.map_value_mut();
 
     Ok(MapEmit {
         name: name_ident,
@@ -199,9 +214,9 @@ fn emit_map<'a>(
         number: field.number() as u32,
         key_marker: key_wire.marker,
         value_marker: value_wire.marker,
-        key_view: key_wire.views.map_value,
-        value_view: value_wire.views.map_value,
-        mut_target: value_wire.views.map_value_mut,
+        key_view: key_wire.views.into_map_value(),
+        value_view: value_wire.views.into_map_value(),
+        mut_target,
         validate_nested,
     })
 }
@@ -300,22 +315,38 @@ fn resolve_singular_kind<'a>(
             resolve_singular_message_kind(field, wire, child, catalog, ctx)
         }
         (_, PlannedPresence::Explicit { .. } | PlannedPresence::LegacyRequired { .. })
-        | (WireTypeKind::Enum { .. }, _) => Ok((
-            catalog.marker,
-            SingularKind::Optional {
-                optional_ty: catalog.views.optional,
-                mut_target: catalog.views.mut_target,
-                mut_style,
-            },
-        )),
-        (_, PlannedPresence::Implicit) => Ok((
-            catalog.marker,
-            SingularKind::Value {
-                implicit_ty: catalog.views.implicit,
-                mut_target: catalog.views.mut_target,
-                mut_style,
-            },
-        )),
+        | (WireTypeKind::Enum { .. }, _) => {
+            let optional_ty = catalog.views.optional_ty().ok_or_else(|| {
+                Error::internal(format!(
+                    "non-message field `{}` has no optional type",
+                    field.name()
+                ))
+            })?;
+            Ok((
+                catalog.marker,
+                SingularKind::Optional {
+                    optional_ty,
+                    mut_target: catalog.views.into_mut_target(),
+                    mut_style,
+                },
+            ))
+        }
+        (_, PlannedPresence::Implicit) => {
+            let implicit_ty = catalog.views.implicit_ty().ok_or_else(|| {
+                Error::internal(format!(
+                    "non-message field `{}` has no implicit type",
+                    field.name()
+                ))
+            })?;
+            Ok((
+                catalog.marker,
+                SingularKind::Value {
+                    implicit_ty,
+                    mut_target: catalog.views.into_mut_target(),
+                    mut_style,
+                },
+            ))
+        }
         (_, PlannedPresence::Message | PlannedPresence::Oneof) => Err(Error::internal(format!(
             "non-message field `{}` has unexpected presence {presence:?}",
             field.name()
@@ -340,7 +371,7 @@ fn resolve_singular_message_kind<'a>(
         (WireTypeKind::Message(_), ResolvedChildParse::Lazy) => true,
         _ => false,
     };
-    let child_ty = catalog.views.mut_target;
+    let child_ty = catalog.views.into_mut_target();
     let (marker, field_ty) = if is_lazy {
         let lazy_ty: Type = parse_quote! { ::puroro::Lazy<#child_ty> };
         let marker: Type = parse_quote! { ::puroro_rt::ProtoMessage<#lazy_ty> };

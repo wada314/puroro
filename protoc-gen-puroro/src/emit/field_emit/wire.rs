@@ -1,4 +1,4 @@
-//! Projection from [`WireTypeKind`] to `puroro_rt` markers and Rust signature types.
+//! Projection from [`WireTypeKind`] to `puroro_rt` markers and on-demand Rust signature types.
 
 use crate::descriptor::features::{EnumType, Utf8Validation};
 use crate::emit::type_path::{fqn_to_enum_root_path, fqn_to_message_root_path};
@@ -7,27 +7,87 @@ use crate::field_kind::{StringCatalogMarker, WireTypeKind};
 use crate::resolved::{Enum, Message};
 use ::syn::{Type, parse_quote};
 
-/// Catalog marker plus the Rust types quoted into generated signatures.
+/// Catalog marker plus an on-demand view projector for generated signatures.
 ///
 /// One arm owns both so a new [`WireTypeKind`] cannot update the marker and
 /// leave the signature types behind (or the other way around). Copyable
-/// scalars share one Rust type across several markers via [`copy_catalog`].
+/// scalars share [`WireViews::Copy`] via [`copy_catalog`].
 pub(super) struct WireCatalog {
     pub(super) marker: Type,
     pub(super) views: WireViews,
 }
 
-/// Rust types projected from a proto wire kind for generated signatures.
-pub(super) struct WireViews {
-    pub(super) implicit: Type,
-    pub(super) optional: Type,
-    pub(super) mut_target: Type,
+/// Exclusive view categories projected from a [`WireTypeKind`] on demand.
+///
+/// Callers ask only for the signature position they emit (avoiding unused
+/// `parse_quote!` calls and dummy `()` placeholders for messages).
+pub(super) enum WireViews {
+    /// Copyable scalar (`i32`, `bool`, …) or enum (`#path`).
+    Copy(Type),
+    /// UTF-8 verified `string` (`ProtoString`).
+    String,
+    /// `bytes` or unchecked `string` (`ProtoBytes`, `ProtoStringUnchecked`).
+    Bytes,
+    /// Nested message or group (`#path<A>`).
+    Message(Type),
+}
+
+impl WireViews {
+    /// Implicit-presence getter return type (`i32`, `&str`, `&[u8]`); `None` for messages.
+    pub(super) fn implicit_ty(&self) -> Option<Type> {
+        match self {
+            Self::Copy(ty) => Some(ty.clone()),
+            Self::String => Some(parse_quote! { &str }),
+            Self::Bytes => Some(parse_quote! { &[u8] }),
+            Self::Message(_) => None,
+        }
+    }
+
+    /// Payload inside `Optional<…>` (`i32`, `&'a str`, `&'a [u8]`); `None` for messages.
+    pub(super) fn optional_ty(&self) -> Option<Type> {
+        match self {
+            Self::Copy(ty) => Some(ty.clone()),
+            Self::String => Some(parse_quote! { &'a str }),
+            Self::Bytes => Some(parse_quote! { &'a [u8] }),
+            Self::Message(_) => None,
+        }
+    }
+
+    /// `_mut` `DerefMut` target (or concrete child message type).
+    pub(super) fn into_mut_target(self) -> Type {
+        match self {
+            Self::Copy(ty) | Self::Message(ty) => ty,
+            Self::String => parse_quote! { ::puroro::String<A> },
+            Self::Bytes => parse_quote! { ::allocator_api2::vec::Vec<u8, A> },
+        }
+    }
+
     /// Repeated `as_slice` element (`i32`, `impl Deref<Target = str>`, …).
-    pub(super) slice_elem: Type,
+    pub(super) fn into_slice_elem(self) -> Type {
+        match self {
+            Self::Copy(ty) | Self::Message(ty) => ty,
+            Self::String => parse_quote! { impl ::core::ops::Deref<Target = str> },
+            Self::Bytes => parse_quote! { impl ::core::ops::Deref<Target = [u8]> },
+        }
+    }
+
     /// Map value view (`i32`, `str`, `Address<A>`, …).
-    pub(super) map_value: Type,
+    pub(super) fn into_map_value(self) -> Type {
+        match self {
+            Self::Copy(ty) | Self::Message(ty) => ty,
+            Self::String => parse_quote! { str },
+            Self::Bytes => parse_quote! { [u8] },
+        }
+    }
+
     /// `MutTarget` pin for map string / bytes values.
-    pub(super) map_value_mut: Option<Type>,
+    pub(super) fn map_value_mut(&self) -> Option<Type> {
+        match self {
+            Self::Copy(_) | Self::Message(_) => None,
+            Self::String => Some(parse_quote! { ::puroro::String<A> }),
+            Self::Bytes => Some(parse_quote! { ::allocator_api2::vec::Vec<u8, A> }),
+        }
+    }
 }
 
 pub(super) fn wire_catalog(wire: &WireTypeKind<'_>) -> Result<WireCatalog> {
@@ -87,7 +147,7 @@ pub(super) fn wire_catalog(wire: &WireTypeKind<'_>) -> Result<WireCatalog> {
         WireTypeKind::String { utf8 } => string_catalog(*utf8),
         WireTypeKind::Bytes { .. } => WireCatalog {
             marker: parse_quote! { ::puroro_rt::ProtoBytes },
-            views: len_bytes_views(),
+            views: WireViews::Bytes,
         },
         WireTypeKind::Enum { ty, openness } => enum_catalog(ty, *openness)?,
         WireTypeKind::Message(m) => message_catalog(m, false)?,
@@ -99,11 +159,11 @@ fn string_catalog(utf8: Utf8Validation) -> WireCatalog {
     match StringCatalogMarker::from_utf8(utf8) {
         StringCatalogMarker::ProtoString => WireCatalog {
             marker: parse_quote! { ::puroro_rt::ProtoString },
-            views: string_views(),
+            views: WireViews::String,
         },
         StringCatalogMarker::ProtoStringUnchecked => WireCatalog {
             marker: parse_quote! { ::puroro_rt::ProtoStringUnchecked },
-            views: len_bytes_views(),
+            views: WireViews::Bytes,
         },
     }
 }
@@ -116,7 +176,7 @@ fn enum_catalog<'a>(ty: &'a Enum<'a>, openness: EnumType) -> Result<WireCatalog>
     };
     Ok(WireCatalog {
         marker: parse_quote! { ::puroro_rt::ProtoEnum<#path, #kind> },
-        views: copy_views(parse_quote! { #path }),
+        views: WireViews::Copy(parse_quote! { #path }),
     })
 }
 
@@ -130,55 +190,13 @@ fn message_catalog<'a>(message: &'a Message<'a>, is_group: bool) -> Result<WireC
     };
     Ok(WireCatalog {
         marker: parse_quote! { #marker_path<#ty> },
-        views: WireViews {
-            implicit: parse_quote! { () },
-            optional: parse_quote! { () },
-            mut_target: ty.clone(),
-            slice_elem: ty.clone(),
-            map_value: ty,
-            map_value_mut: None,
-        },
+        views: WireViews::Message(ty),
     })
 }
 
 fn copy_catalog(marker: Type, ty: Type) -> WireCatalog {
     WireCatalog {
         marker,
-        views: copy_views(ty),
-    }
-}
-
-fn copy_views(ty: Type) -> WireViews {
-    WireViews {
-        implicit: ty.clone(),
-        optional: ty.clone(),
-        mut_target: ty.clone(),
-        slice_elem: ty.clone(),
-        map_value: ty,
-        map_value_mut: None,
-    }
-}
-
-fn string_views() -> WireViews {
-    let owned: Type = parse_quote! { ::puroro::String<A> };
-    WireViews {
-        implicit: parse_quote! { &str },
-        optional: parse_quote! { &'a str },
-        mut_target: owned.clone(),
-        slice_elem: parse_quote! { impl ::core::ops::Deref<Target = str> },
-        map_value: parse_quote! { str },
-        map_value_mut: Some(owned),
-    }
-}
-
-fn len_bytes_views() -> WireViews {
-    let owned: Type = parse_quote! { ::allocator_api2::vec::Vec<u8, A> };
-    WireViews {
-        implicit: parse_quote! { &[u8] },
-        optional: parse_quote! { &'a [u8] },
-        mut_target: owned.clone(),
-        slice_elem: parse_quote! { impl ::core::ops::Deref<Target = [u8]> },
-        map_value: parse_quote! { [u8] },
-        map_value_mut: Some(owned),
+        views: WireViews::Copy(ty),
     }
 }

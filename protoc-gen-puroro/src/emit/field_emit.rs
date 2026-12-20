@@ -153,20 +153,44 @@ pub(super) struct OneofVariantEmit {
     pub(super) layout_ty: Option<Type>,
     /// Bool value bit — `Some((BIT_FLAG_VALUE, 4))`; `None` otherwise.
     pub(super) value_bit: Option<(Ident, usize)>,
-    /// Message / group variant (`.get()` / `.get_mut()`) vs non-message (`.optional()`).
-    pub(super) is_message: bool,
     /// Bool variant — value lives in a bit, not in the payload word.
     pub(super) is_bool: bool,
-    /// `_mut` return: `DerefMut` vs `StringMut` / `BytesMut` (SSO).
-    pub(super) mut_style: SingularMutStyle,
-    /// `_mut` `DerefMut` target — `i32`, `::puroro::String<A>`, `Address<A>`.
-    pub(super) mut_target: Type,
-    /// Optional view — `i32`, `&'a str`, `Status`.
-    pub(super) optional_ty: Type,
     /// Non-type-zero `[default = …]` (`EmailDefault` + `HasDefault` items).
     pub(super) custom_default: Option<(CustomDefault, Vec<Item>)>,
-    /// Whether this variant's message type may contain `LEGACY_REQUIRED` fields.
-    pub(super) validate_nested: bool,
+    /// Variant-specific accessor and nested-validation facts.
+    pub(super) kind: OneofVariantKind,
+}
+
+impl OneofVariantEmit {
+    pub(super) fn validate_nested(&self) -> bool {
+        matches!(
+            self.kind,
+            OneofVariantKind::Message {
+                validate_nested: true,
+                ..
+            }
+        )
+    }
+}
+
+/// Variant-specific accessor and nested-validation facts for a [`OneofVariantEmit`].
+pub(super) enum OneofVariantKind {
+    /// Non-message variant (`.optional()`, `.value_mut()`).
+    Value {
+        /// Optional view — `i32`, `&'a str`, `Status`.
+        optional_ty: Type,
+        /// `_mut` `DerefMut` target — `i32`, `::puroro::String<A>`, `Vec<u8, A>`.
+        mut_target: Box<Type>,
+        /// `_mut` return: `DerefMut` vs `StringMut` / `BytesMut` (SSO).
+        mut_style: SingularMutStyle,
+    },
+    /// Message / group variant (`.get()`, `.get_mut()`).
+    Message {
+        /// Concrete child message type — `Address<A>`.
+        child_ty: Type,
+        /// Whether this variant's message type may contain `LEGACY_REQUIRED` fields.
+        validate_nested: bool,
+    },
 }
 
 #[derive(Clone, Copy)]

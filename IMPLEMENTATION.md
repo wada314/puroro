@@ -896,8 +896,8 @@ Each inlined child keeps its own unknown-field store. Unknowns decoded inside a 
 
 **Submodule layout** under [`protoc-gen-puroro/src/emit/`](protoc-gen-puroro/src/emit/):
 
-- [`field_emit.rs`](protoc-gen-puroro/src/emit/field_emit.rs): owned emit IR (`FieldEmit`, `SingularEmit`, `RepeatedEmit`, `MapEmit`, `OneofEmit`, `OneofVariantEmit`, `SingularKind`, `SingularMutStyle`, `RepeatedAccessorStyle`), plus submodules:
-  - [`field_emit/wire.rs`](protoc-gen-puroro/src/emit/field_emit/wire.rs): `WireCatalog`, `WireViews`, and `wire_catalog` projection helpers.
+- [`field_emit.rs`](protoc-gen-puroro/src/emit/field_emit.rs): owned emit IR (`FieldEmit`, `SingularEmit`, `RepeatedEmit`, `MapEmit`, `OneofEmit`, `OneofVariantEmit`, `OneofVariantKind`, `SingularKind`, `SingularMutStyle`, `RepeatedAccessorStyle`), plus submodules:
+  - [`field_emit/wire.rs`](protoc-gen-puroro/src/emit/field_emit/wire.rs): `WireCatalog`, on-demand `WireViews` enum projections, and `wire_catalog`.
   - [`field_emit/lower.rs`](protoc-gen-puroro/src/emit/field_emit/lower.rs): `emit_member` and focused `emit_*` / `resolve_*` / `plan_singular` lowering builders.
 - [`message.rs`](protoc-gen-puroro/src/emit/message.rs): `render_items` orchestrator and shared field expression helpers, plus submodules:
   - [`message/layout.rs`](protoc-gen-puroro/src/emit/message/layout.rs): companion items (`BIT_*`, `FIELD_*`, `defaults`, oneof modules), slot aliases, struct fields, and `HasField` impls.
