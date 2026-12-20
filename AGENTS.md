@@ -12,7 +12,7 @@ Draft pull requests #101 and #102 are leftover environment-setup changes from Au
 |---|---|
 | `puroro` (workspace root) | Stable user API (`Message`, `Optional`, errors); optional Cargo feature `tonic` for `PuroroCodec` |
 | `puroro-rt` | Generated-code field catalog and wire helpers |
-| `protoc-gen-puroro` | `protoc` plugin (`--puroro_out`) |
+| `protoc-gen-puroro` | `protoc` plugin (`--puroro_out`); optional Cargo features `tonic` and `puroro-rpc` for gRPC stub codegen |
 | `puroro-types` | Generated `google.protobuf` descriptors + WKTs (`descriptors` / `wkt` features); leaf crate, not depended on by `puroro` / `puroro-rt`. Vendored `.proto` pin in `puroro-types/proto/UPSTREAM`; refresh with `puroro-types/scripts/vendor-google-protos.sh`. Rustdoc is on GitHub Pages (`.github/workflows/update-doc.yml`), not docs.rs |
 | `sample-generated` | Hand-written reference (`Task` / `Address`) on the plugin's `*Fields` + `Record` shell |
 | `puroro-codegen-tests` | Live plugin fixtures (`fixtures/<case>/`) |
@@ -46,24 +46,33 @@ cargo bench -p puroro-benches -- --test
 cargo fmt --all
 cargo clippy --all-targets --workspace \
   --exclude puroro-codegen-tests --exclude puroro-types --exclude puroro-benches --exclude address-view-spike
+cargo clippy --all-targets -p protoc-gen-puroro --features tonic
+cargo clippy --all-targets -p protoc-gen-puroro --features puroro-rpc
+cargo clippy --all-targets -p protoc-gen-puroro --all-features
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps \
   -p puroro -p puroro-rt -p protoc-gen-puroro -p puroro-sample-generated
-# Optional tonic Codec surface:
+# Optional tonic Codec surface and plugin stub codegen:
 cargo test -p puroro --features tonic
+cargo test -p protoc-gen-puroro --features tonic
+cargo test -p protoc-gen-puroro --features puroro-rpc
+cargo test -p protoc-gen-puroro --all-features
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps -p puroro --features tonic
+RUSTDOCFLAGS='-D warnings' cargo doc --no-deps -p protoc-gen-puroro --features tonic
+RUSTDOCFLAGS='-D warnings' cargo doc --no-deps -p protoc-gen-puroro --features puroro-rpc
+RUSTDOCFLAGS='-D warnings' cargo doc --no-deps -p protoc-gen-puroro --all-features
 # Generated service stubs (cfg-gated in plugin output):
 cargo test -p puroro-codegen-tests --features tonic
 ```
 
-`cargo test` also runs rustdoc examples (doctests). CI (`.github/workflows/rust.yml`) runs fmt, clippy (`-D warnings`, excluding generated/archive/bench crates), tests, codegen fixtures (plain and `--features tonic` for stub modules), and `cargo doc` with `RUSTDOCFLAGS=-D warnings` for the first-party packages above. The plain codegen-tests job does not compile `cfg(feature = "tonic")` stub modules. Bench smoke stays in `.github/workflows/benches.yml`. `puroro-types` is excluded from workspace clippy like other protoc-generated surfaces (its `build.rs` needs `protoc` + bindeps).
+`cargo test` also runs rustdoc examples (doctests). CI (`.github/workflows/rust.yml`) runs fmt, clippy (`-D warnings`, excluding generated/archive/bench crates, plus `protoc-gen-puroro` with `tonic`, `puroro-rpc`, and `--all-features`), tests, codegen fixtures (plain, `--features tonic`, and `--features rpc`), and `cargo doc` with `RUSTDOCFLAGS=-D warnings` for the first-party packages above. The plain codegen-tests job does not compile `cfg(feature = "tonic")` or `cfg(feature = "rpc")` stub modules. Bench smoke stays in `.github/workflows/benches.yml`. `puroro-types` is excluded from workspace clippy like other protoc-generated surfaces (its `build.rs` needs `protoc` + bindeps).
 
 Criterion benches are the unpublished `puroro-benches` member (`publish = false`). Sources live in `puroro-benches/benches/`. The `puroro` package sets `autobenches = false` so Cargo does not pick those files up as its own targets. Do not move the targets back onto `puroro`. A `puroro` dev-dependency on `puroro-rt` makes `cargo publish -p puroro` wait for `puroro-rt`, which itself depends on `puroro`.
 
-Users install the plugin with `cargo install protoc-gen-puroro` (or `cargo build -p protoc-gen-puroro` plus `--plugin=`). That path does not use `-Z bindeps`. `bindeps` is only the artifact dependency in `puroro-codegen-tests`. 0.14 called `puroro-codegen` in-process from `build.rs`; it did not install this binary.
+Users install the plugin with `cargo install protoc-gen-puroro` (or `cargo build -p protoc-gen-puroro` plus `--plugin=`; add `--features tonic` and/or `--features puroro-rpc` for gRPC stub codegen). That path does not use `-Z bindeps`. `bindeps` is only the artifact dependency in `puroro-codegen-tests`. 0.14 called `puroro-codegen` in-process from `build.rs`; it did not install this binary.
 
 The plugin writes `lib.rs` and `Cargo.toml` into `--puroro_out` (`[lib] path = "lib.rs"`). `--puroro_opt=crate_name=` sets the crate name: the `name` value under `[package]`. If omitted, that name is the string `generated`. `lib.rs` re-exports the runtime as `puroro`. Application code depends on that crate. A protobuf package `library` and message `Book` is `<crate>::library::Book` from outside. Do not drop the manifest to leave a bare `lib.rs` as the only user-facing output.
 
-Dependency versions in that manifest come from `protoc-gen-puroro/build.rs`, which reads `Cargo.lock` while the plugin is compiled. Do not hardcode `puroro` / `puroro-rt` / `allocator-api2` / `bitvec` / `bytes` versions in `generate.rs`. Those crates stay build-dependencies of the plugin so `cargo install` resolves the same names.
+Dependency versions in that manifest come from `protoc-gen-puroro/build.rs`, which reads `Cargo.lock` while the plugin is compiled. Do not hardcode `puroro` / `puroro-rt` / `allocator-api2` / `bitvec` / `bytes` / `tonic` versions in `generate.rs`. Those crates stay build-dependencies of the plugin (`tonic` is optional, gated by the `tonic` feature) so `cargo install` resolves the same names.
 
 Fix new fmt/clippy issues. Do not silence lints unless this repo already does for that case. Do not edit the `protobuf-core` / `unmanaged` submodules for workspace-only lint policy unless asked.
 

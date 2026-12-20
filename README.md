@@ -155,9 +155,13 @@ mkdir -p greeter
 protoc --puroro_out=greeter --puroro_opt=crate_name=greeter -I . greeter.proto
 ```
 
-Stub emission is on by default when services exist. Pass
-`--puroro_opt=tonic=false` to suppress it (or `tonic_client=false` /
-`tonic_server=false` to emit only one side). Option table:
+Stub emission is on by default when services exist, and requires
+`protoc-gen-puroro` built with `--features tonic` (for example
+`cargo install protoc-gen-puroro --features tonic`). Pass
+`--puroro_opt=tonic=false` to suppress stubs (also required for `.proto` files
+with `service` definitions when the plugin is built without `--features tonic`),
+or `tonic_client=false` / `tonic_server=false` to emit only one side. Option
+table:
 [`protoc-gen-puroro` README](protoc-gen-puroro/README.md#options-puroro_opt).
 
 ### Depend on the generated crate
@@ -234,7 +238,11 @@ Avoid naming a message so its companion module collides with a stub leaf
 
 ### Allocator-aware companion (experimental)
 
-Opt in at generate time with `--puroro_opt=rpc=true`. Stubs live under
+Opt in at generate time with `--puroro_opt=rpc=true` (requires
+`protoc-gen-puroro` built with `--features puroro-rpc`, which can be combined
+with `--features tonic` so runtime `--puroro_opt` picks which stubs to emit;
+pass `--puroro_opt=tonic=false,rpc=true` when built without `--features tonic`).
+Stubs live under
 `helloworld::rpc::{greeter_client, greeter_server}` and are also glob-imported
 into the package module (same short names as tonic). Enable the generated
 crate feature `rpc`; the generated `Cargo.toml` pulls `puroro-rpc` from the
@@ -248,7 +256,7 @@ Design notes:
 This is for people changing puroro. The install command above is enough for other users.
 
 ```shell
-cargo build -p protoc-gen-puroro
+cargo build -p protoc-gen-puroro # add --features tonic and/or --features puroro-rpc for gRPC stub codegen
 mkdir -p bookstore
 protoc --plugin=protoc-gen-puroro=$PWD/target/debug/protoc-gen-puroro --puroro_out=bookstore --puroro_opt=crate_name=bookstore -I . shelf.proto
 ```
