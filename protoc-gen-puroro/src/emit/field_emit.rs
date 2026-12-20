@@ -53,26 +53,12 @@ pub(super) struct ScalarEmit {
     /// Value / SSO-heap bit — `Some((BIT_DONE_VALUE, 1))`, `Some((BIT_TITLE_SSO, 2))`;
     /// `None` if the payload is a normal `Inline` field.
     pub(super) value_bit: Option<(Ident, usize)>,
-    /// Shared with oneof variants.
-    pub(super) getter_shape: GetterShape,
     /// `validate_required` — `LegacyRequired` scalars and inlined required messages.
     pub(super) required: bool,
-    /// Whether this singular length-delimited message field uses `::puroro::Lazy<M>`.
-    pub(super) is_lazy: bool,
-    /// Whether nested message validation must recurse into this field when present.
-    pub(super) validate_nested: bool,
-    /// `_mut` `DerefMut` target — `i32`, `::puroro::String<A>`, `Address<A>`, `::puroro::Lazy<Address<A>>`.
-    pub(super) mut_target: Type,
-    /// `set_*` argument type — concrete child message `Address<A>` (even for `Lazy<Address<A>>`).
-    pub(super) set_target: Type,
-    /// IMPLICIT `.value()` return — `i32`, `&str`, `&[u8]`.
-    pub(super) implicit_ty: Type,
-    /// Payload inside `Optional<…>` — `i32`, `&'a str`, `Status`.
-    pub(super) optional_ty: Type,
     /// Non-type-zero `[default = …]` (`MaxRetriesDefault` + `HasDefault` items).
     pub(super) custom_default: Option<(CustomDefault, Vec<Item>)>,
-    /// `_mut` return: `DerefMut` vs `StringMut` / `BytesMut` (SSO).
-    pub(super) mut_style: SingularMutStyle,
+    /// Variant-specific accessor and nested-validation facts.
+    pub(super) kind: SingularKind,
 }
 
 pub(super) struct RepeatedEmit {
@@ -136,7 +122,7 @@ pub(super) enum RepeatedAccessorStyle {
 /// How a singular (non-message) `_mut` accessor is typed in generated code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SingularMutStyle {
-    /// `impl DerefMut<Target = …>` using [`ScalarEmit::mut_target`] / variant `mut_target`.
+    /// `impl DerefMut<Target = …>` using [`SingularKind`] / variant `mut_target`.
     DerefMut,
     /// `impl ::puroro::StringMut<A>` (SSO layout; hides `puroro-rt` mutator).
     SsoString,
@@ -170,21 +156,37 @@ impl SingularMutStyle {
     }
 }
 
-/// How a singular field or oneof variant is read.
-#[derive(Clone, Copy)]
-pub(super) enum GetterShape {
-    /// `.value()` → `implicit_ty`.
-    Value,
-    /// `.optional()`.
-    Optional,
-    /// `.get()` / `.get_mut()`.
-    Message,
-}
-
-impl GetterShape {
-    pub(super) fn is_message(self) -> bool {
-        matches!(self, Self::Message)
-    }
+/// Variant-specific accessor and nested-validation facts for a [`ScalarEmit`].
+pub(super) enum SingularKind {
+    /// Implicit-presence scalar / string / bytes / enum (`.value()`).
+    Value {
+        /// IMPLICIT `.value()` return — `i32`, `&str`, `&[u8]`.
+        implicit_ty: Type,
+        /// `_mut` `DerefMut` target — `i32`, `::puroro::String<A>`, `Vec<u8, A>`.
+        mut_target: Type,
+        /// `_mut` return: `DerefMut` vs `StringMut` / `BytesMut` (SSO).
+        mut_style: SingularMutStyle,
+    },
+    /// Explicit or legacy-required scalar / string / bytes / enum (`.optional()`).
+    Optional {
+        /// Payload inside `Optional<…>` — `i32`, `&'a str`, `Status`.
+        optional_ty: Type,
+        /// `_mut` `DerefMut` target — `i32`, `::puroro::String<A>`, `Vec<u8, A>`.
+        mut_target: Type,
+        /// `_mut` return: `DerefMut` vs `StringMut` / `BytesMut` (SSO).
+        mut_style: SingularMutStyle,
+    },
+    /// Singular nested message / group (`.get()`, `.get_mut()`, `set_*`).
+    Message {
+        /// Field value type returned by `foo()` / `foo_mut()` — `Address<A>` or `::puroro::Lazy<Address<A>>`.
+        field_ty: Type,
+        /// Concrete child message type accepted by `set_*` — `Address<A>`.
+        child_ty: Type,
+        /// Whether `field_ty` is wrapped in `::puroro::Lazy<M>`.
+        is_lazy: bool,
+        /// Whether `validate()` must recurse into this child when present.
+        validate_nested: bool,
+    },
 }
 
 /// `L` type argument for a planned layout. `bit_path` is `companion::BIT_*` or `super::BIT_*`.
@@ -221,30 +223,6 @@ fn planned_layout_ty(
                 Some((ident, *heap_bit)),
             )
         }
-    }
-}
-
-fn scalar_getter_shape(wire: &WireTypeKind<'_>, presence: &PlannedPresence) -> GetterShape {
-    let explicit = matches!(
-        presence,
-        PlannedPresence::Explicit { .. } | PlannedPresence::LegacyRequired { .. }
-    );
-    let is_enum = matches!(wire, WireTypeKind::Enum { .. });
-    if wire.is_nested_message() {
-        return GetterShape::Message;
-    }
-    if explicit || is_enum {
-        GetterShape::Optional
-    } else {
-        GetterShape::Value
-    }
-}
-
-fn oneof_getter_shape(wire: &WireTypeKind<'_>) -> GetterShape {
-    if wire.is_nested_message() {
-        GetterShape::Message
-    } else {
-        GetterShape::Optional
     }
 }
 
@@ -383,13 +361,7 @@ fn emit_oneof_variant<'a>(
         )));
     };
 
-    let plan = plan_singular(
-        wire,
-        layout,
-        custom_default.as_ref(),
-        SingularSite::Oneof,
-        false,
-    )?;
+    let plan = plan_singular(wire, layout, custom_default.as_ref(), SingularSite::Oneof)?;
     let validate_nested = wire
         .as_nested_message()
         .is_some_and(|m| ctx.global.required.may_have_required(m));
@@ -416,7 +388,7 @@ fn emit_oneof_variant<'a>(
         optional_ty: plan.optional_ty,
         custom_default: plan.custom_default,
         validate_nested,
-        getter_shape: oneof_getter_shape(wire),
+        is_message: wire.is_nested_message(),
     })
 }
 
@@ -521,9 +493,6 @@ fn emit_scalar<'a>(
     }
     let is_lazy =
         matches!(wire, WireTypeKind::Message(_)) && field.child_parse() == ResolvedChildParse::Lazy;
-    let validate_nested = wire
-        .as_nested_message()
-        .is_some_and(|m| ctx.global.required.may_have_required(m));
     let (presence_ty, presence_bit) = match presence {
         PlannedPresence::Implicit => (parse_quote! { ::puroro_rt::Implicit }, None),
         PlannedPresence::Explicit { bit, bit_const } => {
@@ -554,8 +523,50 @@ fn emit_scalar<'a>(
         layout,
         custom_default,
         SingularSite::Field { companion },
-        is_lazy,
     )?;
+
+    let (marker, kind) = if let Some(child) = wire.as_nested_message() {
+        let child_ty = plan.mut_target;
+        let (marker, field_ty) = if is_lazy {
+            let lazy_ty: Type = parse_quote! { ::puroro::Lazy<#child_ty> };
+            let marker: Type = parse_quote! { ::puroro_rt::ProtoMessage<#lazy_ty> };
+            (marker, lazy_ty)
+        } else {
+            (plan.marker, child_ty.clone())
+        };
+        let validate_nested = ctx.global.required.may_have_required(child);
+        (
+            marker,
+            SingularKind::Message {
+                field_ty,
+                child_ty,
+                is_lazy,
+                validate_nested,
+            },
+        )
+    } else if matches!(
+        presence,
+        PlannedPresence::Explicit { .. } | PlannedPresence::LegacyRequired { .. }
+    ) || matches!(wire, WireTypeKind::Enum { .. })
+    {
+        (
+            plan.marker,
+            SingularKind::Optional {
+                optional_ty: plan.optional_ty,
+                mut_target: plan.mut_target,
+                mut_style: plan.mut_style,
+            },
+        )
+    } else {
+        (
+            plan.marker,
+            SingularKind::Value {
+                implicit_ty: plan.implicit_ty,
+                mut_target: plan.mut_target,
+                mut_style: plan.mut_style,
+            },
+        )
+    };
 
     Ok(ScalarEmit {
         name: name_ident,
@@ -563,21 +574,14 @@ fn emit_scalar<'a>(
         doc: docs::doc_attr(field.field().comments()),
         field_const: field_const.clone(),
         number: number as u32,
-        marker: plan.marker,
+        marker,
         presence_ty,
         layout_ty: plan.layout_ty,
         presence_bit,
         value_bit: plan.value_bit,
-        getter_shape: scalar_getter_shape(wire, presence),
         required: is_required,
-        is_lazy,
-        validate_nested,
-        mut_target: plan.mut_target,
-        set_target: plan.set_target,
-        implicit_ty: plan.implicit_ty,
-        optional_ty: plan.optional_ty,
         custom_default: plan.custom_default,
-        mut_style: plan.mut_style,
+        kind,
     })
 }
 
@@ -598,7 +602,6 @@ struct SingularPlan {
     value_bit: Option<(Ident, usize)>,
     marker: Type,
     mut_target: Type,
-    set_target: Type,
     implicit_ty: Type,
     optional_ty: Type,
     custom_default: Option<(CustomDefault, Vec<Item>)>,
@@ -610,7 +613,6 @@ fn plan_singular(
     layout: &PlannedLayout,
     custom_default: Option<&CustomDefault>,
     site: SingularSite<'_>,
-    is_lazy: bool,
 ) -> Result<SingularPlan> {
     let (layout_ty, value_bit) = planned_layout_ty(
         layout,
@@ -622,14 +624,13 @@ fn plan_singular(
         custom_default.is_some(),
     );
 
-    let catalog = wire_catalog_with_lazy(wire, is_lazy)?;
+    let catalog = wire_catalog(wire)?;
 
     Ok(SingularPlan {
         layout_ty,
         value_bit,
         marker: catalog.marker,
         mut_target: catalog.views.mut_target,
-        set_target: catalog.views.set_target,
         implicit_ty: catalog.views.implicit,
         optional_ty: catalog.views.optional,
         custom_default: match custom_default {
@@ -658,10 +659,6 @@ fn copy_catalog(marker: Type, ty: Type) -> WireCatalog {
 }
 
 fn wire_catalog(wire: &WireTypeKind<'_>) -> Result<WireCatalog> {
-    wire_catalog_with_lazy(wire, false)
-}
-
-fn wire_catalog_with_lazy(wire: &WireTypeKind<'_>, is_lazy: bool) -> Result<WireCatalog> {
     Ok(match wire {
         WireTypeKind::Double => copy_catalog(
             parse_quote! { ::puroro_rt::ProtoDouble },
@@ -742,12 +739,7 @@ fn wire_catalog_with_lazy(wire: &WireTypeKind<'_>, is_lazy: bool) -> Result<Wire
         }
         WireTypeKind::Message(m) | WireTypeKind::Group(m) => {
             let path = fqn_to_message_root_path(m)?;
-            let inner_ty: Type = parse_quote! { #path<A> };
-            let ty: Type = if is_lazy {
-                parse_quote! { ::puroro::Lazy<#inner_ty> }
-            } else {
-                inner_ty.clone()
-            };
+            let ty: Type = parse_quote! { #path<A> };
             let marker_path: Type = if wire.is_group() {
                 parse_quote! { ::puroro_rt::ProtoGroup }
             } else {
@@ -759,7 +751,6 @@ fn wire_catalog_with_lazy(wire: &WireTypeKind<'_>, is_lazy: bool) -> Result<Wire
                     implicit: parse_quote! { () },
                     optional: parse_quote! { () },
                     mut_target: ty.clone(),
-                    set_target: inner_ty,
                     slice_elem: ty.clone(),
                     map_value: ty,
                     map_value_mut: None,
@@ -774,8 +765,6 @@ struct WireViews {
     implicit: Type,
     optional: Type,
     mut_target: Type,
-    /// Owned argument type for `set_*` (concrete message `Child<A>`, even when lazy).
-    set_target: Type,
     /// Repeated `as_slice` element (`i32`, `impl Deref<Target = str>`, …).
     slice_elem: Type,
     /// Map value view (`i32`, `str`, `Address<A>`, …).
@@ -789,7 +778,6 @@ fn copy_views(ty: Type) -> WireViews {
         implicit: ty.clone(),
         optional: ty.clone(),
         mut_target: ty.clone(),
-        set_target: ty.clone(),
         slice_elem: ty.clone(),
         map_value: ty,
         map_value_mut: None,
@@ -802,7 +790,6 @@ fn string_views() -> WireViews {
         implicit: parse_quote! { &str },
         optional: parse_quote! { &'a str },
         mut_target: owned.clone(),
-        set_target: owned.clone(),
         slice_elem: parse_quote! { impl ::core::ops::Deref<Target = str> },
         map_value: parse_quote! { str },
         map_value_mut: Some(owned),
@@ -815,7 +802,6 @@ fn len_bytes_views() -> WireViews {
         implicit: parse_quote! { &[u8] },
         optional: parse_quote! { &'a [u8] },
         mut_target: owned.clone(),
-        set_target: owned.clone(),
         slice_elem: parse_quote! { impl ::core::ops::Deref<Target = [u8]> },
         map_value: parse_quote! { [u8] },
         map_value_mut: Some(owned),

@@ -1,6 +1,6 @@
 //! Emit a oneof submodule (`shape` / `Case` / `Storage` + trait impls).
 
-use super::field_emit::{GetterShape, SingularMutStyle};
+use super::field_emit::SingularMutStyle;
 use crate::default_value::CustomDefault;
 use crate::descriptor::UnknownFieldsPolicy;
 use crate::error::Result;
@@ -58,8 +58,8 @@ pub(super) struct OneofVariantEmit {
     pub layout_ty: Option<Type>,
     /// Bool value bit — `Some((BIT_FLAG_VALUE, 4))`; `None` otherwise.
     pub value_bit: Option<(Ident, usize)>,
-    /// Shared with singular fields. Oneof non-messages are [`GetterShape::Optional`].
-    pub getter_shape: GetterShape,
+    /// Message / group variant (`.get()` / `.get_mut()`) vs non-message (`.optional()`).
+    pub is_message: bool,
     /// Bool variant — value lives in a bit, not in the payload word.
     pub is_bool: bool,
     /// `_mut` return: `DerefMut` vs `StringMut` / `BytesMut` (SSO).
@@ -234,7 +234,7 @@ fn render_module_body(
         .variants
         .iter()
         .map(|v| {
-            if v.getter_shape.is_message() {
+            if v.is_message {
                 let mut_target = &v.mut_target;
                 quote! { &'a #mut_target }
             } else {
@@ -507,7 +507,7 @@ pub(super) fn render_accessors(
         .variants
         .iter()
         .map(|v| {
-            if v.getter_shape.is_message() {
+            if v.is_message {
                 let mut_target = &v.mut_target;
                 quote! { &'a #mut_target }
             } else {
@@ -532,7 +532,7 @@ pub(super) fn render_accessors(
         let get = super::message::record_field(companion, field_const);
         let get_mut = super::message::record_field_mut(companion, field_const);
         let vdoc = &v.doc;
-        if matches!(v.getter_shape, GetterShape::Message) {
+        if v.is_message {
             variant_getters.push(quote! {
                 #vdoc
                 pub fn #vname(&self) -> ::core::option::Option<&#mut_target> {

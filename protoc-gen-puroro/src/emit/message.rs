@@ -8,7 +8,7 @@
 use super::context::MessageEmitContext;
 use super::docs;
 use super::field_emit::{
-    FieldEmit, GetterShape, MapEmit, RepeatedAccessorStyle, RepeatedEmit, ScalarEmit,
+    FieldEmit, MapEmit, RepeatedAccessorStyle, RepeatedEmit, ScalarEmit, SingularKind,
 };
 use super::oneof::{self, OneofEmit};
 use crate::descriptor::UnknownFieldsPolicy;
@@ -712,69 +712,84 @@ fn render_singular_accessors(
         .proto_name
         .with_prefix("clear_")
         .to_ident(RustIdentKind::Method)?;
-    let mut_target = &field.mut_target;
-    let implicit_ty = &field.implicit_ty;
-    let optional_ty = &field.optional_ty;
     let get = record_field(companion, &field.field_const);
     let get_mut = record_field_mut(companion, &field.field_const);
     let set = record_field_mut(companion, &field.field_const);
     let clear = record_field_mut(companion, &field.field_const);
     let doc = &field.doc;
 
-    if matches!(field.getter_shape, GetterShape::Message) {
-        let getter = quote! {
-            #doc
-            pub fn #name(&self) -> ::core::option::Option<&#mut_target> {
-                #get.get()
-            }
-        };
-        let set_name = field
-            .proto_name
-            .with_prefix("set_")
-            .to_ident(RustIdentKind::Method)?;
-        let set_target = &field.set_target;
-        let set_value = if field.is_lazy {
-            quote! { ::puroro::Lazy::from_message(src) }
-        } else {
-            quote! { src }
-        };
-        let mutator = quote! {
-            pub fn #name_mut(&mut self) -> &mut #mut_target {
-                #get_mut.get_mut()
-            }
+    let (getter, mut_target, mut_style) = match &field.kind {
+        SingularKind::Message {
+            field_ty,
+            child_ty,
+            is_lazy,
+            ..
+        } => {
+            let getter = quote! {
+                #doc
+                pub fn #name(&self) -> ::core::option::Option<&#field_ty> {
+                    #get.get()
+                }
+            };
+            let set_name = field
+                .proto_name
+                .with_prefix("set_")
+                .to_ident(RustIdentKind::Method)?;
+            let set_value = if *is_lazy {
+                quote! { ::puroro::Lazy::from_message(src) }
+            } else {
+                quote! { src }
+            };
+            let mutator = quote! {
+                pub fn #name_mut(&mut self) -> &mut #field_ty {
+                    #get_mut.get_mut()
+                }
 
-            pub fn #set_name(&mut self, src: #set_target) {
-                #set.set(#set_value);
-            }
+                pub fn #set_name(&mut self, src: #child_ty) {
+                    #set.set(#set_value);
+                }
 
-            pub fn #clear_name(&mut self) {
-                #clear.clear();
-            }
-        };
-        return Ok((getter, mutator));
-    }
-
-    let getter = if matches!(field.getter_shape, GetterShape::Optional) {
-        quote! {
-            #doc
-            pub fn #name<'a>(&'a self) -> ::puroro::Optional<#optional_ty, impl ::puroro::HasDefault<#optional_ty>>
-            where
-                A: 'a,
-            {
-                #get.optional()
-            }
+                pub fn #clear_name(&mut self) {
+                    #clear.clear();
+                }
+            };
+            return Ok((getter, mutator));
         }
-    } else {
-        quote! {
-            #doc
-            pub fn #name(&self) -> #implicit_ty {
-                #get.value()
-            }
-        }
+        SingularKind::Optional {
+            optional_ty,
+            mut_target,
+            mut_style,
+        } => (
+            quote! {
+                #doc
+                pub fn #name<'a>(&'a self) -> ::puroro::Optional<#optional_ty, impl ::puroro::HasDefault<#optional_ty>>
+                where
+                    A: 'a,
+                {
+                    #get.optional()
+                }
+            },
+            mut_target,
+            *mut_style,
+        ),
+        SingularKind::Value {
+            implicit_ty,
+            mut_target,
+            mut_style,
+        } => (
+            quote! {
+                #doc
+                pub fn #name(&self) -> #implicit_ty {
+                    #get.value()
+                }
+            },
+            mut_target,
+            *mut_style,
+        ),
     };
 
     // RPIT `StringMut` so public signatures do not name `puroro-rt`.
-    let mut_ret = field.mut_style.return_ty(&parse_quote! { 's }, mut_target);
+    let mut_ret = mut_style.return_ty(&parse_quote! { 's }, mut_target);
     let mutator = quote! {
         pub fn #name_mut<'s>(&'s mut self) -> #mut_ret {
             #get_mut.value_mut()
@@ -821,21 +836,23 @@ fn render_validate(fields: &[FieldEmit], companion: &Ident) -> Option<TokenStrea
                         #slot.validate_required(common)?;
                     });
                 }
-                if f.validate_nested {
+                if let SingularKind::Message {
+                    is_lazy,
+                    validate_nested: true,
+                    ..
+                } = &f.kind
+                {
                     let slot = field_expr(companion, &f.field_const);
-                    if f.is_lazy {
-                        stmts.push(quote! {
-                            if let ::core::option::Option::Some(child) = #slot.bind(common).get() {
-                                ::puroro::Lazy::validate(child)?;
-                            }
-                        });
+                    let validate_fn = if *is_lazy {
+                        quote! { ::puroro::Lazy::validate }
                     } else {
-                        stmts.push(quote! {
-                            if let ::core::option::Option::Some(child) = #slot.bind(common).get() {
-                                ::puroro::Message::validate(child)?;
-                            }
-                        });
-                    }
+                        quote! { ::puroro::Message::validate }
+                    };
+                    stmts.push(quote! {
+                        if let ::core::option::Option::Some(child) = #slot.bind(common).get() {
+                            #validate_fn(child)?;
+                        }
+                    });
                 }
             }
             FieldEmit::Repeated(f) => {
