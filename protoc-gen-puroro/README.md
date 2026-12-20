@@ -27,7 +27,7 @@ cargo install protoc-gen-puroro --features puroro-rpc
 cargo install protoc-gen-puroro --features tonic,puroro-rpc
 ```
 
-Without `--features tonic`, any `.proto` file containing `service` definitions returns a codegen error unless `--puroro_opt=tonic=false` is passed. Passing `tonic=true`, `tonic_client=true`, or `tonic_server=true` explicitly also errors unless tonic emission is suppressed (for example, `tonic=false` or both `tonic_client=false,tonic_server=false`).
+Without `--features tonic`, any `.proto` file containing `service` definitions returns a codegen error unless tonic emission is suppressed (for example, `--puroro_opt=tonic=false` or `--puroro_opt=tonic_client=false,tonic_server=false`). Passing `tonic=true`, `tonic_client=true`, or `tonic_server=true` explicitly also errors unless suppressed the same way.
 
 Without `--features puroro-rpc`, passing `--puroro_opt=rpc=true` (or bare `rpc`) returns a codegen error unless later suppressed with `rpc=false`.
 

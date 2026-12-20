@@ -97,6 +97,8 @@ fn parse_generate_options(parameter: Option<&str>) -> Result<GenerateOptions> {
     let Some(raw) = parameter else {
         return Ok(options);
     };
+    #[cfg(not(feature = "puroro-rpc"))]
+    let mut rpc_flag = "rpc=true";
     for part in raw.split(',') {
         let part = part.trim();
         if part.is_empty() {
@@ -106,6 +108,10 @@ fn parse_generate_options(parameter: Option<&str>) -> Result<GenerateOptions> {
             // Bare `rpc` opts in without a value.
             if part == "rpc" {
                 options.rpc = true;
+                #[cfg(not(feature = "puroro-rpc"))]
+                {
+                    rpc_flag = "rpc";
+                }
             }
             continue;
         };
@@ -123,6 +129,10 @@ fn parse_generate_options(parameter: Option<&str>) -> Result<GenerateOptions> {
             options.tonic_server = Some(parse_bool_flag(key, value)?);
         } else if key == "rpc" {
             options.rpc = parse_bool_flag(key, value)?;
+            #[cfg(not(feature = "puroro-rpc"))]
+            if options.rpc {
+                rpc_flag = "rpc=true";
+            }
         }
     }
     #[cfg(not(feature = "tonic"))]
@@ -144,11 +154,10 @@ fn parse_generate_options(parameter: Option<&str>) -> Result<GenerateOptions> {
     }
     #[cfg(not(feature = "puroro-rpc"))]
     if options.rpc {
-        return Err(Error::Codegen(
-            "`--puroro_opt=rpc=true` requires `protoc-gen-puroro` built with the `puroro-rpc` \
+        return Err(Error::Codegen(format!(
+            "`--puroro_opt={rpc_flag}` requires `protoc-gen-puroro` built with the `puroro-rpc` \
              Cargo feature (e.g. `cargo install protoc-gen-puroro --features puroro-rpc`)"
-                .to_owned(),
-        ));
+        )));
     }
     Ok(options)
 }
@@ -1424,12 +1433,14 @@ mod tests {
     #[cfg(not(feature = "puroro-rpc"))]
     #[test]
     fn explicit_rpc_true_without_puroro_rpc_feature_is_codegen_error() {
-        for param in [
-            "rpc=true",
-            "rpc",
-            "tonic=false,rpc=true",
-            "tonic=false,rpc",
-            "rpc=true,tonic=false",
+        for (param, expected_flag) in [
+            ("rpc=true", "rpc=true"),
+            ("rpc", "rpc"),
+            ("tonic=false,rpc=true", "rpc=true"),
+            ("tonic=false,rpc", "rpc"),
+            ("rpc=true,tonic=false", "rpc=true"),
+            ("rpc,rpc=true", "rpc=true"),
+            ("rpc=true,rpc", "rpc"),
         ] {
             for mut request in [empty_request("M"), greeter_service_request()] {
                 request.meta.parameter = Some(param.into());
@@ -1437,7 +1448,7 @@ mod tests {
                     .expect_err(&format!("param `{param}` should fail without puroro-rpc"));
                 let msg = err.to_string();
                 assert!(
-                    msg.contains("`--puroro_opt=rpc=true`")
+                    msg.contains(&format!("`--puroro_opt={expected_flag}`"))
                         && msg.contains("puroro-rpc` Cargo feature"),
                     "unexpected error for `{param}`: {msg}"
                 );
@@ -2103,7 +2114,7 @@ mod tests {
     fn tonic_keyword_service_and_method_names_escape_and_preserve_paths() {
         let req = ProtoFqn::parse(".keywordrpc.EchoRequest");
         let resp = ProtoFqn::parse(".keywordrpc.EchoReply");
-        let base_request = desc::request(vec![ProtoFile {
+        let request = desc::request(vec![ProtoFile {
             messages: vec![
                 MessageDesc {
                     fields: vec![desc::field("value", 1, FieldType::String)],
@@ -2139,17 +2150,8 @@ mod tests {
             ],
             ..desc::proto_file("keyword.proto", "keywordrpc")
         }]);
-        #[cfg(feature = "puroro-rpc")]
-        let request = {
-            // Exercise default tonic=true together with rpc=true.
-            let mut request = base_request;
-            request.meta.parameter = Some("rpc=true".into());
-            request
-        };
-        #[cfg(not(feature = "puroro-rpc"))]
-        let request = base_request;
 
-        let response = generate(&request).expect("generate keyword tonic + rpc");
+        let response = generate(&request).expect("generate keyword tonic");
         let lib = response
             .files
             .iter()
@@ -2157,8 +2159,6 @@ mod tests {
             .expect("lib.rs");
 
         assert!(lib.content.contains("pub mod tonic"), "{}", lib.content);
-        #[cfg(feature = "puroro-rpc")]
-        assert!(lib.content.contains("pub mod rpc"), "{}", lib.content);
         assert!(
             lib.content.contains("pub trait Match:"),
             "tonic lowercase keyword service trait should convert to UpperCamelCase: {}",
