@@ -18,8 +18,9 @@ default = []
 descriptors = []
 # Compiles generated `{service}_client` / `{service}_server` modules (cfg-gated
 # in plugin output) and runs the in-process unary round-trip. Also enables
-# `puroro/tonic` for `PuroroCodec`.
-tonic = ["dep:tonic", "dep:tokio", "puroro/tonic"]
+# `puroro/tonic` for `PuroroCodec` and `protoc-gen-puroro/tonic` so the plugin
+# binary includes tonic stub codegen.
+tonic = ["dep:tonic", "dep:tokio", "puroro/tonic", "protoc-gen-puroro/tonic"]
 # Compiles generated `pub mod rpc` stubs (cfg-gated when `--puroro_opt=rpc=true`)
 # and runs typed client round-trips over `puroro-rpc` feature `h2`.
 rpc = ["dep:puroro-rpc", "dep:futures", "dep:tokio", "puroro-rpc/h2"]

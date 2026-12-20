@@ -21,6 +21,7 @@ extern crate bitvec as _;
 extern crate bytes as _;
 extern crate puroro as _;
 extern crate puroro_rt as _;
+#[cfg(feature = "tonic")]
 extern crate tonic as _;
 
 const WANTED: &[&str] = &[
@@ -29,6 +30,7 @@ const WANTED: &[&str] = &[
     "bytes",
     "puroro",
     "puroro-rt",
+    #[cfg(feature = "tonic")]
     "tonic",
 ];
 

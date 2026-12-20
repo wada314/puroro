@@ -40,6 +40,7 @@ mod field_emit;
 mod message;
 mod oneof;
 mod parse;
+#[cfg(feature = "tonic")]
 mod service;
 mod service_rpc;
 mod type_path;
@@ -111,7 +112,9 @@ pub(crate) struct PreparedFile {
 /// Which tonic stub modules to emit for services in a file.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TonicEmitOptions {
+    #[cfg(feature = "tonic")]
     pub build_client: bool,
+    #[cfg(feature = "tonic")]
     pub build_server: bool,
 }
 
@@ -161,11 +164,14 @@ pub(crate) fn prepare_file(
     tonic: Option<TonicEmitOptions>,
     emit_rpc: bool,
 ) -> Result<PreparedFile> {
+    #[cfg(feature = "tonic")]
     let mut tonic_inner = Vec::new();
+    #[cfg(feature = "tonic")]
     let mut tonic_mod_names = Vec::new();
     let mut rpc_inner = Vec::new();
     let mut rpc_mod_names = Vec::new();
     for service in file.services() {
+        #[cfg(feature = "tonic")]
         if let Some(tonic) = tonic {
             let (items, names) = service::render_service_items(
                 service,
@@ -176,6 +182,16 @@ pub(crate) fn prepare_file(
             tonic_inner.extend(items);
             tonic_mod_names.extend(names);
         }
+        #[cfg(not(feature = "tonic"))]
+        if tonic.is_some() {
+            return Err(Error::Codegen(format!(
+                "`{}` defines service `{}` but `protoc-gen-puroro` was built without the \
+                 `tonic` Cargo feature; rebuild with `--features tonic` to emit tonic stubs, \
+                 or pass `--puroro_opt=tonic=false` to skip them",
+                file.name(),
+                service.name()
+            )));
+        }
         if emit_rpc {
             let (items, names) = service_rpc::render_rpc_service_items(service, file.package())?;
             rpc_inner.extend(items);
@@ -184,6 +200,7 @@ pub(crate) fn prepare_file(
     }
 
     let mut service_items = Vec::new();
+    #[cfg(feature = "tonic")]
     if !tonic_inner.is_empty() {
         service_items.push(wrap_stub_parent("tonic", "tonic", tonic_inner));
         service_items.extend(glob_reexports("tonic", &tonic_mod_names, "tonic"));

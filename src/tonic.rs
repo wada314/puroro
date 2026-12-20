@@ -6,9 +6,10 @@
 //!
 //! # Using gRPC with generated stubs
 //!
-//! `protoc-gen-puroro` emits tonic client/server modules when the `.proto` has
-//! `service` / `rpc`. Enable the generated crate's `tonic` feature, implement
-//! the service trait, then serve or connect with `tonic`.
+//! `protoc-gen-puroro` (built with `--features tonic`) emits tonic
+//! client/server modules when the `.proto` has `service` / `rpc`. Enable the
+//! generated crate's `tonic` feature, implement the service trait, then serve
+//! or connect with `tonic`.
 //!
 //! Custom allocators are not supported on that path: tonic constructs the codec
 //! via [`Default`] (so decode uses [`allocator_api2::alloc::Global`]) and

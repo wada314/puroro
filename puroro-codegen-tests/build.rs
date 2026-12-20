@@ -144,7 +144,7 @@ fn run_protoc(
     let mut cmd = Command::new(protoc);
     cmd.arg(format!("--plugin=protoc-gen-puroro={}", plugin.display()))
         .arg(format!("--puroro_out={}", case_out.display()));
-    if let Some(opt) = &case.puroro_opt {
+    if let Some(opt) = effective_puroro_opt(case.puroro_opt.as_deref()) {
         cmd.arg(format!("--puroro_opt={opt}"));
     }
     cmd.arg(format!("-I{}", case.dir.display()));
@@ -170,6 +170,20 @@ fn run_protoc(
             case.dir.display(),
             output.status,
         );
+    }
+}
+
+fn effective_puroro_opt(fixture_opt: Option<&str>) -> Option<String> {
+    #[cfg(feature = "tonic")]
+    {
+        fixture_opt.map(str::to_owned)
+    }
+    #[cfg(not(feature = "tonic"))]
+    {
+        match fixture_opt {
+            Some(opt) => Some(format!("{opt},tonic=false")),
+            None => Some("tonic=false".to_owned()),
+        }
     }
 }
 

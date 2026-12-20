@@ -155,9 +155,13 @@ mkdir -p greeter
 protoc --puroro_out=greeter --puroro_opt=crate_name=greeter -I . greeter.proto
 ```
 
-Stub emission is on by default when services exist. Pass
-`--puroro_opt=tonic=false` to suppress it (or `tonic_client=false` /
-`tonic_server=false` to emit only one side). Option table:
+Stub emission is on by default when services exist, and requires
+`protoc-gen-puroro` built with `--features tonic` (for example
+`cargo install protoc-gen-puroro --features tonic`). Without that feature,
+`.proto` files containing `service` definitions fail unless you pass
+`--puroro_opt=tonic=false`. Pass `--puroro_opt=tonic=false` to suppress stubs
+(or `tonic_client=false` / `tonic_server=false` to emit only one side). Option
+table:
 [`protoc-gen-puroro` README](protoc-gen-puroro/README.md#options-puroro_opt).
 
 ### Depend on the generated crate
@@ -234,7 +238,9 @@ Avoid naming a message so its companion module collides with a stub leaf
 
 ### Allocator-aware companion (experimental)
 
-Opt in at generate time with `--puroro_opt=rpc=true`. Stubs live under
+Opt in at generate time with `--puroro_opt=rpc=true` (or
+`--puroro_opt=tonic=false,rpc=true` if `protoc-gen-puroro` was built without
+`--features tonic`). Stubs live under
 `helloworld::rpc::{greeter_client, greeter_server}` and are also glob-imported
 into the package module (same short names as tonic). Enable the generated
 crate feature `rpc`; the generated `Cargo.toml` pulls `puroro-rpc` from the

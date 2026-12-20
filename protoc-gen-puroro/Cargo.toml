@@ -11,6 +11,12 @@ readme = "README.md"
 [lints]
 workspace = true
 
+[features]
+default = []
+# Enable tonic gRPC client/server stub generation (`tonic-build` + `tonic`
+# version capture for generated manifests).
+tonic = ["dep:tonic-build", "dep:tonic"]
+
 [dependencies]
 anyhow = "1"
 bumpalo = "3"
@@ -22,7 +28,7 @@ protobuf-core = { path = "../protobuf-core", version = "0.6.0" }
 quote = "1"
 syn = { version = "2", features = ["full", "parsing", "extra-traits"] }
 thiserror = "2"
-tonic-build = "0.14"
+tonic-build = { version = "0.14", optional = true }
 
 # Present so `cargo install` resolves the same crates generated code imports.
 # `build.rs` reads their versions from Cargo.lock. The plugin binary does not
@@ -34,8 +40,11 @@ bytes = "1"
 puroro = { path = "..", version = "0.15.0" }
 puroro-rt = { path = "../puroro-rt", version = "0.1.0" }
 # Version captured into generated Cargo.toml when services are emitted.
-tonic = { version = "0.14", default-features = false }
+tonic = { version = "0.14", default-features = false, optional = true }
 
 [[bin]]
 name = "protoc-gen-puroro"
 path = "src/main.rs"
+
+[package.metadata.docs.rs]
+features = ["tonic"]

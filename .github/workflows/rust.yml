@@ -45,10 +45,13 @@ jobs:
           --exclude puroro-benches
           --exclude address-view-spike
           -- -D warnings
+          && cargo clippy --locked --all-targets -p protoc-gen-puroro --features tonic -- -D warnings
       - name: Test (includes doctests)
         run: cargo test --locked --workspace --exclude puroro-codegen-tests --exclude puroro-types --exclude puroro-benches
       - name: Test tonic feature
-        run: cargo test --locked -p puroro --features tonic
+        run: >
+          cargo test --locked -p puroro --features tonic
+          && cargo test --locked -p protoc-gen-puroro --features tonic
       - name: puroro-rpc h2 loopback (+ Send-boundary UI tests)
         # Workspace `cargo test` covers default-feature puroro-rpc only.
         # Feature `h2` runs tests 10–12 and plan test 9 (trybuild ui).
@@ -73,3 +76,4 @@ jobs:
           cargo doc --locked --no-deps
           -p puroro -p puroro-rt -p protoc-gen-puroro -p puroro-sample-generated
           && cargo doc --locked --no-deps -p puroro --features tonic
+          && cargo doc --locked --no-deps -p protoc-gen-puroro --features tonic
