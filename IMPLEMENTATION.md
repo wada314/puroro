@@ -79,8 +79,8 @@ resolved           type graph, occurrence, edition features  resolved.rs / resol
 plan               per-message catalog shape + bits + member order  field_kind.rs / plan.rs / storage.rs
   │
 prepare (emit)     plan + names → syn::Item + Prepared*
-                   emit.rs, emit/message.rs,
-                   emit/oneof.rs, emit/enumeration.rs, emit/defaults.rs
+                   emit.rs, emit/field_emit/, emit/message/,
+                   emit/oneof/, emit/enumeration.rs, emit/defaults.rs
   │
 forest + layout    ModuleForest → prettyprinted files  module_tree.rs
 ```
@@ -857,7 +857,7 @@ The `set_*` per-variant setters are removed, matching the other field families.
 | Unknown-field reject-on-decode | `(puroro.unknown_fields) = REJECT` bakes [`RejectUnknowns`](puroro-rt/src/unknown_fields.rs) (ZST; `UnrecognizedField`) | — |
 | Submessage inline | Sample singular **and** oneof nested messages use [`ProtoMessage<M>`](puroro-rt/src/fields/wire/proto_message.rs): inline slot = full `M`, boxed slot = `UnmanagedBox<M>`, getters are `&M` / `&mut M`. Repeated / map store `M` | codegen ([§17.1](#171-submessage-inline-optimisation)) |
 | String / Bytes inline | Singular `string` / `bytes` use SSO (`SsoString` / `SsoBytes` + `InlineOrHeap`); repeated / map stay heap | Repeated / map SSO deferred ([§17.2](#172-string--bytes-inline-optimisation)) |
-| Emitter code structure | Long monolithic emit routines in `message.rs`, `oneof.rs`, and `field_emit.rs` | Extract focused subroutines / submodules ([§17.3](#173-emitter-modularisation)) |
+| Emitter code structure | Modularised under `emit/field_emit/`, `emit/message/`, and `emit/oneof/` ([§17.3](#173-emitter-modularisation)) | — |
 
 ### 17.1 Submessage inline optimisation
 
@@ -892,12 +892,20 @@ Each inlined child keeps its own unknown-field store. Unknowns decoded inside a 
 
 ### 17.3 Emitter modularisation
 
-**Status.** Deferred follow-up (refactor only; no change to generated output).
+**Status.** Done (refactor only; no change to generated output).
 
-**Current hotspots.** Several files under [`protoc-gen-puroro/src/emit/`](protoc-gen-puroro/src/emit/) accumulate multiple codegen phases inside single long functions:
+**Submodule layout** under [`protoc-gen-puroro/src/emit/`](protoc-gen-puroro/src/emit/):
 
-- [`message.rs`](protoc-gen-puroro/src/emit/message.rs): `render_items` mixes `RecordFields` trait emission (`empty_bits`, `new`, `clone_fields`, `visit_*`, `merge_known`, `validate`), `*Fields` / `Name<A>` struct definitions, and companion assembly; `render_singular_accessors` and `render_validate` also combine several distinct branches.
-- [`oneof.rs`](protoc-gen-puroro/src/emit/oneof.rs): `render_module_body` emits case/ref/mut/storage enums, per-variant `OneofSlot` impls, and the full `OneofGroup` impl in one routine; `render_accessors` similarly handles both variant and group accessors inline.
-- [`field_emit.rs`](protoc-gen-puroro/src/emit/field_emit.rs): mixes the emit IR definitions with large lowering builders (`emit_scalar`, `wire_catalog`).
-
-**Target.** Cut out focused subroutines (and split submodules where natural — e.g. separating `RecordFields` / layout, accessors, and validation in `message.rs`, separating enum defs / `OneofSlot` / `OneofGroup` in `oneof.rs`, and splitting IR types from builders in `field_emit.rs`) so no single emitter function becomes overly long.
+- [`field_emit.rs`](protoc-gen-puroro/src/emit/field_emit.rs): owned emit IR (`FieldEmit`, `SingularEmit`, `RepeatedEmit`, `MapEmit`, `OneofEmit`, `OneofVariantEmit`, `SingularKind`, `SingularMutStyle`, `RepeatedAccessorStyle`), plus submodules:
+  - [`field_emit/wire.rs`](protoc-gen-puroro/src/emit/field_emit/wire.rs): `WireCatalog`, `WireViews`, and `wire_catalog` projection helpers.
+  - [`field_emit/lower.rs`](protoc-gen-puroro/src/emit/field_emit/lower.rs): `emit_member` and focused `emit_*` / `resolve_*` / `plan_singular` lowering builders.
+- [`message.rs`](protoc-gen-puroro/src/emit/message.rs): `render_items` orchestrator and shared field expression helpers, plus submodules:
+  - [`message/layout.rs`](protoc-gen-puroro/src/emit/message/layout.rs): companion items (`BIT_*`, `FIELD_*`, `defaults`, oneof modules), slot aliases, struct fields, and `HasField` impls.
+  - [`message/record.rs`](protoc-gen-puroro/src/emit/message/record.rs): `RecordFields<A>` trait impl (`new`, `clone_fields`, `visit_*`, `merge_known`).
+  - [`message/accessors.rs`](protoc-gen-puroro/src/emit/message/accessors.rs): public getter, mutator, setter, and clear accessors.
+  - [`message/validate.rs`](protoc-gen-puroro/src/emit/message/validate.rs): `RecordFields::validate` per field family.
+- [`oneof.rs`](protoc-gen-puroro/src/emit/oneof.rs): `render_module_and_exports` orchestrator, shared `variant_ref_tys`, merge arms, and companion const helpers, plus submodules:
+  - [`oneof/types.rs`](protoc-gen-puroro/src/emit/oneof/types.rs): shape/case enums, default imports, field aliases, and storage struct.
+  - [`oneof/group.rs`](protoc-gen-puroro/src/emit/oneof/group.rs): `OneofGroup` impl and arm/bit-clearing helpers.
+  - [`oneof/storage.rs`](protoc-gen-puroro/src/emit/oneof/storage.rs): `OneofVariant`, `OneofEncodable`, and `OneofDeallocate` impls.
+  - [`oneof/accessors.rs`](protoc-gen-puroro/src/emit/oneof/accessors.rs): group and per-variant accessors.

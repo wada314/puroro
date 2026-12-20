@@ -1,35 +1,31 @@
-//! Field facts quoted by the message and oneof renderers.
+//! Field emit IR definitions quoted by the message and oneof renderers.
 //!
-//! [`emit_member`] turns a [`crate::field_kind::MessageMember`] into owned
-//! `quote!` inputs. Rendering those inputs into items lives in
-//! [`super::message`].
+//! [`emit_member`] (in `lower`) turns a [`crate::field_kind::MessageMember`]
+//! into owned `quote!` inputs using wire-catalog projections from [`wire`].
+//! Rendering those inputs into items lives in [`super::message`] and
+//! [`super::oneof`].
 
-use super::context::MessageEmitContext;
-use super::defaults;
-use super::docs;
-use super::oneof::{OneofEmit, OneofVariantEmit};
-use super::type_path::{fqn_to_enum_root_path, fqn_to_message_root_path};
+mod lower;
+mod wire;
+
+pub(super) use lower::emit_member;
+
 use crate::default_value::CustomDefault;
-use crate::descriptor::features::EnumType;
-use crate::error::{Error, Result};
-use crate::field_kind::{
-    FieldKind, MessageMember, PlannedField, PlannedLayout, PlannedOneof, PlannedPresence,
-    RepeatedEncodingKind, ResolvedChildParse, StringCatalogMarker, WireTypeKind,
-};
-use crate::proto_ident::{ProtoIdent, RustIdentKind};
+use crate::field_kind::{PlannedLayout, StringCatalogMarker, WireTypeKind};
+use crate::proto_ident::ProtoIdent;
 use ::proc_macro2::{Ident, TokenStream};
-use ::quote::{format_ident, quote};
+use ::quote::quote;
 use ::syn::{Attribute, Item, Lifetime, Type, parse_quote};
 
 pub(super) enum FieldEmit {
-    Singular(Box<ScalarEmit>),
+    Singular(Box<SingularEmit>),
     Repeated(Box<RepeatedEmit>),
     Map(Box<MapEmit>),
     Oneof(Box<OneofEmit>),
 }
 
 /// Owned per-field facts needed for `quote!` (avoids borrowing `MessageFieldPlan`).
-pub(super) struct ScalarEmit {
+pub(super) struct SingularEmit {
     /// Struct / accessor ident — `title`, `r#type`.
     pub(super) name: Ident,
     /// Protobuf field identity — `"title"` (for `title_mut`, `clear_title`, visit keys).
@@ -109,6 +105,70 @@ pub(super) struct MapEmit {
     pub(super) validate_nested: bool,
 }
 
+/// Owned facts for one generated oneof group.
+pub(super) struct OneofEmit {
+    /// Struct / accessor ident — `kind`.
+    pub(super) name: Ident,
+    /// Protobuf oneof identity — `"kind"` (visit key, `kind_mut`, `clear_kind`).
+    pub(super) proto_name: ProtoIdent,
+    /// Proto comments as `#[doc = …]` (`None` when absent).
+    pub(super) doc: Option<Attribute>,
+    /// Companion submodule — `kind` (`mod kind { … }`).
+    pub(super) mod_name: Ident,
+    /// Shared / mut shape enum — `Kind`.
+    pub(super) shape_name: Ident,
+    /// Internal value enum — `KindValue`.
+    pub(super) value_name: Ident,
+    /// Discriminant enum — `KindCase`.
+    pub(super) case_name: Ident,
+    /// `OneofSlot` storage type — `KindStorage`.
+    pub(super) storage_name: Ident,
+    /// Proto fields in this oneof, in field-number order.
+    pub(super) variants: Vec<OneofVariantEmit>,
+}
+
+/// One variant inside a oneof group.
+pub(super) struct OneofVariantEmit {
+    /// Accessor ident — `email`.
+    pub(super) name: Ident,
+    /// Protobuf field identity — `"email"` (`email_mut`).
+    pub(super) proto_name: ProtoIdent,
+    /// Proto comments as `#[doc = …]` (`None` when absent).
+    pub(super) doc: Option<Attribute>,
+    /// Enum variant ident — `Email` (`Kind::Email`, `KindCase::Email`).
+    pub(super) variant_name: Ident,
+    /// Shape type parameter — `T0`, `T1`.
+    pub(super) type_param: Ident,
+    /// `SingularField` alias in the oneof module — `EmailField`.
+    pub(super) field_alias: Ident,
+    /// Parent companion const — `FIELD_EMAIL`.
+    pub(super) field_const: Ident,
+    /// Proto field number — `3`.
+    pub(super) number: u32,
+    /// `T` type arg — `::puroro_rt::ProtoString`, `ProtoInt32`, `ProtoMessage<Address<A>>`.
+    pub(super) marker: Type,
+    /// `L` type arg. `None` omits it (`Inline` default). `Some(Inline)` when a
+    /// custom `D` must follow. Also `BitPacked<{ super::BIT_DONE_VALUE }>`,
+    /// `InlineOrHeap<{ super::BIT_EMAIL_SSO }>`.
+    pub(super) layout_ty: Option<Type>,
+    /// Bool value bit — `Some((BIT_FLAG_VALUE, 4))`; `None` otherwise.
+    pub(super) value_bit: Option<(Ident, usize)>,
+    /// Message / group variant (`.get()` / `.get_mut()`) vs non-message (`.optional()`).
+    pub(super) is_message: bool,
+    /// Bool variant — value lives in a bit, not in the payload word.
+    pub(super) is_bool: bool,
+    /// `_mut` return: `DerefMut` vs `StringMut` / `BytesMut` (SSO).
+    pub(super) mut_style: SingularMutStyle,
+    /// `_mut` `DerefMut` target — `i32`, `::puroro::String<A>`, `Address<A>`.
+    pub(super) mut_target: Type,
+    /// Optional view — `i32`, `&'a str`, `Status`.
+    pub(super) optional_ty: Type,
+    /// Non-type-zero `[default = …]` (`EmailDefault` + `HasDefault` items).
+    pub(super) custom_default: Option<(CustomDefault, Vec<Item>)>,
+    /// Whether this variant's message type may contain `LEGACY_REQUIRED` fields.
+    pub(super) validate_nested: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum RepeatedAccessorStyle {
     /// `&[T]` + `values_mut()` → `Vec<T, A>`.
@@ -156,7 +216,7 @@ impl SingularMutStyle {
     }
 }
 
-/// Variant-specific accessor and nested-validation facts for a [`ScalarEmit`].
+/// Variant-specific accessor and nested-validation facts for a [`SingularEmit`].
 pub(super) enum SingularKind {
     /// Implicit-presence scalar / string / bytes (`.value()`).
     Value {
@@ -189,43 +249,6 @@ pub(super) enum SingularKind {
     },
 }
 
-/// `L` type argument for a planned layout. `bit_path` is `companion::BIT_*` or `super::BIT_*`.
-fn planned_layout_ty(
-    layout: &PlannedLayout,
-    bit_path: impl Fn(&Ident) -> TokenStream,
-    emit_inline: bool,
-) -> (Option<Type>, Option<(Ident, usize)>) {
-    match layout {
-        PlannedLayout::Inline => (
-            emit_inline.then(|| parse_quote! { ::puroro_rt::Inline }),
-            None,
-        ),
-        PlannedLayout::Boxed => (Some(parse_quote! { ::puroro_rt::Boxed }), None),
-        PlannedLayout::BitPacked {
-            value_bit,
-            bit_const,
-        } => {
-            let ident = bit_const.clone();
-            let path = bit_path(&ident);
-            (
-                Some(parse_quote! { ::puroro_rt::BitPacked<{ #path }> }),
-                Some((ident, *value_bit)),
-            )
-        }
-        PlannedLayout::InlineOrHeap {
-            heap_bit,
-            bit_const,
-        } => {
-            let ident = bit_const.clone();
-            let path = bit_path(&ident);
-            (
-                Some(parse_quote! { ::puroro_rt::InlineOrHeap<{ #path }> }),
-                Some((ident, *heap_bit)),
-            )
-        }
-    }
-}
-
 impl FieldEmit {
     pub(super) fn name(&self) -> &Ident {
         match self {
@@ -250,7 +273,7 @@ impl FieldEmit {
     }
 
     /// Companion `FIELD_*` ident. `None` for a oneof slot — the slot has no
-    /// field number; each variant has its own const (see [`render_field_consts`]).
+    /// field number; each variant has its own const (see `render_field_consts`).
     pub(super) fn field_const(&self) -> Option<&Ident> {
         match self {
             Self::Singular(f) => Some(&f.field_const),
@@ -267,547 +290,5 @@ impl FieldEmit {
             Self::Map(_) => quote! { ::puroro_rt::MapField::new_in },
             Self::Oneof(_) => quote! { ::puroro_rt::OneofSlot::new_in },
         }
-    }
-}
-
-pub(super) fn emit_member<'a>(
-    member: &MessageMember<'a>,
-    ctx: &MessageEmitContext<'_, 'a>,
-) -> Result<FieldEmit> {
-    match member {
-        MessageMember::Oneof(o) => Ok(FieldEmit::Oneof(Box::new(emit_oneof(o, ctx)?))),
-        MessageMember::Field(field) => emit_field(field, ctx),
-    }
-}
-
-fn emit_oneof<'a>(o: &PlannedOneof<'a>, ctx: &MessageEmitContext<'_, 'a>) -> Result<OneofEmit> {
-    let name = o.name().to_ident(RustIdentKind::Field)?;
-    let mod_name = o.name().to_ident(RustIdentKind::Module)?;
-    if o.variants().is_empty() {
-        return Err(Error::Codegen(format!(
-            "oneof `{}` has no variants",
-            o.name()
-        )));
-    }
-    let variants = o
-        .variants()
-        .iter()
-        .enumerate()
-        .map(|(i, field)| emit_oneof_variant(field, i, ctx))
-        .collect::<Result<Vec<_>>>()?;
-    let shape_name = o.name().to_ident(RustIdentKind::Type)?;
-    let value_name = o
-        .name()
-        .with_suffix("Value")
-        .to_ident(RustIdentKind::Type)?;
-    let case_name = o.name().with_suffix("Case").to_ident(RustIdentKind::Type)?;
-    let storage_name = o
-        .name()
-        .with_suffix("Storage")
-        .to_ident(RustIdentKind::Type)?;
-    Ok(OneofEmit {
-        mod_name,
-        name,
-        proto_name: o.name().clone(),
-        doc: docs::doc_attr(o.comments()),
-        shape_name,
-        value_name,
-        case_name,
-        storage_name,
-        variants,
-    })
-}
-
-fn emit_field<'a>(field: &PlannedField<'a>, ctx: &MessageEmitContext<'_, 'a>) -> Result<FieldEmit> {
-    Ok(match field.kind() {
-        FieldKind::Map { key, value } => {
-            FieldEmit::Map(Box::new(emit_map(field, key, value, ctx)?))
-        }
-        FieldKind::Repeated { wire, encoding } => {
-            FieldEmit::Repeated(Box::new(emit_repeated(field, wire, *encoding, ctx)?))
-        }
-        FieldKind::Singular {
-            wire,
-            presence,
-            layout,
-            custom_default,
-        } => FieldEmit::Singular(Box::new(emit_scalar(
-            field,
-            wire,
-            presence,
-            layout,
-            custom_default.as_ref(),
-            ctx,
-        )?)),
-    })
-}
-
-fn emit_oneof_variant<'a>(
-    field: &PlannedField<'a>,
-    index: usize,
-    ctx: &MessageEmitContext<'_, 'a>,
-) -> Result<OneofVariantEmit> {
-    let name = field.name().to_ident(RustIdentKind::Method)?;
-    let FieldKind::Singular {
-        wire,
-        presence: PlannedPresence::Oneof,
-        layout,
-        custom_default,
-    } = field.kind()
-    else {
-        return Err(Error::internal(format!(
-            "oneof variant `{}` is not a oneof singular",
-            field.name()
-        )));
-    };
-
-    let plan = plan_singular(wire, layout, custom_default.as_ref(), SingularSite::Oneof)?;
-    let validate_nested = wire
-        .as_nested_message()
-        .is_some_and(|m| ctx.global.required.may_have_required(m));
-    let variant_name = field.name().to_ident(RustIdentKind::Type)?;
-    let field_alias = field
-        .name()
-        .with_suffix("Field")
-        .to_ident(RustIdentKind::Type)?;
-    Ok(OneofVariantEmit {
-        name,
-        proto_name: field.name().clone(),
-        doc: docs::doc_attr(field.field().comments()),
-        variant_name,
-        type_param: format_ident!("T{index}"),
-        field_alias,
-        field_const: field.field_const().clone(),
-        number: field.number() as u32,
-        marker: plan.marker,
-        layout_ty: plan.layout_ty,
-        value_bit: plan.value_bit,
-        is_bool: matches!(wire, WireTypeKind::Bool),
-        mut_style: plan.mut_style,
-        mut_target: plan.mut_target,
-        optional_ty: plan.optional_ty,
-        custom_default: plan.custom_default,
-        validate_nested,
-        is_message: wire.is_nested_message(),
-    })
-}
-
-fn emit_repeated<'a>(
-    field: &PlannedField<'a>,
-    wire: &WireTypeKind<'a>,
-    encoding: RepeatedEncodingKind,
-    ctx: &MessageEmitContext<'_, 'a>,
-) -> Result<RepeatedEmit> {
-    let name_ident = field.name().to_ident(RustIdentKind::Field)?;
-    let name = field.name();
-    let field_const = field.field_const();
-    let number = field.number();
-    let encoding_ty: Type = match encoding {
-        RepeatedEncodingKind::Packed => parse_quote! { ::puroro_rt::Packed },
-        RepeatedEncodingKind::Expanded => parse_quote! { ::puroro_rt::Expanded },
-    };
-    let catalog = wire_catalog(wire)?;
-    let style = match wire {
-        WireTypeKind::String { utf8 } => match StringCatalogMarker::from_utf8(*utf8) {
-            StringCatalogMarker::ProtoString => RepeatedAccessorStyle::String,
-            StringCatalogMarker::ProtoStringUnchecked => RepeatedAccessorStyle::Bytes,
-        },
-        WireTypeKind::Bytes { .. } => RepeatedAccessorStyle::Bytes,
-        _ => RepeatedAccessorStyle::Slice,
-    };
-    let marker = catalog.marker;
-    let slice_elem_ty = catalog.views.slice_elem;
-    let validate_nested = wire
-        .as_nested_message()
-        .is_some_and(|m| ctx.global.required.may_have_required(m));
-
-    Ok(RepeatedEmit {
-        name: name_ident,
-        proto_name: name.clone(),
-        doc: docs::doc_attr(field.field().comments()),
-        field_const: field_const.clone(),
-        number: number as u32,
-        marker,
-        encoding_ty,
-        style,
-        slice_elem_ty,
-        validate_nested,
-    })
-}
-
-fn emit_map<'a>(
-    field: &PlannedField<'a>,
-    key: &WireTypeKind<'a>,
-    value: &WireTypeKind<'a>,
-    ctx: &MessageEmitContext<'_, 'a>,
-) -> Result<MapEmit> {
-    let name_ident = field.name().to_ident(RustIdentKind::Field)?;
-    let name = field.name();
-    let field_const = field.field_const();
-    let number = field.number();
-    // `plan_map_field` already rejected illegal keys via `is_legal_map_key()`.
-    let key_wire = wire_catalog(key)?;
-    let key_view = key_wire.views.map_value;
-    let key_marker = key_wire.marker;
-    let value_wire = wire_catalog(value)?;
-    let value_marker = value_wire.marker;
-    let value_view = value_wire.views.map_value;
-    let validate_nested = value
-        .as_nested_message()
-        .is_some_and(|m| ctx.global.required.may_have_required(m));
-    Ok(MapEmit {
-        name: name_ident,
-        proto_name: name.clone(),
-        doc: docs::doc_attr(field.field().comments()),
-        field_const: field_const.clone(),
-        number: number as u32,
-        key_marker,
-        value_marker,
-        key_view,
-        value_view,
-        mut_target: value_wire.views.map_value_mut,
-        validate_nested,
-    })
-}
-
-fn emit_scalar<'a>(
-    field: &PlannedField<'a>,
-    wire: &WireTypeKind<'a>,
-    presence: &PlannedPresence,
-    layout: &PlannedLayout,
-    custom_default: Option<&CustomDefault>,
-    ctx: &MessageEmitContext<'_, 'a>,
-) -> Result<ScalarEmit> {
-    let name_ident = field.name().to_ident(RustIdentKind::Field)?;
-    let companion = &ctx.companion;
-    let name = field.name();
-    let field_const = field.field_const();
-    let number = field.number();
-    let is_required = matches!(presence, PlannedPresence::LegacyRequired { .. })
-        || (matches!(presence, PlannedPresence::Message) && field.field().is_legacy_required());
-    let (presence_ty, presence_bit) = match presence {
-        PlannedPresence::Implicit => (parse_quote! { ::puroro_rt::Implicit }, None),
-        PlannedPresence::Explicit { bit, bit_const } => {
-            let ident = bit_const.clone();
-            (
-                parse_quote! { ::puroro_rt::Explicit<{ #companion::#ident }> },
-                Some((ident, *bit)),
-            )
-        }
-        PlannedPresence::LegacyRequired { bit, bit_const } => {
-            let ident = bit_const.clone();
-            (
-                parse_quote! { ::puroro_rt::LegacyRequired<{ #companion::#ident }> },
-                Some((ident, *bit)),
-            )
-        }
-        PlannedPresence::Message => (parse_quote! { ::puroro_rt::Message }, None),
-        PlannedPresence::Oneof => {
-            return Err(Error::internal(format!(
-                "emit_scalar on oneof field `{}`",
-                field.name()
-            )));
-        }
-    };
-
-    let plan = plan_singular(
-        wire,
-        layout,
-        custom_default,
-        SingularSite::Field { companion },
-    )?;
-
-    let (marker, kind) = match (wire, presence) {
-        (WireTypeKind::Message(child) | WireTypeKind::Group(child), _) => {
-            let is_lazy = match (wire, field.child_parse()) {
-                (WireTypeKind::Group(_), ResolvedChildParse::Lazy) => {
-                    return Err(Error::internal(format!(
-                        "group field `{}` cannot use Lazy<M>",
-                        field.name()
-                    )));
-                }
-                (WireTypeKind::Message(_), ResolvedChildParse::Lazy) => true,
-                _ => false,
-            };
-            let child_ty = plan.mut_target;
-            let (marker, field_ty) = if is_lazy {
-                let lazy_ty: Type = parse_quote! { ::puroro::Lazy<#child_ty> };
-                let marker: Type = parse_quote! { ::puroro_rt::ProtoMessage<#lazy_ty> };
-                (marker, lazy_ty)
-            } else {
-                (plan.marker, child_ty.clone())
-            };
-            (
-                marker,
-                SingularKind::Message {
-                    field_ty,
-                    child_ty,
-                    is_lazy,
-                    validate_nested: ctx.global.required.may_have_required(child),
-                },
-            )
-        }
-        (_, PlannedPresence::Explicit { .. } | PlannedPresence::LegacyRequired { .. })
-        | (WireTypeKind::Enum { .. }, _) => (
-            plan.marker,
-            SingularKind::Optional {
-                optional_ty: plan.optional_ty,
-                mut_target: plan.mut_target,
-                mut_style: plan.mut_style,
-            },
-        ),
-        (_, PlannedPresence::Implicit) => (
-            plan.marker,
-            SingularKind::Value {
-                implicit_ty: plan.implicit_ty,
-                mut_target: plan.mut_target,
-                mut_style: plan.mut_style,
-            },
-        ),
-        (_, PlannedPresence::Message | PlannedPresence::Oneof) => {
-            return Err(Error::internal(format!(
-                "non-message field `{}` has unexpected presence {presence:?}",
-                field.name()
-            )));
-        }
-    };
-
-    Ok(ScalarEmit {
-        name: name_ident,
-        proto_name: name.clone(),
-        doc: docs::doc_attr(field.field().comments()),
-        field_const: field_const.clone(),
-        number: number as u32,
-        marker,
-        presence_ty,
-        layout_ty: plan.layout_ty,
-        presence_bit,
-        value_bit: plan.value_bit,
-        required: is_required,
-        custom_default: plan.custom_default,
-        kind,
-    })
-}
-
-/// Message field versus oneof variant. The planning steps match; the module
-/// that owns `BIT_*` does not.
-#[derive(Clone, Copy)]
-enum SingularSite<'a> {
-    /// Field on the message impl. Paths are `#companion::BIT_*`.
-    Field { companion: &'a Ident },
-    /// Variant inside `mod <oneof>`. Paths are `super::BIT_*`.
-    Oneof,
-}
-
-/// Facts shared by [`emit_scalar`] and [`emit_oneof_variant`] after wire and
-/// layout resolution.
-struct SingularPlan {
-    layout_ty: Option<Type>,
-    value_bit: Option<(Ident, usize)>,
-    marker: Type,
-    mut_target: Type,
-    implicit_ty: Type,
-    optional_ty: Type,
-    custom_default: Option<(CustomDefault, Vec<Item>)>,
-    mut_style: SingularMutStyle,
-}
-
-fn plan_singular(
-    wire: &WireTypeKind<'_>,
-    layout: &PlannedLayout,
-    custom_default: Option<&CustomDefault>,
-    site: SingularSite<'_>,
-) -> Result<SingularPlan> {
-    let (layout_ty, value_bit) = planned_layout_ty(
-        layout,
-        |ident| match site {
-            // Oneof modules sit under the companion, so bits are `super::`.
-            SingularSite::Field { companion } => quote! { #companion::#ident },
-            SingularSite::Oneof => quote! { super::#ident },
-        },
-        custom_default.is_some(),
-    );
-
-    let catalog = wire_catalog(wire)?;
-
-    Ok(SingularPlan {
-        layout_ty,
-        value_bit,
-        marker: catalog.marker,
-        mut_target: catalog.views.mut_target,
-        implicit_ty: catalog.views.implicit,
-        optional_ty: catalog.views.optional,
-        custom_default: match custom_default {
-            Some(custom) => Some((custom.clone(), defaults::render_marker_item(custom, wire)?)),
-            None => None,
-        },
-        mut_style: SingularMutStyle::from_layout(wire, layout),
-    })
-}
-
-/// Catalog marker plus the Rust types quoted into generated signatures.
-///
-/// One arm owns both so a new [`WireTypeKind`] cannot update the marker and
-/// leave the signature types behind (or the other way around). Copyable
-/// scalars share one Rust type across several markers via [`copy_catalog`].
-struct WireCatalog {
-    marker: Type,
-    views: WireViews,
-}
-
-fn copy_catalog(marker: Type, ty: Type) -> WireCatalog {
-    WireCatalog {
-        marker,
-        views: copy_views(ty),
-    }
-}
-
-fn wire_catalog(wire: &WireTypeKind<'_>) -> Result<WireCatalog> {
-    Ok(match wire {
-        WireTypeKind::Double => copy_catalog(
-            parse_quote! { ::puroro_rt::ProtoDouble },
-            parse_quote! { f64 },
-        ),
-        WireTypeKind::Float => copy_catalog(
-            parse_quote! { ::puroro_rt::ProtoFloat },
-            parse_quote! { f32 },
-        ),
-        WireTypeKind::Int64 => copy_catalog(
-            parse_quote! { ::puroro_rt::ProtoInt64 },
-            parse_quote! { i64 },
-        ),
-        WireTypeKind::SInt64 => copy_catalog(
-            parse_quote! { ::puroro_rt::ProtoSInt64 },
-            parse_quote! { i64 },
-        ),
-        WireTypeKind::SFixed64 => copy_catalog(
-            parse_quote! { ::puroro_rt::ProtoSFixed64 },
-            parse_quote! { i64 },
-        ),
-        WireTypeKind::UInt64 => copy_catalog(
-            parse_quote! { ::puroro_rt::ProtoUInt64 },
-            parse_quote! { u64 },
-        ),
-        WireTypeKind::Fixed64 => copy_catalog(
-            parse_quote! { ::puroro_rt::ProtoFixed64 },
-            parse_quote! { u64 },
-        ),
-        WireTypeKind::Int32 => copy_catalog(
-            parse_quote! { ::puroro_rt::ProtoInt32 },
-            parse_quote! { i32 },
-        ),
-        WireTypeKind::SInt32 => copy_catalog(
-            parse_quote! { ::puroro_rt::ProtoSInt32 },
-            parse_quote! { i32 },
-        ),
-        WireTypeKind::SFixed32 => copy_catalog(
-            parse_quote! { ::puroro_rt::ProtoSFixed32 },
-            parse_quote! { i32 },
-        ),
-        WireTypeKind::UInt32 => copy_catalog(
-            parse_quote! { ::puroro_rt::ProtoUInt32 },
-            parse_quote! { u32 },
-        ),
-        WireTypeKind::Fixed32 => copy_catalog(
-            parse_quote! { ::puroro_rt::ProtoFixed32 },
-            parse_quote! { u32 },
-        ),
-        WireTypeKind::Bool => copy_catalog(
-            parse_quote! { ::puroro_rt::ProtoBool },
-            parse_quote! { bool },
-        ),
-        WireTypeKind::String { utf8 } => match StringCatalogMarker::from_utf8(*utf8) {
-            StringCatalogMarker::ProtoString => WireCatalog {
-                marker: parse_quote! { ::puroro_rt::ProtoString },
-                views: string_views(),
-            },
-            StringCatalogMarker::ProtoStringUnchecked => WireCatalog {
-                marker: parse_quote! { ::puroro_rt::ProtoStringUnchecked },
-                views: len_bytes_views(),
-            },
-        },
-        WireTypeKind::Bytes { .. } => WireCatalog {
-            marker: parse_quote! { ::puroro_rt::ProtoBytes },
-            views: len_bytes_views(),
-        },
-        WireTypeKind::Enum { ty, openness } => {
-            let path = fqn_to_enum_root_path(ty)?;
-            let kind: Type = match openness {
-                EnumType::Open => parse_quote! { ::puroro_rt::Open },
-                EnumType::Closed => parse_quote! { ::puroro_rt::Closed },
-            };
-            WireCatalog {
-                marker: parse_quote! { ::puroro_rt::ProtoEnum<#path, #kind> },
-                views: copy_views(parse_quote! { #path }),
-            }
-        }
-        WireTypeKind::Message(m) | WireTypeKind::Group(m) => {
-            let path = fqn_to_message_root_path(m)?;
-            let ty: Type = parse_quote! { #path<A> };
-            let marker_path: Type = if wire.is_group() {
-                parse_quote! { ::puroro_rt::ProtoGroup }
-            } else {
-                parse_quote! { ::puroro_rt::ProtoMessage }
-            };
-            WireCatalog {
-                marker: parse_quote! { #marker_path<#ty> },
-                views: WireViews {
-                    implicit: parse_quote! { () },
-                    optional: parse_quote! { () },
-                    mut_target: ty.clone(),
-                    slice_elem: ty.clone(),
-                    map_value: ty,
-                    map_value_mut: None,
-                },
-            }
-        }
-    })
-}
-
-/// Rust types projected from a proto wire kind for generated signatures.
-struct WireViews {
-    implicit: Type,
-    optional: Type,
-    mut_target: Type,
-    /// Repeated `as_slice` element (`i32`, `impl Deref<Target = str>`, …).
-    slice_elem: Type,
-    /// Map value view (`i32`, `str`, `Address<A>`, …).
-    map_value: Type,
-    /// `MutTarget` pin for map string / bytes values.
-    map_value_mut: Option<Type>,
-}
-
-fn copy_views(ty: Type) -> WireViews {
-    WireViews {
-        implicit: ty.clone(),
-        optional: ty.clone(),
-        mut_target: ty.clone(),
-        slice_elem: ty.clone(),
-        map_value: ty,
-        map_value_mut: None,
-    }
-}
-
-fn string_views() -> WireViews {
-    let owned: Type = parse_quote! { ::puroro::String<A> };
-    WireViews {
-        implicit: parse_quote! { &str },
-        optional: parse_quote! { &'a str },
-        mut_target: owned.clone(),
-        slice_elem: parse_quote! { impl ::core::ops::Deref<Target = str> },
-        map_value: parse_quote! { str },
-        map_value_mut: Some(owned),
-    }
-}
-
-fn len_bytes_views() -> WireViews {
-    let owned: Type = parse_quote! { ::allocator_api2::vec::Vec<u8, A> };
-    WireViews {
-        implicit: parse_quote! { &[u8] },
-        optional: parse_quote! { &'a [u8] },
-        mut_target: owned.clone(),
-        slice_elem: parse_quote! { impl ::core::ops::Deref<Target = [u8]> },
-        map_value: parse_quote! { [u8] },
-        map_value_mut: Some(owned),
     }
 }
