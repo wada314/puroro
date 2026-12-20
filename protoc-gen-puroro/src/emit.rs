@@ -9,14 +9,16 @@ use crate::descriptor::{ProtoFqn, UnknownFieldsPolicy};
 use crate::error::{Error, Result};
 use crate::field_kind::{MessageStoragePlan, plan_fields};
 use crate::module_tree::layout::RESERVED_ROOT_NAMES;
-use crate::module_tree::{
-    ModuleForest, ModuleNode, ModuleOrigin, nested_root_alias, type_name_to_module_ident,
-};
+#[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
+use crate::module_tree::nested_root_alias;
+use crate::module_tree::{ModuleForest, ModuleNode, ModuleOrigin, type_name_to_module_ident};
 use crate::proto_ident::RustIdentKind;
 use crate::resolved::{Enum, File, Message};
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
-use ::syn::{Attribute, Item, parse_quote};
+#[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
+use ::syn::parse_quote;
+use ::syn::{Attribute, Item};
 
 /// Runtime unknown-field store baked for `policy`.
 ///
@@ -40,7 +42,9 @@ mod field_emit;
 mod message;
 mod oneof;
 mod parse;
+#[cfg(feature = "tonic")]
 mod service;
+#[cfg(feature = "puroro-rpc")]
 mod service_rpc;
 mod type_path;
 
@@ -109,9 +113,15 @@ pub(crate) struct PreparedFile {
 }
 
 /// Which tonic stub modules to emit for services in a file.
+///
+/// Without the `tonic` Cargo feature this is an empty marker struct so
+/// [`prepare_file`] can still detect unsuppressed services and return
+/// [`Error::Codegen`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TonicEmitOptions {
+    #[cfg(feature = "tonic")]
     pub build_client: bool,
+    #[cfg(feature = "tonic")]
     pub build_server: bool,
 }
 
@@ -161,11 +171,16 @@ pub(crate) fn prepare_file(
     tonic: Option<TonicEmitOptions>,
     emit_rpc: bool,
 ) -> Result<PreparedFile> {
+    #[cfg(feature = "tonic")]
     let mut tonic_inner = Vec::new();
+    #[cfg(feature = "tonic")]
     let mut tonic_mod_names = Vec::new();
+    #[cfg(feature = "puroro-rpc")]
     let mut rpc_inner = Vec::new();
+    #[cfg(feature = "puroro-rpc")]
     let mut rpc_mod_names = Vec::new();
     for service in file.services() {
+        #[cfg(feature = "tonic")]
         if let Some(tonic) = tonic {
             let (items, names) = service::render_service_items(
                 service,
@@ -176,18 +191,44 @@ pub(crate) fn prepare_file(
             tonic_inner.extend(items);
             tonic_mod_names.extend(names);
         }
+        #[cfg(not(feature = "tonic"))]
+        if tonic.is_some() {
+            return Err(Error::Codegen(format!(
+                "`{}` defines service `{}` but `protoc-gen-puroro` was built without the \
+                 `tonic` Cargo feature; rebuild with `--features tonic` to emit tonic stubs, \
+                 or pass `--puroro_opt=tonic=false` to skip them",
+                file.name(),
+                service.name()
+            )));
+        }
+        #[cfg(feature = "puroro-rpc")]
         if emit_rpc {
             let (items, names) = service_rpc::render_rpc_service_items(service, file.package())?;
             rpc_inner.extend(items);
             rpc_mod_names.extend(names);
         }
+        #[cfg(not(feature = "puroro-rpc"))]
+        if emit_rpc {
+            return Err(Error::Codegen(format!(
+                "`{}` defines service `{}` but `protoc-gen-puroro` was built without the \
+                 `puroro-rpc` Cargo feature; rebuild with `--features puroro-rpc` to emit \
+                 `puroro-rpc` stubs",
+                file.name(),
+                service.name()
+            )));
+        }
     }
 
+    #[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
     let mut service_items = Vec::new();
+    #[cfg(not(any(feature = "tonic", feature = "puroro-rpc")))]
+    let service_items = Vec::new();
+    #[cfg(feature = "tonic")]
     if !tonic_inner.is_empty() {
         service_items.push(wrap_stub_parent("tonic", "tonic", tonic_inner));
         service_items.extend(glob_reexports("tonic", &tonic_mod_names, "tonic"));
     }
+    #[cfg(feature = "puroro-rpc")]
     if !rpc_inner.is_empty() {
         service_items.push(wrap_stub_parent("rpc", "rpc", rpc_inner));
         service_items.extend(glob_reexports("rpc", &rpc_mod_names, "rpc"));
@@ -204,6 +245,7 @@ pub(crate) fn prepare_file(
     })
 }
 
+#[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
 fn wrap_stub_parent(feature: &str, module_name: &str, items: Vec<Item>) -> Item {
     let feature_lit = feature.to_owned();
     let mod_ident = Ident::new(module_name, ::proc_macro2::Span::call_site());
@@ -219,6 +261,7 @@ fn wrap_stub_parent(feature: &str, module_name: &str, items: Vec<Item>) -> Item 
     }
 }
 
+#[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
 fn glob_reexports(parent: &str, nested_mods: &[Ident], feature: &str) -> Vec<Item> {
     let parent_ident = Ident::new(parent, ::proc_macro2::Span::call_site());
     let feature_lit = feature.to_owned();
