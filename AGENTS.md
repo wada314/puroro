@@ -22,7 +22,7 @@ Draft pull requests #101 and #102 are leftover environment-setup changes from Au
 
 Library users of generated messages depend on the generated crate. The plugin re-exports the runtime as `<crate>::puroro`. Do not surface `puroro-rt` types in public generated signatures. The root module names `puroro` and `descriptors` are reserved. Accepted and rejected proto names: [`DESIGN.md`](DESIGN.md#allowed-and-disallowed-names).
 
-Experimental message-level lazy decoding (`NameLazy` / `puroro-rt/lazy`) has been removed; `(puroro.child_parse) = LAZY` / `(puroro.message_child_parse) = LAZY` stay in `proto/puroro/options.proto` reserved for future field-level `Lazy<M>` and are rejected by `protoc-gen-puroro`.
+Experimental message-level lazy decoding (`NameLazy` / `puroro-rt/lazy`) has been removed. Field-level `::puroro::Lazy<M>` (`(puroro.child_parse) = LAZY` / `(puroro.message_child_parse) = LAZY`, backed by `cached-pair::sync::Pair` and `UnmanagedVec<u8, M::Alloc>`) is shipped for non-`oneof` singular length-delimited message fields; `oneof`, `repeated`, `map`, and `DELIMITED` fields still reject `LAZY` at codegen time unless overridden to `EAGER`. `Message::MAY_HAVE_REQUIRED` lets `Lazy<M>::validate()` skip parsing lazy children without required descendants while enforcing transitive `validate()`.
 
 ## Setup
 

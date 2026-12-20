@@ -74,6 +74,12 @@ where
         self.storage.is_empty()
     }
 
+    /// Iterates stored values without cloning or allocating keys.
+    #[inline]
+    pub fn values(&self) -> impl Iterator<Item = &V::Element<A>> + '_ {
+        self.storage.values()
+    }
+
     /// Shared bound view (pairs this field with message common state).
     #[inline]
     pub fn bind<'a, Cx: MessageCommonAlloc<Alloc = A>>(

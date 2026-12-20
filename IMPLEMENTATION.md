@@ -44,6 +44,7 @@ Internal implementation of **generated** protobuf message code: storage, wire I/
 17. [Planned optimisations & runtime gaps](#17-planned-optimisations--runtime-gaps)
     - 17.1 [Submessage inline optimisation](#171-submessage-inline-optimisation)
     - 17.2 [String / Bytes inline optimisation](#172-string--bytes-inline-optimisation)
+    - 17.3 [Emitter modularisation](#173-emitter-modularisation)
 
 ---
 
@@ -162,13 +163,13 @@ protobuf-core           Varint, Tag, WireType
 | Module forest + `ModuleLayout::SingleFile` | **Done** (`FileTree` deferred) |
 | Empty-message emission (no fields / nested types) | **Done** — compile-tested via [`puroro-codegen-tests`](puroro-codegen-tests/) (`protoc` + plugin) |
 | FieldKind IR (`plan_fields`, bit assignment, catalog kind) | **Done** — scalars / repeated / enum / oneof / map / custom defaults; synthetic `map_entry` messages planned as `FieldKind::Map` (not emitted as structs) |
-| FieldKind → catalog emission (struct members, accessors, visitors) | **Done** — `NameFields<A>` plus newtype `Name<A>` around `puroro_rt::Record` (`forward_record!` forwards the shell traits); singular + repeated scalar / string / bytes / bool / enum / message; real oneof groups; maps; `[default = …]` markers (`mod defaults` + `SingularField` `D`); `(puroro.child_parse)` / `(puroro.message_child_parse)` (`LAZY` rejected); `(puroro.enum_repr)` (newtype default / native Rust `enum`, alias numbers rejected); nested message/enum decls; zero-less enums (`Type`/`Label`); official `descriptor.proto`+`plugin.proto` compile-tested. `MessageFallible` is not emitted. Typed extensions not yet |
-| Service / RPC stub emission (tonic) | **Done (v1)** — `FileDescriptorProto.service` → resolve → `tonic-build` client/server modules with `::puroro::tonic::PuroroCodec` (requires `protoc-gen-puroro`'s opt-in `tonic` Cargo feature); cfg-gated by generated-crate feature `tonic`. Stubs always use `Global` (custom allocators unsupported: tonic `Default` + `Send + 'static`). `grpc_helloworld` exercises unary and server-streaming loopback under `--features tonic`. Deferred: stub/message module-name clash guard ([plan decision](.cursor/plans/service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc)) |
+| FieldKind → catalog emission (struct members, accessors, visitors) | **Done** — `NameFields<A>` plus newtype `Name<A>` around `puroro_rt::Record` (`forward_record!` forwards the shell traits); singular + repeated scalar / string / bytes / bool / enum / message; real oneof groups; maps; `[default = …]` markers (`mod defaults` + `SingularField` `D`); `(puroro.child_parse)` / `(puroro.message_child_parse)` (`CHILD_PARSE_LAZY` emits `::puroro::Lazy<M>` on non-`oneof` singular LEN messages; `oneof`/`repeated`/`map`/`DELIMITED` rejected); `MAY_HAVE_REQUIRED` + transitive `validate()`; `(puroro.enum_repr)` (newtype default / native Rust `enum`, alias numbers rejected); nested message/enum decls; zero-less enums (`Type`/`Label`); official `descriptor.proto`+`plugin.proto` compile-tested. `MessageFallible` is not emitted. Typed extensions not yet |
+| Service / RPC stub emission (tonic) | **Done** — `FileDescriptorProto.service` → resolve → `tonic-build` client/server modules with `::puroro::tonic::PuroroCodec` (requires `protoc-gen-puroro`'s opt-in `tonic` Cargo feature); cfg-gated by generated-crate feature `tonic`. Stubs always use `Global` (custom allocators unsupported: tonic `Default` + `Send + 'static`). `grpc_helloworld` exercises unary and server-streaming loopback under `--features tonic`. Deferred: stub/message module-name clash guard ([plan decision](.cursor/plans/service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc)) |
 | Allocator-aware gRPC companion (`puroro-rpc`) | **Phases 2–5 + bidi + client-streaming done** — framing, `Request`/`Response`/`Status`, type-state [`Server`](puroro-rpc/src/server.rs), open-stream [`Service::call`](puroro-rpc/src/service.rs) (+ `invoke_unary` / `invoke_server_streaming` / `invoke_client_streaming` / `invoke_bidi`), buffered [`Server::handle`](puroro-rpc/src/server.rs) / [`BufferedIncoming`](puroro-rpc/src/transport.rs) mocks, codegen `{service}_rpc` (requires `protoc-gen-puroro`'s opt-in `puroro-rpc` Cargo feature), feature `h2` TCP adapter (`h2::serve_connection` / `Channel::connect`, loopback tests 10–12 + bidi + client-streaming). Remaining: user docs; GAT / borrow-into-stream. |
 
 Each successful plugin run also writes `Cargo.toml` beside `lib.rs` (`--puroro_opt=crate_name` sets the crate name, the `name` value under `[package]`; if omitted, that name is the string `generated`; `[lib] path = "lib.rs"`). `protoc` overwrites both files.
 
-Live plugin emits `Name` (a newtype over `Record<NameFields<A>, …>`) via `resolved::resolve` + [`field_kind::plan_fields`](protoc-gen-puroro/src/field_kind.rs): singular / repeated / enum / message / real oneof / map / custom defaults, plus `(puroro.child_parse)` / `(puroro.message_child_parse)`. The struct bound is `A: Allocator + Clone` on both the field struct and the newtype ([DESIGN.md](DESIGN.md#why-a-clone-is-a-struct-bound)). The hand-written sample uses the same newtype. Coverage is split across [`puroro-codegen-tests`](puroro-codegen-tests/) fixtures (`scalars`, `oneof_basic`, `map_basic`, `custom_defaults`, `utf8_validation`, `enums_open`, `enums_closed`, `enum_aliases`, `enums_rust_enum_open`, `enums_rust_enum_closed`, …; official `descriptor.proto` / `plugin.proto` by `official_plugin`). Deliberate differences from the hand-written sample — flat module layout, short-name `use`s, omitted `@generated` headers — are documented in [§9](#9-struct-layout) / [§17.1](#171-submessage-inline-optimisation); they are not missing field features. Remaining generator gaps outside the sample surface: typed extensions, services, `FileTree` layout.
+Live plugin emits `Name` (a newtype over `Record<NameFields<A>, …>`) via `resolved::resolve` + [`field_kind::plan_fields`](protoc-gen-puroro/src/field_kind.rs): singular / repeated / enum / message / real oneof / map / custom defaults, plus `(puroro.child_parse)` / `(puroro.message_child_parse)` (`::puroro::Lazy<M>` for singular LEN messages). The struct bound is `A: Allocator + Clone` on both the field struct and the newtype ([DESIGN.md](DESIGN.md#why-a-clone-is-a-struct-bound)). The hand-written sample uses the same newtype. Coverage is split across [`puroro-codegen-tests`](puroro-codegen-tests/) fixtures (`scalars`, `oneof_basic`, `map_basic`, `custom_defaults`, `utf8_validation`, `lazy_field`, `proto2_required`, `enums_open`, `enums_closed`, `enum_aliases`, `enums_rust_enum_open`, `enums_rust_enum_closed`, …; official `descriptor.proto` / `plugin.proto` by `official_plugin`). Deliberate differences from the hand-written sample — flat module layout, short-name `use`s, omitted `@generated` headers — are documented in [§9](#9-struct-layout) / [§17.1](#171-submessage-inline-optimisation); they are not missing field features. Remaining generator gaps outside the sample surface: typed extensions, services, `FileTree` layout.
 
 ---
 
@@ -383,7 +384,7 @@ Rust payload type alone does **not** identify protobuf encoding (`i32` can be in
 
 **“Singular” means non-repeated** — both presence-tracked (“optional” / `EXPLICIT`) and non-presence-tracked (`IMPLICIT`) fields. It is *not* limited to proto `optional`. Cardinality is singular vs repeated; presence is a separate axis (`FieldPresence`).
 
-Varint and LEN singular scalars share one wrapper, parametrised by [`SingularType`](puroro-rt/src/fields/wire/singular_type.rs) `T`, presence `P`, and allocator `A`. `FIELD: u32` is a **struct** const generic; `BIT` lives on `Explicit<BIT>` / `LegacyRequired<BIT>`. Markers (`ProtoString`, `ProtoInt32`, …) are allocator-free; `A` sits on the field wrapper. Nested messages use the same wrapper with [`ProtoMessage<M>`](puroro-rt/src/fields/wire/proto_message.rs): boxed `SingularField<ProtoMessage<M>, Message, FIELD, A, Boxed>` (`Slot = UnmanagedBox<M, A>`); inlined singular `SingularField<ProtoMessage<M>, Explicit<BIT>, FIELD, A>` (`Slot = M`); inlined oneof `SingularField<ProtoMessage<M>, Oneof, FIELD, A>` (`Slot = M`). Catalog `View` / `Mut` are `&M` / `&mut M`.
+Varint and LEN singular scalars share one wrapper, parametrised by [`SingularType`](puroro-rt/src/fields/wire/singular_type.rs) `T`, presence `P`, and allocator `A`. `FIELD: u32` is a **struct** const generic; `BIT` lives on `Explicit<BIT>` / `LegacyRequired<BIT>`. Markers (`ProtoString`, `ProtoInt32`, …) are allocator-free; `A` sits on the field wrapper. Nested messages use the same wrapper with [`ProtoMessage<M>`](puroro-rt/src/fields/wire/proto_message.rs) (including `ProtoMessage<::puroro::Lazy<M>>` for `CHILD_PARSE_LAZY` singular LEN fields via [`puroro-rt/src/lazy.rs`](puroro-rt/src/lazy.rs)): boxed `SingularField<ProtoMessage<M>, Message, FIELD, A, Boxed>` (`Slot = UnmanagedBox<M, A>`); inlined singular `SingularField<ProtoMessage<M>, Explicit<BIT>, FIELD, A>` (`Slot = M`); inlined oneof `SingularField<ProtoMessage<M>, Oneof, FIELD, A>` (`Slot = M`). Catalog `View` / `Mut` are `&M` / `&mut M` (or `&Lazy<M>` / `&mut Lazy<M>`).
 
 | Wrapper | Module | Params | Aliases (ergonomics) |
 |---|---|---|---|
@@ -663,7 +664,7 @@ Nested LEN payloads use `Buf::take(len)` before child `merge_from`.
 
 ### Validation
 
-`Message::validate()` checks each `LegacyRequired` field through `RecordFields::validate` (`HasField::<{FIELD_OWNER_ID}>::field(self).validate_required(common)` when that field exists). Messages with none return `Ok(())`. `Message::decode` does **not** auto-validate.
+`Message::MAY_HAVE_REQUIRED` is statically computed by [`plan_may_have_required`](protoc-gen-puroro/src/field_kind/required.rs) across reachable nested message edges and forwarded from `RecordFields::MAY_HAVE_REQUIRED`. `Message::validate()` checks each direct `LegacyRequired` field through `RecordFields::validate` and recursively validates present nested messages (singular eager, singular lazy via [`Lazy::validate`](src/lazy.rs), oneof, repeated, and map values via `MapField::values`) whose `MAY_HAVE_REQUIRED` is `true`. Lazy children with `!MAY_HAVE_REQUIRED` skip parsing during `validate()`. Messages with `!MAY_HAVE_REQUIRED` inherit `Ok(())`. `Message::decode` does **not** auto-validate.
 
 ---
 
@@ -850,12 +851,13 @@ The `set_*` per-variant setters are removed, matching the other field families.
 | Recursion limit | `RECURSION_LIMIT = 100` (`merge_from_with_depth`) | — |
 | Repeated wrappers | `RepeatedField` + `RepeatedElement` (message / bool / scalar / LEN) | — |
 | Map wrappers | `MapField` + `MapKey` / `RepeatedElement` (sample `attributes`) | — |
-| `protoc-gen-puroro` field emission | `Name<A>` structs; singular / repeated / enum / message / oneof / map / defaults; `(puroro.child_parse)` / `(puroro.message_child_parse)` (`LAZY` rejected); see [§3](#3-implementation-status) | Typed extensions |
-| Field-level lazy / zero-copy | Deferred; see [DESIGN.md §8](DESIGN.md#8-future-work) | — |
+| `protoc-gen-puroro` field emission | `Name<A>` structs; singular / repeated / enum / message / oneof / map / defaults; `(puroro.child_parse)` / `(puroro.message_child_parse)` (`Lazy<M>` for singular LEN; `oneof`/`repeated`/`map`/`DELIMITED` rejected); transitive `MAY_HAVE_REQUIRED` `validate()`; see [§3](#3-implementation-status) | Typed extensions |
+| Field-level lazy / zero-copy | Shipped: `::puroro::Lazy<M>` (`cached-pair::sync::Pair` + `UnmanagedVec<u8, M::Alloc>`) for non-`oneof` singular LEN messages ([DESIGN.md §4.5](DESIGN.md#child-parse-timing-lazym)) | `oneof` / `repeated` / `map` / `DELIMITED` lazy; streaming SAX |
 | `Hash` / `serde` | Deferred | Opt-in features |
 | Unknown-field reject-on-decode | `(puroro.unknown_fields) = REJECT` bakes [`RejectUnknowns`](puroro-rt/src/unknown_fields.rs) (ZST; `UnrecognizedField`) | — |
 | Submessage inline | Sample singular **and** oneof nested messages use [`ProtoMessage<M>`](puroro-rt/src/fields/wire/proto_message.rs): inline slot = full `M`, boxed slot = `UnmanagedBox<M>`, getters are `&M` / `&mut M`. Repeated / map store `M` | codegen ([§17.1](#171-submessage-inline-optimisation)) |
 | String / Bytes inline | Singular `string` / `bytes` use SSO (`SsoString` / `SsoBytes` + `InlineOrHeap`); repeated / map stay heap | Repeated / map SSO deferred ([§17.2](#172-string--bytes-inline-optimisation)) |
+| Emitter code structure | Long monolithic emit routines in `message.rs`, `oneof.rs`, and `field_emit.rs` | Extract focused subroutines / submodules ([§17.3](#173-emitter-modularisation)) |
 
 ### 17.1 Submessage inline optimisation
 
@@ -887,3 +889,15 @@ Each inlined child keeps its own unknown-field store. Unknowns decoded inside a 
 **Mutator.** Generated `utf8_validation=VERIFY` string `_mut` returns `impl ::puroro::StringMut<A>` (concrete [`SsoStringMut`](puroro-rt/src/fields/wire/sso_string.rs) stays in `puroro-rt`). Methods: `set(&str)` / `set_string(unmanaged::String)` / `clear` / `push_str` / `push` / `truncate`. Generated bytes `_mut` and `utf8_validation=NONE` string `_mut` return `impl ::puroro::BytesMut<A>` ([`SsoBytesMut`](puroro-rt/src/fields/wire/sso_bytes.rs)): `set(&[u8])` / `set_vec(Vec<u8, A>)` / `clear` / `extend_from_slice` / `push` / `truncate`. Both stay inline while the result fits; overflow promotes to heap.
 
 **Still open / deferred.** Repeated / map string and bytes elements stay `UnmanagedString` / `UnmanagedVec`.
+
+### 17.3 Emitter modularisation
+
+**Status.** Deferred follow-up (refactor only; no change to generated output).
+
+**Current hotspots.** Several files under [`protoc-gen-puroro/src/emit/`](protoc-gen-puroro/src/emit/) accumulate multiple codegen phases inside single long functions:
+
+- [`message.rs`](protoc-gen-puroro/src/emit/message.rs): `render_items` mixes `RecordFields` trait emission (`empty_bits`, `new`, `clone_fields`, `visit_*`, `merge_known`, `validate`), `*Fields` / `Name<A>` struct definitions, and companion assembly; `render_singular_accessors` and `render_validate` also combine several distinct branches.
+- [`oneof.rs`](protoc-gen-puroro/src/emit/oneof.rs): `render_module_body` emits case/ref/mut/storage enums, per-variant `OneofSlot` impls, and the full `OneofGroup` impl in one routine; `render_accessors` similarly handles both variant and group accessors inline.
+- [`field_emit.rs`](protoc-gen-puroro/src/emit/field_emit.rs): mixes the emit IR definitions with large lowering builders (`emit_scalar`, `wire_catalog`).
+
+**Target.** Cut out focused subroutines (and split submodules where natural — e.g. separating `RecordFields` / layout, accessors, and validation in `message.rs`, separating enum defs / `OneofSlot` / `OneofGroup` in `oneof.rs`, and splitting IR types from builders in `field_emit.rs`) so no single emitter function becomes overly long.

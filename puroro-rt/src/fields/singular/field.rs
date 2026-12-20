@@ -36,6 +36,7 @@ use crate::fields::shared::{
     slot_init::{AlwaysInitialized, SlotInitView},
     value_layout::{
         Inline, ValueLayout, ValueLayoutClone, ValueLayoutGet, ValueLayoutMerge, ValueLayoutMut,
+        ValueLayoutSet,
     },
     value_slot::{AddressableSlot, ValueSlot, ValueSlotNew, ValueSlotRefAccess},
 };
@@ -597,6 +598,21 @@ where
             field_number_const::<FIELD>(),
             depth,
         )
+    }
+
+    /// Installs `value` directly into the slot without building a default payload.
+    #[inline]
+    pub fn set(self, value: L::Input)
+    where
+        A: Clone,
+        L: ValueLayoutSet<T, A>,
+    {
+        L::set(
+            &mut *self.field.value,
+            P::slot_init_mut(),
+            self.common,
+            value,
+        );
     }
 
     /// Resets the value slot and clears explicit presence when applicable.

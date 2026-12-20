@@ -41,6 +41,9 @@ where
     const DEBUG_NAME: &'static str;
     /// Absolute protobuf type name without a leading `.` (see [`Message::FULL_NAME`]).
     const FULL_NAME: &'static str;
+    /// Whether this message or any transitively nested message declares a
+    /// `LEGACY_REQUIRED` field (see [`Message::MAY_HAVE_REQUIRED`]).
+    const MAY_HAVE_REQUIRED: bool = false;
 
     /// Empty common bits.
     fn empty_bits() -> Self::Bits;
@@ -367,6 +370,7 @@ where
 {
     type Alloc = A;
     const FULL_NAME: &'static str = F::FULL_NAME;
+    const MAY_HAVE_REQUIRED: bool = F::MAY_HAVE_REQUIRED;
 
     fn new_in(alloc: A) -> Self
     where
@@ -407,6 +411,18 @@ where
         A: Clone,
     {
         merge_message(self, buf)
+    }
+
+    #[inline]
+    fn __merge_from_slice_with_depth(
+        &mut self,
+        slice: &[u8],
+        depth: usize,
+    ) -> Result<(), DecodeError>
+    where
+        A: Clone,
+    {
+        MessageMerge::merge_from_slice(self, slice, depth)
     }
 
     fn unknown_fields(&self) -> impl Iterator<Item = ::puroro::UnknownField<'_>> + '_ {
@@ -593,6 +609,8 @@ macro_rules! forward_record {
         {
             type Alloc = A;
             const FULL_NAME: &'static str = <$fields<A> as $crate::RecordFields<A>>::FULL_NAME;
+            const MAY_HAVE_REQUIRED: bool =
+                <$fields<A> as $crate::RecordFields<A>>::MAY_HAVE_REQUIRED;
 
             #[inline]
             fn new_in(alloc: A) -> Self
@@ -644,6 +662,18 @@ macro_rules! forward_record {
                 A: ::core::clone::Clone,
             {
                 ::puroro::Message::merge_from(&mut self.record, buf)
+            }
+
+            #[inline]
+            fn __merge_from_slice_with_depth(
+                &mut self,
+                slice: &[u8],
+                depth: usize,
+            ) -> ::core::result::Result<(), ::puroro::DecodeError>
+            where
+                A: ::core::clone::Clone,
+            {
+                ::puroro::Message::__merge_from_slice_with_depth(&mut self.record, slice, depth)
             }
 
             #[inline]

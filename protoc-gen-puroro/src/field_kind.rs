@@ -7,18 +7,71 @@
 //! Mapping table: [IMPLEMENTATION.md §8](../../IMPLEMENTATION.md#8-proto-field--catalog-mapping).
 
 mod plan;
+mod required;
 mod storage;
 mod tarjan;
 
 pub use plan::{MessageFieldPlan, MessageMember, PlannedField, PlannedOneof, plan_fields};
+pub use required::{RequiredFieldsPlan, plan_may_have_required};
 pub use storage::{MessageStoragePlan, plan_message_storage};
 
 use crate::default_value::CustomDefault;
 use crate::descriptor::features::{EnumType, RepeatedFieldEncoding, Utf8Validation};
 use crate::error::Result;
 use crate::proto_ident::{ProtoIdent, RustIdentKind};
-use crate::resolved::{Enum, Field, Message, SingularPresence, TypeRef};
+use crate::resolved::{Enum, Field, FileSet, Message, SingularPresence, TypeRef};
+use ::core::marker::PhantomData;
+use ::core::ptr;
+use ::std::collections::HashMap;
 use ::syn::Ident;
+
+/// Pointer-identity key for an arena-allocated [`Message`].
+///
+/// Every [`Message`] in a [`FileSet`] is allocated once inside the schema
+/// [`Arena`](crate::resolved::Arena) and never moves for `'a`, so its pointer
+/// address uniquely identifies the message without cloning or hashing its FQN.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct MessageKey<'a> {
+    ptr: *const (),
+    _lifetime: PhantomData<&'a Message<'a>>,
+}
+
+impl<'a> MessageKey<'a> {
+    pub(super) fn of(message: &Message<'a>) -> Self {
+        Self {
+            ptr: ptr::from_ref(message).cast(),
+            _lifetime: PhantomData,
+        }
+    }
+}
+
+/// Map each arena-allocated [`Message`] pointer to its index in `messages`.
+pub(super) fn message_index<'a>(messages: &[&'a Message<'a>]) -> HashMap<MessageKey<'a>, usize> {
+    let mut index = HashMap::with_capacity(messages.len());
+    for (i, &msg) in messages.iter().enumerate() {
+        index.insert(MessageKey::of(msg), i);
+    }
+    index
+}
+
+/// Collect every non-map-entry message across all files in `file_set`.
+pub(super) fn collect_messages<'a>(file_set: &FileSet<'a>) -> Vec<&'a Message<'a>> {
+    let mut out = Vec::new();
+    fn walk<'a>(m: &'a Message<'a>, out: &mut Vec<&'a Message<'a>>) {
+        if !m.is_map_entry() {
+            out.push(m);
+        }
+        for nested in m.nested_messages() {
+            walk(nested, out);
+        }
+    }
+    for file in file_set.files() {
+        for m in file.messages() {
+            walk(m, &mut out);
+        }
+    }
+    out
+}
 
 /// Catalog shape for one generated field (struct member or oneof variant).
 #[derive(Debug, Clone)]

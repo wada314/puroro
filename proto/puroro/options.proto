@@ -29,7 +29,8 @@ enum BytesLayout {
 // Layout of a singular nested message field in generated Rust.
 //
 // Unset and `MESSAGE_LAYOUT_UNSPECIFIED` let the generator pick (auto-inline
-// a tiny scalar-only child, otherwise boxed). `MESSAGE_LAYOUT_INLINE` requests
+// a tiny scalar-only child, otherwise boxed; `CHILD_PARSE_LAZY` defaults
+// unspecified layout to boxed). `MESSAGE_LAYOUT_INLINE` requests
 // embedding; `MESSAGE_LAYOUT_BOXED` pins a heap box. Repeated / map /
 // same-SCC (recursive) fields always box and ignore INLINE. Oneof message
 // variants use the same boxed-vs-inline rules as ordinary singular messages.
@@ -63,9 +64,16 @@ enum UnknownFieldsPolicy {
 // Controls eager vs lazy parsing for a message field.
 //
 // Unset, `CHILD_PARSE_UNSPECIFIED`, and `CHILD_PARSE_EAGER` parse the child
-// eagerly. `CHILD_PARSE_LAZY` is reserved for future field-level lazy
-// parsing and is currently rejected by codegen. Orthogonal to `message_layout`
-// (inline vs boxed).
+// eagerly. `CHILD_PARSE_LAZY` wraps non-`oneof` singular length-delimited
+// message fields in `::puroro::Lazy<M>` (supporting both boxed and
+// `MESSAGE_LAYOUT_INLINE`, defaulting to boxed when `message_layout` is
+// unspecified). Orthogonal to `message_layout`, except that unspecified
+// layout picks boxed for lazy fields so unset slots stay pointer-sized.
+//
+// Codegen currently rejects `CHILD_PARSE_LAZY` (explicit or inherited) on
+// `oneof`, `repeated`, `map` message values, and `DELIMITED` / group fields
+// unless overridden to `CHILD_PARSE_EAGER`, as well as explicit
+// `CHILD_PARSE_LAZY` on non-message fields.
 //
 // On a message, this is the default for fields declared on that message.
 // It does not force every embedding of that type elsewhere. A field option

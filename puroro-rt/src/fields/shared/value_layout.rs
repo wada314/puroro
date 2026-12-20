@@ -143,6 +143,18 @@ pub trait ValueLayoutMut<T: SingularType, A: Allocator>: ValueLayout<T, A> {
         Self::Slot: DefaultIn<A>;
 }
 
+/// Direct slot replacement (`set_*`) without first constructing a default payload.
+pub trait ValueLayoutSet<T: SingularType, A: Allocator>: ValueLayout<T, A> {
+    type Input;
+
+    fn set<VS, I, Cx>(slot: &mut VS, init: I, common: &mut Cx, value: Self::Input)
+    where
+        VS: ValueSlot<Self::Slot, A>,
+        I: SlotInitMut,
+        Cx: MessageBindingMut<A>,
+        A: Clone;
+}
+
 /// Value lives in the field slot payload ([`PayloadAccess::Slot`]).
 ///
 /// For [`ProtoMessage`](crate::ProtoMessage) this is the nested message `M`
@@ -274,6 +286,46 @@ where
         T::Slot<A>: DefaultIn<A>,
     {
         T::merge(slot, init, common, wire_type, buf, field, depth)
+    }
+}
+
+impl<M, A: Allocator> ValueLayoutSet<ProtoMessage<M>, A> for Inline
+where
+    M: MessageEncode + AddressableSlot + DeallocateBound<A>,
+{
+    type Input = M;
+
+    #[inline]
+    fn set<VS, I, Cx>(slot: &mut VS, init: I, common: &mut Cx, value: M)
+    where
+        VS: ValueSlot<M, A>,
+        I: SlotInitMut,
+        Cx: MessageBindingMut<A>,
+        A: Clone,
+    {
+        if let Some(old) = ValueSlot::with_mut(slot, init, common).replace(value) {
+            old.deallocate_bound(common);
+        }
+    }
+}
+
+impl<M, A: Allocator> ValueLayoutSet<ProtoGroup<M>, A> for Inline
+where
+    M: MessageEncode + AddressableSlot + DeallocateBound<A>,
+{
+    type Input = M;
+
+    #[inline]
+    fn set<VS, I, Cx>(slot: &mut VS, init: I, common: &mut Cx, value: M)
+    where
+        VS: ValueSlot<M, A>,
+        I: SlotInitMut,
+        Cx: MessageBindingMut<A>,
+        A: Clone,
+    {
+        if let Some(old) = ValueSlot::with_mut(slot, init, common).replace(value) {
+            old.deallocate_bound(common);
+        }
     }
 }
 
@@ -413,6 +465,29 @@ where
     }
 }
 
+impl<M, A: Allocator> ValueLayoutSet<ProtoMessage<M>, A> for Boxed
+where
+    M: MessageEncode + DeallocateIn<A>,
+{
+    type Input = M;
+
+    #[inline]
+    fn set<VS, I, Cx>(slot: &mut VS, init: I, common: &mut Cx, value: M)
+    where
+        VS: ValueSlot<UnmanagedBox<M, A>, A>,
+        I: SlotInitMut,
+        Cx: MessageBindingMut<A>,
+        A: Clone,
+    {
+        let alloc = common.clone_alloc();
+        let boxed = UnmanagedBox::new_in(value, alloc.clone());
+        if let Some(old) = ValueSlot::with_mut(slot, init, common).replace(boxed) {
+            // SAFETY: `set` contract — `common` is this field's parent.
+            unsafe { DeallocateIn::deallocate_in(old, &alloc) };
+        }
+    }
+}
+
 impl<M, A: Allocator> ValueLayout<ProtoGroup<M>, A> for Boxed
 where
     M: MessageEncode + DeallocateIn<A>,
@@ -537,6 +612,29 @@ where
             slot.get_value(initialized)
                 .map(|v| CloneIn::clone_in(v, alloc)),
         )
+    }
+}
+
+impl<M, A: Allocator> ValueLayoutSet<ProtoGroup<M>, A> for Boxed
+where
+    M: MessageEncode + DeallocateIn<A>,
+{
+    type Input = M;
+
+    #[inline]
+    fn set<VS, I, Cx>(slot: &mut VS, init: I, common: &mut Cx, value: M)
+    where
+        VS: ValueSlot<UnmanagedBox<M, A>, A>,
+        I: SlotInitMut,
+        Cx: MessageBindingMut<A>,
+        A: Clone,
+    {
+        let alloc = common.clone_alloc();
+        let boxed = UnmanagedBox::new_in(value, alloc.clone());
+        if let Some(old) = ValueSlot::with_mut(slot, init, common).replace(boxed) {
+            // SAFETY: `set` contract — `common` is this field's parent.
+            unsafe { DeallocateIn::deallocate_in(old, &alloc) };
+        }
     }
 }
 

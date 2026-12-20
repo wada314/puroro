@@ -1,0 +1,72 @@
+edition = "2023";
+
+package lazy_field;
+
+import "puroro/options.proto";
+import "required.proto";
+
+message Payload {
+  string text = 1;
+  double score = 2;
+  int32 count = 3;
+  repeated int32 nums = 4;
+}
+
+message SmallPoint {
+  int32 x = 1;
+  int32 y = 2;
+}
+
+message LazyDefaultOnly {
+  SmallPoint point = 1 [(puroro.child_parse) = CHILD_PARSE_LAZY];
+}
+
+message RejectUnknownChild {
+  option (puroro.unknown_fields) = UNKNOWN_FIELDS_REJECT;
+
+  int32 x = 1;
+}
+
+message Envelope {
+  Payload lazy_boxed = 1 [(puroro.child_parse) = CHILD_PARSE_LAZY];
+  SmallPoint lazy_default_boxed = 2 [(puroro.child_parse) = CHILD_PARSE_LAZY];
+  SmallPoint lazy_inline = 3 [
+    (puroro.child_parse) = CHILD_PARSE_LAZY,
+    (puroro.message_layout) = MESSAGE_LAYOUT_INLINE
+  ];
+  Payload eager = 4;
+  RequiredLeaf lazy_req_child = 5 [(puroro.child_parse) = CHILD_PARSE_LAZY];
+  RequiredWrapper lazy_transitive_req = 6 [(puroro.child_parse) = CHILD_PARSE_LAZY];
+  RejectUnknownChild lazy_reject = 7 [(puroro.child_parse) = CHILD_PARSE_LAZY];
+}
+
+message DiscardInlineLazyOuter {
+  option (puroro.unknown_fields) = UNKNOWN_FIELDS_DISCARD;
+
+  SmallPoint p = 1 [
+    (puroro.child_parse) = CHILD_PARSE_LAZY,
+    (puroro.message_layout) = MESSAGE_LAYOUT_INLINE
+  ];
+  int32 y = 2;
+}
+
+message DiscardInlineLazyTop {
+  DiscardInlineLazyOuter outer = 1;
+}
+
+message MessageDefaultLazy {
+  option (puroro.message_child_parse) = CHILD_PARSE_LAZY;
+
+  string id = 1;
+  Payload a = 2;
+  Payload b = 3 [(puroro.child_parse) = CHILD_PARSE_EAGER];
+  repeated Payload list = 4 [(puroro.child_parse) = CHILD_PARSE_EAGER];
+}
+
+message LazyNode {
+  int32 value = 1;
+  LazyNode next = 2 [
+    (puroro.child_parse) = CHILD_PARSE_LAZY,
+    (puroro.message_layout) = MESSAGE_LAYOUT_INLINE
+  ];
+}
