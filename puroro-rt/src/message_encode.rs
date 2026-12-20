@@ -15,6 +15,30 @@ use ::core::cell::OnceCell;
 use ::core::{mem, ptr};
 use ::hashbrown::{DefaultHashBuilder, HashMap};
 
+/// Cache key for [`EncodeCtx::body_lens`].
+///
+/// A raw pointer (`*const ()`) alone is not unique across messages in one
+/// encode tree:
+///
+/// 1. **Parent vs. inline child (`depth`).** Under `#[repr(Rust)]`, an inline
+///    child message can sit at offset 0 of its parent, giving
+///    `ptr(&parent) == ptr(&parent.child)`. Including `size_of::<M>()` alone is
+///    not enough to separate them: a parent with a ZST `MessageCommon`
+///    (`Bits = ()`, `Global`, `DiscardUnknowns` / `RejectUnknowns`) whose
+///    `OneofSlot` (`Option<...>`) is niche-optimized into an inline child's
+///    niche (e.g. a `NonNull` inside a repeated/map `UnmanagedVec`, or an inner
+///    oneof discriminant)—as well as any single-field `MessageEncode`
+///    wrapper—has both the same address *and* the same `size_of::<M>()` as its
+///    child, yet a different wire length (the parent adds tag + LEN prefix).
+///    Tracking nesting `depth` via [`EncodeCtx::with_nested`] separates
+///    ancestors from descendants unconditionally.
+/// 2. **ZST vs. non-ZST siblings (`size`).** An empty message with no presence
+///    bits, `Global`, and a ZST unknown store has `size_of::<M>() == 0` and can
+///    share both address and `depth` with an adjacent non-ZST sibling field.
+///    `MessageEncode` does not require `'static` (messages may carry non-`'static`
+///    arena allocators like `&'a Bump`), so `TypeId` is unavailable; `size`
+///    distinguishes ZST siblings from non-ZST siblings (and any two generated
+///    ZST messages have no fields or unknown store, so both encode to length 0).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct BodyLenKey {
     ptr: *const (),
