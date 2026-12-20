@@ -157,10 +157,10 @@ protoc --puroro_out=greeter --puroro_opt=crate_name=greeter -I . greeter.proto
 
 Stub emission is on by default when services exist, and requires
 `protoc-gen-puroro` built with `--features tonic` (for example
-`cargo install protoc-gen-puroro --features tonic`). Without that feature,
-`.proto` files containing `service` definitions fail unless you pass
-`--puroro_opt=tonic=false`. Pass `--puroro_opt=tonic=false` to suppress stubs
-(or `tonic_client=false` / `tonic_server=false` to emit only one side). Option
+`cargo install protoc-gen-puroro --features tonic`). Pass
+`--puroro_opt=tonic=false` to suppress stubs (also required for `.proto` files
+with `service` definitions when the plugin is built without `--features tonic`),
+or `tonic_client=false` / `tonic_server=false` to emit only one side. Option
 table:
 [`protoc-gen-puroro` README](protoc-gen-puroro/README.md#options-puroro_opt).
 
@@ -254,7 +254,7 @@ Design notes:
 This is for people changing puroro. The install command above is enough for other users.
 
 ```shell
-cargo build -p protoc-gen-puroro
+cargo build -p protoc-gen-puroro # add --features tonic for tonic stub codegen
 mkdir -p bookstore
 protoc --plugin=protoc-gen-puroro=$PWD/target/debug/protoc-gen-puroro --puroro_out=bookstore --puroro_opt=crate_name=bookstore -I . shelf.proto
 ```

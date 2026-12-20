@@ -64,11 +64,17 @@ struct GenerateOptions {
     proto2_utf8: Utf8Validation,
     /// Cargo package name for the generated crate (`[lib] path = "lib.rs"`).
     crate_name: String,
-    /// Emit tonic stubs when the file has services (`false` suppresses).
+    /// Emit tonic stubs when the file has services (`None` defaults to `true`,
+    /// `Some(false)` suppresses, `Some(true)` errors without Cargo feature
+    /// `tonic` unless tonic emission is suppressed).
     tonic: Option<bool>,
-    /// Emit `{service}_client` modules when [`Self::tonic`] is on.
+    /// Emit `{service}_client` modules when [`Self::tonic`] is on (`None`
+    /// defaults to `true`, `Some(false)` suppresses, `Some(true)` errors
+    /// without Cargo feature `tonic` unless tonic emission is suppressed).
     tonic_client: Option<bool>,
-    /// Emit `{service}_server` modules when [`Self::tonic`] is on.
+    /// Emit `{service}_server` modules when [`Self::tonic`] is on (`None`
+    /// defaults to `true`, `Some(false)` suppresses, `Some(true)` errors
+    /// without Cargo feature `tonic` unless tonic emission is suppressed).
     tonic_server: Option<bool>,
     /// Emit allocator-aware stubs under `pub mod rpc` (`{service}_client` /
     /// `{service}_server`, same leaf names as tonic).
@@ -119,15 +125,21 @@ fn parse_generate_options(parameter: Option<&str>) -> Result<GenerateOptions> {
         }
     }
     #[cfg(not(feature = "tonic"))]
-    if options.tonic == Some(true)
-        || options.tonic_client == Some(true)
-        || options.tonic_server == Some(true)
+    if options.tonic_emit().is_some()
+        && let Some(flag) = if options.tonic == Some(true) {
+            Some("tonic=true")
+        } else if options.tonic_client == Some(true) {
+            Some("tonic_client=true")
+        } else if options.tonic_server == Some(true) {
+            Some("tonic_server=true")
+        } else {
+            None
+        }
     {
-        return Err(Error::Codegen(
-            "tonic stub generation requires `protoc-gen-puroro` built with the `tonic` Cargo \
+        return Err(Error::Codegen(format!(
+            "`--puroro_opt={flag}` requires `protoc-gen-puroro` built with the `tonic` Cargo \
              feature (e.g. `cargo install protoc-gen-puroro --features tonic`)"
-                .to_owned(),
-        ));
+        )));
     }
     Ok(options)
 }
@@ -180,12 +192,12 @@ fn parse_crate_name(value: &str) -> Result<String> {
 /// Manifest for the output directory. `lib.rs` is the crate root (`[lib] path`).
 ///
 /// `protoc` overwrites this file on every run. Dependency requirements come
-/// from [`GENERATED_DEPENDENCIES`]. When `with_tonic` is on, an optional `tonic`
-/// dependency and feature gate `pub mod tonic { … }` (plus package glob
-/// re-exports). When `with_rpc` is on, a bare `rpc` feature gates `pub mod rpc`
-/// the same way. When `with_rpc` is on, an optional git `puroro-rpc`
-/// dependency (feature `h2`) is injected — the companion is not on crates.io
-/// yet (`publish = false`).
+/// from [`GENERATED_DEPENDENCIES`]. When the `tonic` Cargo feature is enabled
+/// and `with_tonic` is on, an optional `tonic` dependency and feature gate
+/// `pub mod tonic { … }` (plus package glob re-exports). When `with_rpc` is on,
+/// a bare `rpc` feature gates `pub mod rpc` the same way. When `with_rpc` is
+/// on, an optional git `puroro-rpc` dependency (feature `h2`) is injected — the
+/// companion is not on crates.io yet (`publish = false`).
 fn cargo_manifest(
     crate_name: &str,
     #[cfg(feature = "tonic")] with_tonic: bool,
@@ -1390,21 +1402,35 @@ mod tests {
     #[cfg(not(feature = "tonic"))]
     #[test]
     fn explicit_tonic_true_without_tonic_feature_is_codegen_error() {
-        for param in ["tonic=true", "tonic_client=true", "tonic_server=true"] {
+        for (param, expected_flag) in [
+            ("tonic=true", "tonic=true"),
+            ("tonic_client=true", "tonic_client=true"),
+            ("tonic_server=true", "tonic_server=true"),
+            ("tonic=true,tonic_client=false", "tonic=true"),
+            ("tonic_client=false,tonic_server=true", "tonic_server=true"),
+        ] {
             let mut request = empty_request("M");
             request.meta.parameter = Some(param.into());
             let err = generate(&request)
                 .expect_err(&format!("param `{param}` should fail without tonic"));
+            let msg = err.to_string();
             assert!(
-                err.to_string().contains("tonic` Cargo feature"),
-                "unexpected error for `{param}`: {err}"
+                msg.contains(&format!("`--puroro_opt={expected_flag}`"))
+                    && msg.contains("tonic` Cargo feature"),
+                "unexpected error for `{param}`: {msg}"
             );
         }
         for param in [
             None,
             Some("tonic=false"),
             Some("tonic=true,tonic=false"),
+            Some("tonic_client=false"),
+            Some("tonic_server=false"),
             Some("tonic_client=false,tonic_server=false"),
+            Some("tonic=false,tonic_client=true"),
+            Some("tonic_client=true,tonic=false"),
+            Some("tonic=false,tonic_server=true"),
+            Some("tonic=true,tonic_client=false,tonic_server=false"),
         ] {
             let mut request = empty_request("M");
             request.meta.parameter = param.map(str::to_owned);
@@ -1421,6 +1447,108 @@ mod tests {
                 manifest.content
             );
         }
+        for param in [
+            "tonic=false,tonic_client=true",
+            "tonic_client=true,tonic=false",
+            "tonic=false,tonic_server=true",
+            "tonic=true,tonic_client=false,tonic_server=false",
+        ] {
+            let mut request = greeter_service_request();
+            request.meta.parameter = Some(param.into());
+            let response = generate(&request).unwrap_or_else(|e| {
+                panic!("suppressed service param `{param}` should succeed: {e}")
+            });
+            let manifest = response
+                .files
+                .iter()
+                .find(|f| f.name == "Cargo.toml")
+                .expect("Cargo.toml");
+            assert!(
+                !manifest.content.contains("tonic ="),
+                "unexpected tonic dep for `{param}`: {}",
+                manifest.content
+            );
+        }
+    }
+
+    #[cfg(not(feature = "tonic"))]
+    fn two_file_msg_and_service_request() -> CodegenRequest {
+        desc::request(vec![
+            ProtoFile {
+                messages: vec![desc::message("OnlyMsg")],
+                ..desc::proto_file("msg.proto", "helloworld")
+            },
+            ProtoFile {
+                messages: vec![
+                    MessageDesc {
+                        fields: vec![desc::field("name", 1, FieldType::String)],
+                        ..desc::message("HelloRequest")
+                    },
+                    MessageDesc {
+                        fields: vec![desc::field("message", 1, FieldType::String)],
+                        ..desc::message("HelloReply")
+                    },
+                ],
+                services: vec![desc::service(
+                    "Greeter",
+                    vec![desc::method(
+                        "SayHello",
+                        ProtoFqn::parse(".helloworld.HelloRequest"),
+                        ProtoFqn::parse(".helloworld.HelloReply"),
+                    )],
+                )],
+                ..desc::proto_file("svc.proto", "helloworld")
+            },
+        ])
+    }
+
+    #[cfg(not(feature = "tonic"))]
+    #[test]
+    fn imported_service_only_does_not_error_without_tonic_feature() {
+        let mut request = two_file_msg_and_service_request();
+        request.meta.file_to_generate = vec!["msg.proto".into()];
+        let response = generate(&request).expect("imported service only should succeed");
+        let manifest = response
+            .files
+            .iter()
+            .find(|f| f.name == "Cargo.toml")
+            .expect("Cargo.toml");
+        assert!(
+            !manifest.content.contains("tonic ="),
+            "unexpected tonic dep: {}",
+            manifest.content
+        );
+    }
+
+    #[cfg(not(feature = "tonic"))]
+    #[test]
+    fn multi_file_target_with_service_errors_without_tonic_feature() {
+        let mut request = two_file_msg_and_service_request();
+        request.meta.file_to_generate = vec!["msg.proto".into(), "svc.proto".into()];
+        let err = generate(&request).expect_err("multi-file target with service should fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("svc.proto") && msg.contains("Greeter"),
+            "unexpected error: {msg}"
+        );
+    }
+
+    #[cfg(not(feature = "tonic"))]
+    #[test]
+    fn empty_file_to_generate_with_service_in_proto_files_without_tonic_feature() {
+        let mut request = greeter_service_request();
+        request.meta.file_to_generate.clear();
+        let response = generate(&request).expect("empty targets with no option should succeed");
+        assert!(response.files.is_empty());
+
+        request.meta.parameter = Some("tonic=true".into());
+        let err =
+            generate(&request).expect_err("explicit tonic=true should fail even with no targets");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("`--puroro_opt=tonic=true`") && msg.contains("tonic` Cargo feature"),
+            "unexpected error: {msg}"
+        );
     }
 
     #[test]

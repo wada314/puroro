@@ -110,6 +110,10 @@ pub(crate) struct PreparedFile {
 }
 
 /// Which tonic stub modules to emit for services in a file.
+///
+/// Without the `tonic` Cargo feature this is an empty marker struct so
+/// [`prepare_file`] can still detect unsuppressed services and return
+/// [`Error::Codegen`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TonicEmitOptions {
     #[cfg(feature = "tonic")]
