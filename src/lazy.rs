@@ -4,13 +4,13 @@
 //! (or inherited via `(puroro.message_child_parse) = LAZY`).
 
 use ::allocator_api2::alloc::Allocator;
-use ::allocator_api2::boxed::Box as AllocBox;
 use ::allocator_api2::vec::Vec as AllocVec;
-use ::cached_pair::Converter;
 use ::cached_pair::sync::Pair;
+use ::cached_pair::{Converter, EitherOrBoth};
 use ::core::convert::Infallible;
 use ::core::fmt::{self, Debug, Formatter};
-use ::unmanaged::{CloneIn, DeallocateIn, DefaultIn};
+use ::core::mem::ManuallyDrop;
+use ::unmanaged::{CloneIn, DeallocateIn, DefaultIn, UnmanagedBox, UnmanagedVec};
 
 use crate::error::DecodeError;
 use crate::message::{Message, RECURSION_LIMIT};
@@ -25,16 +25,20 @@ const _: () = assert!(RECURSION_LIMIT <= u8::MAX as usize);
 /// When multiple non-empty occurrences arrive before parsing, recording each
 /// frame's end offset preserves LEN framing so malformed/truncated frames
 /// cannot splice across boundaries.
+///
+/// Uses unmanaged containers so the allocator instance is stored only once on
+/// `LazyConverter`. Callers must release instances explicitly via
+/// [`RawWire::deallocate`] instead of dropping them.
 struct RawWire<A: Allocator> {
-    bytes: AllocVec<u8, A>,
-    frame_ends: Option<AllocBox<AllocVec<usize, A>, A>>,
+    bytes: UnmanagedVec<u8, A>,
+    frame_ends: Option<UnmanagedBox<UnmanagedVec<usize, A>, A>>,
 }
 
 impl<A: Allocator> RawWire<A> {
     #[inline]
     fn new_in(alloc: A) -> Self {
         Self {
-            bytes: AllocVec::new_in(alloc),
+            bytes: UnmanagedVec::new(alloc),
             frame_ends: None,
         }
     }
@@ -42,8 +46,24 @@ impl<A: Allocator> RawWire<A> {
     #[inline]
     fn from_vec(bytes: AllocVec<u8, A>) -> Self {
         Self {
-            bytes,
+            bytes: UnmanagedVec::from_vec(bytes),
             frame_ends: None,
+        }
+    }
+
+    /// Releases `bytes` and any `frame_ends` allocation using `alloc`.
+    ///
+    /// # Safety
+    ///
+    /// `alloc` must own both `bytes` and `frame_ends` (and its inner vec).
+    #[inline]
+    unsafe fn deallocate(self, alloc: &A) {
+        let Self { bytes, frame_ends } = self;
+        // SAFETY: caller guarantees `alloc` owns `bytes`.
+        unsafe { bytes.deallocate(alloc) };
+        if let Some(ends) = frame_ends {
+            // SAFETY: caller guarantees `alloc` owns `frame_ends` and its inner `UnmanagedVec`.
+            unsafe { ends.deallocate(alloc) };
         }
     }
 
@@ -52,12 +72,13 @@ impl<A: Allocator> RawWire<A> {
         A: Clone,
     {
         if let Some(ends) = &mut self.frame_ends {
-            ends.push(new_len);
+            // SAFETY: caller supplies the allocator that owns `frame_ends`.
+            unsafe { ends.with_alloc(alloc) }.push(new_len);
         } else {
             let mut ends = AllocVec::with_capacity_in(2, alloc.clone());
             ends.push(prev_len);
             ends.push(new_len);
-            self.frame_ends = Some(AllocBox::new_in(ends, alloc));
+            self.frame_ends = Some(UnmanagedBox::new_in(UnmanagedVec::from_vec(ends), alloc));
         }
     }
 
@@ -66,13 +87,17 @@ impl<A: Allocator> RawWire<A> {
         A: Clone,
     {
         let mut bytes = AllocVec::with_capacity_in(self.bytes.len(), alloc.clone());
-        bytes.extend_from_slice(self.bytes.as_slice());
-        let frame_ends = self.frame_ends.as_ref().map(|ends| {
-            let mut cloned = AllocVec::with_capacity_in(ends.len(), alloc.clone());
-            cloned.extend_from_slice(ends.as_slice());
-            AllocBox::new_in(cloned, alloc)
-        });
-        Self { bytes, frame_ends }
+        bytes.extend_from_slice(&self.bytes);
+        // Clone `frame_ends` before converting `bytes` so a panic drops `bytes`
+        // as an `AllocVec` instead of triggering `UnmanagedVec`'s drop panic.
+        let frame_ends = self
+            .frame_ends
+            .as_ref()
+            .map(|ends| UnmanagedBox::clone_in(ends, alloc.clone()));
+        Self {
+            bytes: UnmanagedVec::from_vec(bytes),
+            frame_ends,
+        }
     }
 }
 
@@ -105,7 +130,7 @@ where
                 start = end;
             }
         } else {
-            msg.__merge_from_slice_with_depth(raw.bytes.as_slice(), depth)?;
+            msg.__merge_from_slice_with_depth(&raw.bytes, depth)?;
         }
         Ok(msg)
     }
@@ -114,6 +139,8 @@ where
         Ok(RawWire::from_vec(msg.encode_to_vec_in(self.alloc.clone())))
     }
 }
+
+type LazyPair<M, A> = Pair<M, RawWire<A>, LazyConverter<A>>;
 
 /// Deferred-parse wrapper around a nested protobuf message `M`.
 ///
@@ -127,23 +154,50 @@ where
 /// directly without decoding or re-encoding `M`. Mutating via
 /// [`get_mut`](Self::get_mut) (or [`materialize`](Self::materialize)) decodes
 /// if necessary and releases the buffered wire bytes.
-pub struct Lazy<M: Message> {
-    pair: Pair<M, RawWire<M::Alloc>, LazyConverter<M::Alloc>>,
+pub struct Lazy<M: Message>
+where
+    M::Alloc: Clone,
+{
+    // `RawWire` holds unmanaged buffers whose implicit `Drop` panics.
+    // Every transition that discards `RawWire` must extract it via
+    // `try_extract_right` (or `EitherOrBoth::from` in `Drop`) and release
+    // it with `RawWire::deallocate`; never call `Pair` methods that
+    // silently drop `R` (`try_left_mut`, `try_into_left`, or `left_opt_mut`
+    // while `right` may be present).
+    pair: ManuallyDrop<LazyPair<M, M::Alloc>>,
 }
 
-impl<M: Message> Lazy<M> {
+impl<M: Message> Drop for Lazy<M>
+where
+    M::Alloc: Clone,
+{
+    fn drop(&mut self) {
+        let alloc = self.pair.converter().alloc.clone();
+        // SAFETY: `Drop::drop` runs once and `self.pair` is never read again.
+        let pair = unsafe { ManuallyDrop::take(&mut self.pair) };
+        match EitherOrBoth::from(pair) {
+            EitherOrBoth::Both(_, raw) | EitherOrBoth::Right(raw) => {
+                // SAFETY: `alloc` was cloned from this `Lazy`'s own converter.
+                unsafe { raw.deallocate(&alloc) };
+            }
+            EitherOrBoth::Left(_msg) => {}
+        }
+    }
+}
+
+impl<M: Message> Lazy<M>
+where
+    M::Alloc: Clone,
+{
     /// Creates an unparsed empty [`Lazy`] with allocator `alloc` (empty wire
     /// buffer; zero heap allocation).
     #[inline]
-    pub fn new_in(alloc: M::Alloc) -> Self
-    where
-        M::Alloc: Clone,
-    {
+    pub fn new_in(alloc: M::Alloc) -> Self {
         Self {
-            pair: Pair::from_right_conv(
+            pair: ManuallyDrop::new(Pair::from_right_conv(
                 RawWire::new_in(alloc.clone()),
                 LazyConverter { alloc, depth: 0 },
-            ),
+            )),
         }
     }
 
@@ -151,33 +205,33 @@ impl<M: Message> Lazy<M> {
     #[inline]
     pub fn new() -> Self
     where
-        M::Alloc: Default + Clone,
+        M::Alloc: Default,
     {
         Self::new_in(M::Alloc::default())
     }
 
     /// Wraps an already-constructed message `M` with no buffered wire bytes.
     #[inline]
-    pub fn from_message(message: M) -> Self
-    where
-        M::Alloc: Clone,
-    {
+    pub fn from_message(message: M) -> Self {
         let alloc = message.allocator().clone();
         Self {
-            pair: Pair::from_left_conv(message, LazyConverter { alloc, depth: 0 }),
+            pair: ManuallyDrop::new(Pair::from_left_conv(
+                message,
+                LazyConverter { alloc, depth: 0 },
+            )),
         }
     }
 
     /// Creates an unparsed [`Lazy`] copying `bytes` into `alloc`.
     #[inline]
-    pub fn from_raw_in(bytes: &[u8], alloc: M::Alloc) -> Self
-    where
-        M::Alloc: Clone,
-    {
+    pub fn from_raw_in(bytes: &[u8], alloc: M::Alloc) -> Self {
         let mut raw = AllocVec::with_capacity_in(bytes.len(), alloc.clone());
         raw.extend_from_slice(bytes);
         Self {
-            pair: Pair::from_right_conv(RawWire::from_vec(raw), LazyConverter { alloc, depth: 0 }),
+            pair: ManuallyDrop::new(Pair::from_right_conv(
+                RawWire::from_vec(raw),
+                LazyConverter { alloc, depth: 0 },
+            )),
         }
     }
 
@@ -185,23 +239,20 @@ impl<M: Message> Lazy<M> {
     #[inline]
     pub fn from_raw(bytes: &[u8]) -> Self
     where
-        M::Alloc: Default + Clone,
+        M::Alloc: Default,
     {
         Self::from_raw_in(bytes, M::Alloc::default())
     }
 
     /// Creates an unparsed [`Lazy`] taking ownership of an existing byte buffer.
     #[inline]
-    pub fn from_raw_vec(bytes: AllocVec<u8, M::Alloc>) -> Self
-    where
-        M::Alloc: Clone,
-    {
+    pub fn from_raw_vec(bytes: AllocVec<u8, M::Alloc>) -> Self {
         let alloc = bytes.allocator().clone();
         Self {
-            pair: Pair::from_right_conv(
+            pair: ManuallyDrop::new(Pair::from_right_conv(
                 RawWire::from_vec(bytes),
                 LazyConverter { alloc, depth: 0 },
-            ),
+            )),
         }
     }
 
@@ -217,40 +268,51 @@ impl<M: Message> Lazy<M> {
     /// decoding fails with `Err` (or panics), the error is returned without
     /// caching a broken state, and the raw bytes remain intact.
     #[inline]
-    pub fn get(&self) -> Result<&M, DecodeError>
-    where
-        M::Alloc: Clone,
-    {
+    pub fn get(&self) -> Result<&M, DecodeError> {
         self.pair.try_left()
     }
 
     /// Returns `&mut M`, decoding first if necessary, and drops any buffered
     /// wire bytes.
     #[inline]
-    pub fn get_mut(&mut self) -> Result<&mut M, DecodeError>
-    where
-        M::Alloc: Clone,
-    {
-        self.pair.try_left_mut()
+    pub fn get_mut(&mut self) -> Result<&mut M, DecodeError> {
+        let alloc = self.pair.converter().alloc.clone();
+        if let Some(raw) = self.pair.try_extract_right()? {
+            // SAFETY: `alloc` was cloned from this `Lazy`'s own converter.
+            unsafe { raw.deallocate(&alloc) };
+        }
+        Ok(self
+            .pair
+            .left_opt_mut()
+            .expect("try_extract_right leaves left populated"))
     }
 
     /// Ensures `M` is decoded and discards the buffered wire bytes.
     #[inline]
-    pub fn materialize(&mut self) -> Result<&M, DecodeError>
-    where
-        M::Alloc: Clone,
-    {
-        self.pair.try_left_mut().map(|msg| &*msg)
+    pub fn materialize(&mut self) -> Result<&M, DecodeError> {
+        self.get_mut().map(|msg| &*msg)
     }
 
     /// Consumes this wrapper and returns the decoded `M`, decoding first if
     /// necessary.
     #[inline]
-    pub fn into_inner(self) -> Result<M, DecodeError>
-    where
-        M::Alloc: Clone,
-    {
-        self.pair.try_into_left()
+    pub fn into_inner(mut self) -> Result<M, DecodeError> {
+        let alloc = self.pair.converter().alloc.clone();
+        if let Some(raw) = self.pair.try_extract_right()? {
+            // SAFETY: `alloc` was cloned from this `Lazy`'s own converter.
+            unsafe { raw.deallocate(&alloc) };
+        }
+        // Inhibit `Lazy::drop` now that `raw` has been extracted and freed.
+        let mut this = ManuallyDrop::new(self);
+        // SAFETY: `this` is in `ManuallyDrop`, so `this.pair` is taken once
+        // and never accessed or dropped again.
+        let pair = unsafe { ManuallyDrop::take(&mut this.pair) };
+        match EitherOrBoth::from(pair) {
+            EitherOrBoth::Left(msg) => Ok(msg),
+            EitherOrBoth::Both(_, _) | EitherOrBoth::Right(_) => {
+                unreachable!("try_extract_right already removed right")
+            }
+        }
     }
 
     /// Returns `&M` only if it has already been parsed or was constructed from
@@ -264,7 +326,7 @@ impl<M: Message> Lazy<M> {
     /// decoding or encoding.
     #[inline]
     pub fn raw_bytes(&self) -> Option<&[u8]> {
-        self.pair.right_opt().map(|raw| raw.bytes.as_slice())
+        self.pair.right_opt().map(|raw| raw.bytes.as_ref())
     }
 
     /// Returns `true` if a parsed `M` is currently available without decoding.
@@ -279,10 +341,7 @@ impl<M: Message> Lazy<M> {
     /// without parsing the buffered bytes. When `M::MAY_HAVE_REQUIRED` is
     /// `true`, parses `M` via [`get`](Self::get) and calls [`Message::validate`].
     #[inline]
-    pub fn validate(&self) -> Result<(), DecodeError>
-    where
-        M::Alloc: Clone,
-    {
+    pub fn validate(&self) -> Result<(), DecodeError> {
         if !M::MAY_HAVE_REQUIRED {
             return Ok(());
         }
@@ -299,10 +358,7 @@ impl<M: Message> Lazy<M> {
         ctx: C,
         on_raw: impl FnOnce(C, &mut AllocVec<u8, M::Alloc>) -> Result<(), DecodeError>,
         on_parsed: impl FnOnce(C, &mut M) -> Result<(), DecodeError>,
-    ) -> Result<(), DecodeError>
-    where
-        M::Alloc: Clone,
-    {
+    ) -> Result<(), DecodeError> {
         let depth_u8 = depth.min(usize::from(u8::MAX)) as u8;
         if self.pair.right_opt().is_some() {
             let alloc = self.pair.converter().alloc.clone();
@@ -315,9 +371,13 @@ impl<M: Message> Lazy<M> {
                 .right_opt_mut()
                 .expect("checked right_opt().is_some()");
             let prev_len = raw.bytes.len();
-            if let Err(err) = on_raw(ctx, &mut raw.bytes) {
-                raw.bytes.truncate(prev_len);
-                return Err(err);
+            {
+                // SAFETY: `alloc` is cloned from this `Lazy`'s own converter.
+                let mut guard = unsafe { raw.bytes.with_alloc(alloc.clone()) };
+                if let Err(err) = on_raw(ctx, &mut guard) {
+                    guard.truncate(prev_len);
+                    return Err(err);
+                }
             }
             let new_len = raw.bytes.len();
             if prev_len > 0 && new_len > prev_len {
@@ -364,7 +424,10 @@ where
     }
 }
 
-impl<M: Message> DeallocateIn<M::Alloc> for Lazy<M> {
+impl<M: Message> DeallocateIn<M::Alloc> for Lazy<M>
+where
+    M::Alloc: Clone,
+{
     #[inline]
     unsafe fn deallocate_in(self, _alloc: &M::Alloc) {
         drop(self);
@@ -384,13 +447,13 @@ where
     fn clone_in(&self, alloc: M::Alloc) -> Self {
         if let Some(raw) = self.pair.right_opt() {
             Self {
-                pair: Pair::from_right_conv(
+                pair: ManuallyDrop::new(Pair::from_right_conv(
                     raw.clone_in(alloc.clone()),
                     LazyConverter {
                         alloc,
                         depth: self.pair.converter().depth,
                     },
-                ),
+                )),
             }
         } else {
             let msg = self
@@ -398,10 +461,10 @@ where
                 .left_opt()
                 .expect("Lazy always holds raw bytes or a parsed message");
             Self {
-                pair: Pair::from_left_conv(
+                pair: ManuallyDrop::new(Pair::from_left_conv(
                     CloneIn::clone_in(msg, alloc.clone()),
                     LazyConverter { alloc, depth: 0 },
-                ),
+                )),
             }
         }
     }
@@ -443,6 +506,7 @@ where
 impl<M> Debug for Lazy<M>
 where
     M: Message + Debug,
+    M::Alloc: Clone,
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         if let Some(msg) = self.as_parsed() {
@@ -965,5 +1029,127 @@ mod tests {
             multi.clone_in(Global).get().unwrap_err(),
             DecodeError::UnexpectedEof
         );
+    }
+
+    #[test]
+    fn raw_wire_omits_inline_alloc_and_deallocates_cleanly() {
+        use ::core::mem;
+
+        // 3 words (`UnmanagedVec`) + 1 word (`Option<UnmanagedBox>`), no inline allocator copies.
+        assert_eq!(
+            mem::size_of::<RawWire<&'static Global>>(),
+            4 * mem::size_of::<usize>()
+        );
+
+        #[derive(Clone, Debug, Default)]
+        struct TrackingAlloc {
+            live: Rc<Cell<usize>>,
+            freed: Rc<Cell<usize>>,
+        }
+
+        impl TrackingAlloc {
+            fn live(&self) -> usize {
+                self.live.get()
+            }
+
+            fn freed(&self) -> usize {
+                self.freed.get()
+            }
+        }
+
+        unsafe impl Allocator for TrackingAlloc {
+            fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+                let ptr = Global.allocate(layout)?;
+                self.live.set(self.live.get() + 1);
+                Ok(ptr)
+            }
+
+            unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+                let live = self.live.get();
+                assert!(live > 0, "deallocate without matching live allocation");
+                self.live.set(live - 1);
+                self.freed.set(self.freed.get() + 1);
+                unsafe { Global.deallocate(ptr, layout) }
+            }
+        }
+
+        // 1. Unparsed drop.
+        let a1 = TrackingAlloc::default();
+        let unparsed = Lazy::<MockMsg<TrackingAlloc, false>>::from_raw_in(&[1, 10], a1.clone());
+        assert_eq!(a1.live(), 1);
+        drop(unparsed);
+        assert_eq!(a1.live(), 0);
+        assert_eq!(a1.freed(), 1);
+
+        // 2. Parsed-both drop (`GivenRight` with populated `left_cell`).
+        let a2 = TrackingAlloc::default();
+        let both = Lazy::<MockMsg<TrackingAlloc, false>>::from_raw_in(&[1, 20], a2.clone());
+        assert_eq!(both.get().unwrap().val, 20);
+        assert_eq!(a2.live(), 1);
+        drop(both);
+        assert_eq!(a2.live(), 0);
+        assert_eq!(a2.freed(), 1);
+
+        // 3. `get_mut()` and `materialize()` eagerly free `RawWire` before `Lazy` drops.
+        let a3 = TrackingAlloc::default();
+        let mut via_mut = Lazy::<MockMsg<TrackingAlloc, false>>::from_raw_in(&[1, 30], a3.clone());
+        assert_eq!(a3.live(), 1);
+        via_mut.get_mut().unwrap().val = 31;
+        assert_eq!(a3.live(), 0);
+        assert!(via_mut.raw_bytes().is_none());
+        drop(via_mut);
+        assert_eq!(a3.live(), 0);
+
+        let a4 = TrackingAlloc::default();
+        let mut via_mat = Lazy::<MockMsg<TrackingAlloc, false>>::from_raw_in(&[1, 40], a4.clone());
+        assert_eq!(a4.live(), 1);
+        assert_eq!(via_mat.materialize().unwrap().val, 40);
+        assert_eq!(a4.live(), 0);
+        drop(via_mat);
+        assert_eq!(a4.live(), 0);
+
+        // 4. `into_inner()` frees `RawWire` on both `Ok` and `Err`.
+        let a5 = TrackingAlloc::default();
+        let ok_lazy = Lazy::<MockMsg<TrackingAlloc, false>>::from_raw_in(&[1, 50], a5.clone());
+        assert_eq!(ok_lazy.into_inner().unwrap().val, 50);
+        assert_eq!(a5.live(), 0);
+
+        let a6 = TrackingAlloc::default();
+        let err_lazy = Lazy::<MockMsg<TrackingAlloc, false>>::from_raw_in(&[0xff, 0], a6.clone());
+        assert_eq!(err_lazy.into_inner().unwrap_err(), DecodeError::InvalidUtf8);
+        assert_eq!(a6.live(), 0);
+
+        // 5. Multi-frame `__merge_with` (including appending to existing `frame_ends`) + `clone_in`.
+        let a7 = TrackingAlloc::default();
+        let mut multi = Lazy::<MockMsg<TrackingAlloc, false>>::new_in(a7.clone());
+        for frame in [&[1u8, 1][..], &[1u8, 2][..], &[1u8, 3][..]] {
+            multi
+                .__merge_with(
+                    0,
+                    (),
+                    |(), raw| {
+                        raw.extend_from_slice(frame);
+                        Ok(())
+                    },
+                    |(), _| panic!("expected raw path"),
+                )
+                .unwrap();
+        }
+        // bytes vec + frame_ends box + frame_ends inner vec = 3 live allocations.
+        assert_eq!(a7.live(), 3);
+
+        let a8 = TrackingAlloc::default();
+        let cloned = multi.clone_in(a8.clone());
+        assert_eq!(a8.live(), 3);
+        assert_eq!(cloned.get().unwrap().val, 3);
+
+        multi.get_mut().unwrap().val = 9;
+        assert_eq!(a7.live(), 0);
+        assert_eq!(a8.live(), 3);
+
+        drop(multi);
+        drop(cloned);
+        assert_eq!(a7.live(), 0);
+        assert_eq!(a8.live(), 0);
     }
 }

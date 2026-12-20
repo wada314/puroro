@@ -13,6 +13,7 @@ use crate::message_merge::MessageMerge;
 impl<M> DeallocateBound<M::Alloc> for Lazy<M>
 where
     M: Message,
+    M::Alloc: Clone,
 {
     #[inline]
     fn deallocate_bound<Cx: MessageBindingMut<M::Alloc>>(self, common: &Cx) {
@@ -36,6 +37,7 @@ where
 impl<M> MessageEncode for Lazy<M>
 where
     M: Message + MessageEncode,
+    M::Alloc: Clone,
 {
     #[inline]
     fn encoded_len<CA: Allocator + Clone>(&self, ctx: &mut EncodeCtx<CA>) -> usize {

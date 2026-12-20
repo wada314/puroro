@@ -852,7 +852,7 @@ The `set_*` per-variant setters are removed, matching the other field families.
 | Repeated wrappers | `RepeatedField` + `RepeatedElement` (message / bool / scalar / LEN) | — |
 | Map wrappers | `MapField` + `MapKey` / `RepeatedElement` (sample `attributes`) | — |
 | `protoc-gen-puroro` field emission | `Name<A>` structs; singular / repeated / enum / message / oneof / map / defaults; `(puroro.child_parse)` / `(puroro.message_child_parse)` (`Lazy<M>` for singular LEN; `oneof`/`repeated`/`map`/`DELIMITED` rejected); transitive `MAY_HAVE_REQUIRED` `validate()`; see [§3](#3-implementation-status) | Typed extensions |
-| Field-level lazy / zero-copy | Shipped: `::puroro::Lazy<M>` (`cached-pair::sync::Pair` + `AllocVec<u8, M::Alloc>`) for non-`oneof` singular LEN messages ([DESIGN.md §4.5](DESIGN.md#child-parse-timing-lazym)) | `oneof` / `repeated` / `map` / `DELIMITED` lazy; streaming SAX |
+| Field-level lazy / zero-copy | Shipped: `::puroro::Lazy<M>` (`cached-pair::sync::Pair` + `UnmanagedVec<u8, M::Alloc>`) for non-`oneof` singular LEN messages ([DESIGN.md §4.5](DESIGN.md#child-parse-timing-lazym)) | `oneof` / `repeated` / `map` / `DELIMITED` lazy; streaming SAX |
 | `Hash` / `serde` | Deferred | Opt-in features |
 | Unknown-field reject-on-decode | `(puroro.unknown_fields) = REJECT` bakes [`RejectUnknowns`](puroro-rt/src/unknown_fields.rs) (ZST; `UnrecognizedField`) | — |
 | Submessage inline | Sample singular **and** oneof nested messages use [`ProtoMessage<M>`](puroro-rt/src/fields/wire/proto_message.rs): inline slot = full `M`, boxed slot = `UnmanagedBox<M>`, getters are `&M` / `&mut M`. Repeated / map store `M` | codegen ([§17.1](#171-submessage-inline-optimisation)) |
