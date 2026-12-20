@@ -16,6 +16,8 @@ default = []
 # Enable tonic gRPC client/server stub generation (`tonic-build` + `tonic`
 # version capture for generated manifests).
 tonic = ["dep:tonic-build", "dep:tonic"]
+# Enable `puroro-rpc` allocator-aware gRPC stub generation (`--puroro_opt=rpc=true`).
+puroro-rpc = []
 
 [dependencies]
 anyhow = "1"
@@ -47,4 +49,4 @@ name = "protoc-gen-puroro"
 path = "src/main.rs"
 
 [package.metadata.docs.rs]
-features = ["tonic"]
+features = ["tonic", "puroro-rpc"]

@@ -16,13 +16,20 @@ protoc --puroro_out=out -I . shelf.proto
 
 ### Cargo features
 
-`default = []`. To emit tonic gRPC client/server stubs (pulling in `tonic-build` and capturing the `tonic` version for generated manifests), enable the `tonic` feature:
+`default = []`. Stub generators are opt-in and can be enabled independently or together (when both are enabled, `--puroro_opt` decides which stubs to emit at runtime):
+
+- `tonic` — emit tonic gRPC client/server stubs (pulls in `tonic-build` and captures the `tonic` version for generated manifests).
+- `puroro-rpc` — emit experimental allocator-aware `puroro-rpc` stubs (`--puroro_opt=rpc=true`).
 
 ```shell
 cargo install protoc-gen-puroro --features tonic
+cargo install protoc-gen-puroro --features puroro-rpc
+cargo install protoc-gen-puroro --features tonic,puroro-rpc
 ```
 
 Without `--features tonic`, any `.proto` file containing `service` definitions returns a codegen error unless `--puroro_opt=tonic=false` is passed. Passing `tonic=true`, `tonic_client=true`, or `tonic_server=true` explicitly also errors unless tonic emission is suppressed (for example, `tonic=false` or both `tonic_client=false,tonic_server=false`).
+
+Without `--features puroro-rpc`, passing `--puroro_opt=rpc=true` (or bare `rpc`) returns a codegen error unless later suppressed with `rpc=false`.
 
 ### Options (`--puroro_opt`)
 
@@ -35,7 +42,7 @@ Comma-separated `key=value` pairs:
 | `tonic` | on when services exist | Emit `pub mod tonic` stubs + package glob re-exports (requires Cargo feature `tonic`); `false` suppresses |
 | `tonic_client` | on | Emit `{service}_client` under `tonic` when `tonic` is on |
 | `tonic_server` | on | Emit `{service}_server` under `tonic` when `tonic` is on |
-| `rpc` | off | Emit `pub mod rpc` companion stubs + package globs; consumer must depend on `puroro-rpc` with feature `h2` (pair with `tonic=false` if built without `--features tonic`) |
+| `rpc` | off | Emit `pub mod rpc` companion stubs + package globs (requires Cargo feature `puroro-rpc`); consumer must depend on `puroro-rpc` with feature `h2` (pair with `tonic=false` if built without `--features tonic`) |
 
 The generate → depend → implement → call walkthrough for those stubs lives in the
 [puroro README — gRPC stubs (tonic)](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic)
@@ -46,7 +53,7 @@ The generate → depend → implement → call walkthrough for those stubs lives
 This is for people changing puroro. Other users stop at `cargo install`.
 
 ```shell
-cargo build -p protoc-gen-puroro # add --features tonic for tonic stub codegen
+cargo build -p protoc-gen-puroro # add --features tonic and/or --features puroro-rpc for gRPC stub codegen
 mkdir -p out
 protoc --plugin=protoc-gen-puroro=$PWD/target/debug/protoc-gen-puroro --puroro_out=out -I . shelf.proto
 ```

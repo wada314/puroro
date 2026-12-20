@@ -22,8 +22,10 @@ descriptors = []
 # binary includes tonic stub codegen.
 tonic = ["dep:tonic", "dep:tokio", "puroro/tonic", "protoc-gen-puroro/tonic"]
 # Compiles generated `pub mod rpc` stubs (cfg-gated when `--puroro_opt=rpc=true`)
-# and runs typed client round-trips over `puroro-rpc` feature `h2`.
-rpc = ["dep:puroro-rpc", "dep:futures", "dep:tokio", "puroro-rpc/h2"]
+# and runs typed client round-trips over `puroro-rpc` feature `h2`. Also enables
+# `protoc-gen-puroro/puroro-rpc` so the plugin binary includes `puroro-rpc` stub
+# codegen.
+rpc = ["dep:puroro-rpc", "dep:futures", "dep:tokio", "puroro-rpc/h2", "protoc-gen-puroro/puroro-rpc"]
 
 [dependencies]
 allocator-api2 = "0.2"

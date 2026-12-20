@@ -238,9 +238,11 @@ Avoid naming a message so its companion module collides with a stub leaf
 
 ### Allocator-aware companion (experimental)
 
-Opt in at generate time with `--puroro_opt=rpc=true` (or
-`--puroro_opt=tonic=false,rpc=true` if `protoc-gen-puroro` was built without
-`--features tonic`). Stubs live under
+Opt in at generate time with `--puroro_opt=rpc=true` (requires
+`protoc-gen-puroro` built with `--features puroro-rpc`, which can be combined
+with `--features tonic` so runtime `--puroro_opt` picks which stubs to emit;
+pass `--puroro_opt=tonic=false,rpc=true` when built without `--features tonic`).
+Stubs live under
 `helloworld::rpc::{greeter_client, greeter_server}` and are also glob-imported
 into the package module (same short names as tonic). Enable the generated
 crate feature `rpc`; the generated `Cargo.toml` pulls `puroro-rpc` from the
@@ -254,7 +256,7 @@ Design notes:
 This is for people changing puroro. The install command above is enough for other users.
 
 ```shell
-cargo build -p protoc-gen-puroro # add --features tonic for tonic stub codegen
+cargo build -p protoc-gen-puroro # add --features tonic and/or --features puroro-rpc for gRPC stub codegen
 mkdir -p bookstore
 protoc --plugin=protoc-gen-puroro=$PWD/target/debug/protoc-gen-puroro --puroro_out=bookstore --puroro_opt=crate_name=bookstore -I . shelf.proto
 ```

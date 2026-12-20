@@ -174,16 +174,18 @@ fn run_protoc(
 }
 
 fn effective_puroro_opt(fixture_opt: Option<&str>) -> Option<String> {
-    #[cfg(feature = "tonic")]
-    {
-        fixture_opt.map(str::to_owned)
+    let mut parts: Vec<&str> = Vec::new();
+    if let Some(opt) = fixture_opt {
+        parts.push(opt);
     }
     #[cfg(not(feature = "tonic"))]
-    {
-        match fixture_opt {
-            Some(opt) => Some(format!("{opt},tonic=false")),
-            None => Some("tonic=false".to_owned()),
-        }
+    parts.push("tonic=false");
+    #[cfg(not(feature = "rpc"))]
+    parts.push("rpc=false");
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(","))
     }
 }
 
