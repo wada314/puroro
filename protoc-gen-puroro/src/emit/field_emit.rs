@@ -158,31 +158,31 @@ impl SingularMutStyle {
 
 /// Variant-specific accessor and nested-validation facts for a [`ScalarEmit`].
 pub(super) enum SingularKind {
-    /// Implicit-presence scalar / string / bytes / enum (`.value()`).
+    /// Implicit-presence scalar / string / bytes (`.value()`).
     Value {
-        /// IMPLICIT `.value()` return — `i32`, `&str`, `&[u8]`.
+        /// IMPLICIT `.value()` return — e.g. `i32`, `&str`, `&[u8]`.
         implicit_ty: Type,
-        /// `_mut` `DerefMut` target — `i32`, `::puroro::String<A>`, `Vec<u8, A>`.
+        /// `_mut` `DerefMut` target — e.g. `i32`, `::puroro::String<A>`, `Vec<u8, A>`.
         mut_target: Type,
         /// `_mut` return: `DerefMut` vs `StringMut` / `BytesMut` (SSO).
         mut_style: SingularMutStyle,
     },
-    /// Explicit or legacy-required scalar / string / bytes / enum (`.optional()`).
+    /// Explicit / legacy-required scalar / string / bytes, or any enum (`.optional()`).
     Optional {
-        /// Payload inside `Optional<…>` — `i32`, `&'a str`, `Status`.
+        /// Payload inside `Optional<…>` — e.g. `i32`, `&'a str`, `MyEnum`.
         optional_ty: Type,
-        /// `_mut` `DerefMut` target — `i32`, `::puroro::String<A>`, `Vec<u8, A>`.
+        /// `_mut` `DerefMut` target — e.g. `i32`, `::puroro::String<A>`, `Vec<u8, A>`.
         mut_target: Type,
         /// `_mut` return: `DerefMut` vs `StringMut` / `BytesMut` (SSO).
         mut_style: SingularMutStyle,
     },
     /// Singular nested message / group (`.get()`, `.get_mut()`, `set_*`).
     Message {
-        /// Field value type returned by `foo()` / `foo_mut()` — `Address<A>` or `::puroro::Lazy<Address<A>>`.
+        /// Field value type returned by `foo()` / `foo_mut()` — e.g. `Child<A>` or `::puroro::Lazy<Child<A>>`.
         field_ty: Type,
-        /// Concrete child message type accepted by `set_*` — `Address<A>`.
+        /// Concrete child message type accepted by `set_*` — e.g. `Child<A>`.
         child_ty: Type,
-        /// Whether `field_ty` is wrapped in `::puroro::Lazy<M>`.
+        /// Whether `field_ty` is wrapped in `::puroro::Lazy<Child<A>>`.
         is_lazy: bool,
         /// Whether `validate()` must recurse into this child when present.
         validate_nested: bool,
