@@ -485,14 +485,6 @@ fn emit_scalar<'a>(
     let number = field.number();
     let is_required = matches!(presence, PlannedPresence::LegacyRequired { .. })
         || (matches!(presence, PlannedPresence::Message) && field.field().is_legacy_required());
-    if wire.is_group() && field.child_parse() == ResolvedChildParse::Lazy {
-        return Err(Error::internal(format!(
-            "group field `{}` cannot use Lazy<M>",
-            field.name()
-        )));
-    }
-    let is_lazy =
-        matches!(wire, WireTypeKind::Message(_)) && field.child_parse() == ResolvedChildParse::Lazy;
     let (presence_ty, presence_bit) = match presence {
         PlannedPresence::Implicit => (parse_quote! { ::puroro_rt::Implicit }, None),
         PlannedPresence::Explicit { bit, bit_const } => {
@@ -525,47 +517,59 @@ fn emit_scalar<'a>(
         SingularSite::Field { companion },
     )?;
 
-    let (marker, kind) = if let Some(child) = wire.as_nested_message() {
-        let child_ty = plan.mut_target;
-        let (marker, field_ty) = if is_lazy {
-            let lazy_ty: Type = parse_quote! { ::puroro::Lazy<#child_ty> };
-            let marker: Type = parse_quote! { ::puroro_rt::ProtoMessage<#lazy_ty> };
-            (marker, lazy_ty)
-        } else {
-            (plan.marker, child_ty.clone())
-        };
-        let validate_nested = ctx.global.required.may_have_required(child);
-        (
-            marker,
-            SingularKind::Message {
-                field_ty,
-                child_ty,
-                is_lazy,
-                validate_nested,
-            },
-        )
-    } else if matches!(
-        presence,
-        PlannedPresence::Explicit { .. } | PlannedPresence::LegacyRequired { .. }
-    ) || matches!(wire, WireTypeKind::Enum { .. })
-    {
-        (
+    let (marker, kind) = match (wire, presence) {
+        (WireTypeKind::Message(child) | WireTypeKind::Group(child), _) => {
+            let is_lazy = match (wire, field.child_parse()) {
+                (WireTypeKind::Group(_), ResolvedChildParse::Lazy) => {
+                    return Err(Error::internal(format!(
+                        "group field `{}` cannot use Lazy<M>",
+                        field.name()
+                    )));
+                }
+                (WireTypeKind::Message(_), ResolvedChildParse::Lazy) => true,
+                _ => false,
+            };
+            let child_ty = plan.mut_target;
+            let (marker, field_ty) = if is_lazy {
+                let lazy_ty: Type = parse_quote! { ::puroro::Lazy<#child_ty> };
+                let marker: Type = parse_quote! { ::puroro_rt::ProtoMessage<#lazy_ty> };
+                (marker, lazy_ty)
+            } else {
+                (plan.marker, child_ty.clone())
+            };
+            (
+                marker,
+                SingularKind::Message {
+                    field_ty,
+                    child_ty,
+                    is_lazy,
+                    validate_nested: ctx.global.required.may_have_required(child),
+                },
+            )
+        }
+        (_, PlannedPresence::Explicit { .. } | PlannedPresence::LegacyRequired { .. })
+        | (WireTypeKind::Enum { .. }, _) => (
             plan.marker,
             SingularKind::Optional {
                 optional_ty: plan.optional_ty,
                 mut_target: plan.mut_target,
                 mut_style: plan.mut_style,
             },
-        )
-    } else {
-        (
+        ),
+        (_, PlannedPresence::Implicit) => (
             plan.marker,
             SingularKind::Value {
                 implicit_ty: plan.implicit_ty,
                 mut_target: plan.mut_target,
                 mut_style: plan.mut_style,
             },
-        )
+        ),
+        (_, PlannedPresence::Message | PlannedPresence::Oneof) => {
+            return Err(Error::internal(format!(
+                "non-message field `{}` has unexpected presence {presence:?}",
+                field.name()
+            )));
+        }
     };
 
     Ok(ScalarEmit {
