@@ -178,7 +178,7 @@ pub(super) enum SingularKind {
     },
     /// Singular nested message / group (`.get()`, `.get_mut()`, `set_*`).
     Message {
-        /// Field value type returned by `foo()` / `foo_mut()` — e.g. `Child<A>` or `::puroro::Lazy<Child<A>>`.
+        /// Target type `T` in `foo(&self) -> Option<&T>` and `foo_mut(&mut self) -> &mut T` — e.g. `Child<A>` or `::puroro::Lazy<Child<A>>`.
         field_ty: Type,
         /// Concrete child message type accepted by `set_*` — e.g. `Child<A>`.
         child_ty: Type,
