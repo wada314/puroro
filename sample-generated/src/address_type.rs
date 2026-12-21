@@ -16,6 +16,7 @@ use ::puroro_rt::{
     HasField, InlineOrHeap, MessageCommon, ProtoDouble, ProtoFixed32, ProtoString, Record,
     RecordFields, SingularField, UnknownFields,
 };
+use ::unmanaged::{CloneIn, DeallocateIn, DefaultIn};
 
 use crate::address::{
     BIT_CITY, BIT_CITY_SSO, BIT_LATITUDE, BIT_POSTAL_CODE, BIT_STREET, BIT_STREET_SSO, FIELD_CITY,
@@ -24,6 +25,7 @@ use crate::address::{
 
 type Bits = BitArray<[u8; 1], Lsb0>;
 
+#[derive(DefaultIn)]
 pub(crate) struct AddressFields<A: Allocator + Clone = Global> {
     street: SingularField<
         ProtoString,
@@ -100,6 +102,7 @@ has_address_field!(
     SingularField<ProtoDouble, Explicit<{ BIT_LATITUDE }>, { FIELD_LATITUDE }, A>
 );
 
+#[derive(CloneIn, DefaultIn, DeallocateIn)]
 pub struct Address<A: Allocator + Clone = Global> {
     pub(crate) record: Record<AddressFields<A>, A, UnknownFields<A>>,
 }
@@ -120,19 +123,6 @@ impl<A: Allocator + Clone> RecordFields<A> for AddressFields<A> {
 
     const DEBUG_NAME: &'static str = "Address";
     const FULL_NAME: &'static str = "example.Address";
-
-    fn empty_bits() -> Self::Bits {
-        BitArray::ZERO
-    }
-
-    fn new(alloc: A) -> Self {
-        Self {
-            street: SingularField::new_in(alloc.clone()),
-            city: SingularField::new_in(alloc.clone()),
-            postal_code: SingularField::new_in(alloc.clone()),
-            latitude: SingularField::new_in(alloc),
-        }
-    }
 
     fn clone_fields(
         &self,

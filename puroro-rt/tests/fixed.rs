@@ -12,8 +12,10 @@ use ::puroro_rt::{
     EncodeCtx, Expanded, Explicit, FieldDeallocate, FieldEncode, MessageCommon, MessageEncode,
     MessageMerge, Packed, ProtoDouble, ProtoFixed32, ProtoFloat, RepeatedField, SingularField,
 };
+use ::unmanaged::DefaultIn;
 
 /// Minimal message exercising singular + packed + expanded fixed fields.
+#[derive(DefaultIn)]
 struct FixedDemo<A: Allocator + Clone = Global> {
     _common: MessageCommon<BitArray<[u8; 1], Lsb0>, A>,
     code: SingularField<ProtoFixed32, Explicit<0>, 1, A>,
@@ -30,13 +32,7 @@ impl FixedDemo<Global> {
 
 impl<A: Allocator + Clone> FixedDemo<A> {
     fn new_in(alloc: A) -> Self {
-        Self {
-            _common: MessageCommon::new_in(BitArray::ZERO, alloc.clone()),
-            code: SingularField::new_in(alloc.clone()),
-            altitude: SingularField::new_in(alloc.clone()),
-            samples: RepeatedField::new_in(alloc.clone()),
-            tags: RepeatedField::new_in(alloc),
-        }
+        Self::default_in(alloc)
     }
 }
 
@@ -121,13 +117,6 @@ impl<A: Allocator + Clone> MessageMerge for FixedDemo<A> {
             }
         }
         Ok(())
-    }
-}
-
-impl<A: Allocator + Clone> ::unmanaged::DefaultIn<A> for FixedDemo<A> {
-    #[inline]
-    fn default_in(alloc: A) -> Self {
-        Self::new_in(alloc)
     }
 }
 

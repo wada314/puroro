@@ -17,8 +17,10 @@ use ::puroro_rt::{
     Boxed, EncodeCtx, FieldCloneIn, FieldDeallocate, FieldEncode, Message as MessagePresence,
     MessageCommon, MessageEncode, MessageMerge, ProtoMessage, SingularField,
 };
+use ::unmanaged::DefaultIn;
 
 /// Self-referential message: optional `child` of the same type (field 1).
+#[derive(DefaultIn)]
 struct Nest<A: Allocator + Clone = Global> {
     _common: MessageCommon<BitArray<[u8; 1], Lsb0>, A>,
     child: SingularField<ProtoMessage<Nest<A>>, MessagePresence, 1, A, Boxed>,
@@ -26,10 +28,7 @@ struct Nest<A: Allocator + Clone = Global> {
 
 impl<A: Allocator + Clone> Nest<A> {
     fn new_in(alloc: A) -> Self {
-        Self {
-            _common: MessageCommon::new_in(BitArray::ZERO, alloc.clone()),
-            child: SingularField::new_in(alloc),
-        }
+        Self::default_in(alloc)
     }
 }
 
@@ -101,13 +100,6 @@ impl<A: Allocator + Clone> MessageMerge for Nest<A> {
             }
         }
         Ok(())
-    }
-}
-
-impl<A: Allocator + Clone> ::unmanaged::DefaultIn<A> for Nest<A> {
-    #[inline]
-    fn default_in(alloc: A) -> Self {
-        Self::new_in(alloc)
     }
 }
 

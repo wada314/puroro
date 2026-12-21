@@ -14,11 +14,13 @@ use ::puroro_rt::{
     FieldCloneIn, FieldDeallocate, FieldPairVisitor, FieldVisitor, FieldVisitorMut, HasField,
     Implicit, MessageCommon, ProtoInt32, Record, RecordFields, RejectUnknowns, SingularField,
 };
+use ::unmanaged::{CloneIn, DeallocateIn, DefaultIn};
 
 use crate::gate::FIELD_N;
 
 type Bits = BitArray<[u8; 1], Lsb0>;
 
+#[derive(DefaultIn)]
 pub(crate) struct GateFields<A: Allocator + Clone = Global> {
     n: SingularField<ProtoInt32, Implicit, { FIELD_N }, A>,
 }
@@ -42,6 +44,7 @@ impl<A: Allocator + Clone> HasField<{ FIELD_N }> for GateFields<A> {
     }
 }
 
+#[derive(CloneIn, DefaultIn, DeallocateIn)]
 pub struct Gate<A: Allocator + Clone = Global> {
     pub(crate) record: Record<GateFields<A>, A, RejectUnknowns>,
 }
@@ -54,16 +57,6 @@ impl<A: Allocator + Clone> RecordFields<A> for GateFields<A> {
 
     const DEBUG_NAME: &'static str = "Gate";
     const FULL_NAME: &'static str = "example.Gate";
-
-    fn empty_bits() -> Self::Bits {
-        BitArray::ZERO
-    }
-
-    fn new(alloc: A) -> Self {
-        Self {
-            n: SingularField::new_in(alloc),
-        }
-    }
 
     fn clone_fields(
         &self,

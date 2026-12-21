@@ -18,7 +18,6 @@ Draft pull requests #101 and #102 are leftover environment-setup changes from Au
 | `puroro-codegen-tests` | Live plugin fixtures (`fixtures/<case>/`) |
 | `puroro-rpc` | Experimental allocator-aware gRPC companion (`publish = false`); async unary / server-streaming / client-streaming / bidi (handler futures are not `Send`) + open-stream `h2` dispatch + typed client helpers ([plan](.cursor/plans/puroro-rpc.md)) |
 | `protobuf-core` | Git submodule — wire primitives |
-| `unmanaged` | Git submodule — allocator-less containers that panic on implicit `Drop` |
 
 Library users of generated messages depend on the generated crate. The plugin re-exports the runtime as `<crate>::puroro`. Do not surface `puroro-rt` types in public generated signatures. The root module names `puroro` and `descriptors` are reserved. Accepted and rejected proto names: [`DESIGN.md`](DESIGN.md#allowed-and-disallowed-names).
 
@@ -28,7 +27,7 @@ Experimental message-level lazy decoding (`NameLazy` / `puroro-rt/lazy`) has bee
 
 - Nightly is pinned by `rust-toolchain.toml`. `.cargo/config.toml` enables `-Z bindeps` (needed by `puroro-codegen-tests`).
 - Initialize submodules before the first build: `git submodule update --init`.
-- In this Cloud workspace the sibling checkouts may already exist at `/agent/repos/protobuf-core` and `/agent/repos/unmanaged`; do not rewrite those gitlinks to satisfy lint.
+- In this Cloud workspace the sibling checkout may already exist at `/agent/repos/protobuf-core`; do not rewrite that gitlink to satisfy lint.
 
 ## Build, test, lint
 
@@ -72,9 +71,9 @@ Users install the plugin with `cargo install protoc-gen-puroro` (or `cargo build
 
 The plugin writes `lib.rs` and `Cargo.toml` into `--puroro_out` (`[lib] path = "lib.rs"`). `--puroro_opt=crate_name=` sets the crate name: the `name` value under `[package]`. If omitted, that name is the string `generated`. `lib.rs` re-exports the runtime as `puroro`. Application code depends on that crate. A protobuf package `library` and message `Book` is `<crate>::library::Book` from outside. Do not drop the manifest to leave a bare `lib.rs` as the only user-facing output.
 
-Dependency versions in that manifest come from `protoc-gen-puroro/build.rs`, which reads `Cargo.lock` while the plugin is compiled. Do not hardcode `puroro` / `puroro-rt` / `allocator-api2` / `bitvec` / `bytes` / `tonic` versions in `generate.rs`. Those crates stay build-dependencies of the plugin (`tonic` is optional, gated by the `tonic` feature) so `cargo install` resolves the same names.
+Dependency versions in that manifest come from `protoc-gen-puroro/build.rs`, which reads `Cargo.lock` while the plugin is compiled. Do not hardcode `puroro` / `puroro-rt` / `allocator-api2` / `bitvec` / `bytes` / `unmanaged` / `tonic` versions in `generate.rs`. Those crates stay build-dependencies of the plugin (`tonic` is optional, gated by the `tonic` feature) so `cargo install` resolves the same names.
 
-Fix new fmt/clippy issues. Do not silence lints unless this repo already does for that case. Do not edit the `protobuf-core` / `unmanaged` submodules for workspace-only lint policy unless asked.
+Fix new fmt/clippy issues. Do not silence lints unless this repo already does for that case. Do not edit the `protobuf-core` submodule for workspace-only lint policy unless asked.
 
 ## Code style
 

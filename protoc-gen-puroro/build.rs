@@ -23,6 +23,7 @@ extern crate puroro as _;
 extern crate puroro_rt as _;
 #[cfg(feature = "tonic")]
 extern crate tonic as _;
+extern crate unmanaged as _;
 
 const WANTED: &[&str] = &[
     "allocator-api2",
@@ -30,6 +31,7 @@ const WANTED: &[&str] = &[
     "bytes",
     "puroro",
     "puroro-rt",
+    "unmanaged",
     #[cfg(feature = "tonic")]
     "tonic",
 ];

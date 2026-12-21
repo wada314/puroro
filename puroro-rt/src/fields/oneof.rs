@@ -35,6 +35,7 @@ use ::core::fmt::{self, Debug, Formatter, Result as FmtResult};
 use ::puroro::{
     HasDefault, OneofView as OneofViewTrait, OneofViewMut as OneofViewMutTrait, Optional,
 };
+use ::unmanaged::DefaultIn;
 
 /// Install a fresh oneof variant payload.
 pub trait OneofInstall<A: Allocator> {
@@ -178,7 +179,16 @@ impl<E> OneofSlot<E> {
     pub fn from_option(value: Option<E>) -> Self {
         Self { value }
     }
+}
 
+impl<E, A: Allocator> DefaultIn<A> for OneofSlot<E> {
+    #[inline]
+    fn default_in(alloc: A) -> Self {
+        Self::new_in(alloc)
+    }
+}
+
+impl<E> OneofSlot<E> {
     /// Returns the active variant, if any.
     #[inline]
     pub fn as_ref(&self) -> Option<&E> {

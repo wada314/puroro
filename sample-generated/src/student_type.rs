@@ -15,6 +15,7 @@ use ::puroro_rt::{
     HasField, MessageCommon, ProtoInt32, ProtoMessage, Record, RecordFields, SingularField,
     UnknownFields,
 };
+use ::unmanaged::{CloneIn, DeallocateIn, DefaultIn};
 
 use crate::Address;
 use crate::Point;
@@ -22,6 +23,7 @@ use crate::student::{BIT_HOME, BIT_LOCATION, BIT_YEAR, FIELD_HOME, FIELD_LOCATIO
 
 type Bits = BitArray<[u8; 1], Lsb0>;
 
+#[derive(DefaultIn)]
 pub(crate) struct StudentFields<A: Allocator + Clone = Global> {
     year: SingularField<ProtoInt32, Explicit<{ BIT_YEAR }>, { FIELD_YEAR }, A>,
     location:
@@ -68,6 +70,7 @@ has_student_field!(
     SingularField<ProtoMessage<Address<A>>, Explicit<{ BIT_HOME }>, { FIELD_HOME }, A>
 );
 
+#[derive(CloneIn, DefaultIn, DeallocateIn)]
 pub struct Student<A: Allocator + Clone = Global> {
     pub(crate) record: Record<StudentFields<A>, A, UnknownFields<A>>,
 }
@@ -88,18 +91,6 @@ impl<A: Allocator + Clone> RecordFields<A> for StudentFields<A> {
 
     const DEBUG_NAME: &'static str = "Student";
     const FULL_NAME: &'static str = "example.Student";
-
-    fn empty_bits() -> Self::Bits {
-        BitArray::ZERO
-    }
-
-    fn new(alloc: A) -> Self {
-        Self {
-            year: SingularField::new_in(alloc.clone()),
-            location: SingularField::new_in(alloc.clone()),
-            home: SingularField::new_in(alloc),
-        }
-    }
 
     fn clone_fields(
         &self,

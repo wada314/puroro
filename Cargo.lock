@@ -844,6 +844,7 @@ dependencies = [
  "thiserror 2.0.19",
  "tonic",
  "tonic-build",
+ "unmanaged",
 ]
 
 [[package]]
@@ -891,6 +892,7 @@ dependencies = [
  "puroro-rt",
  "tokio",
  "tonic",
+ "unmanaged",
 ]
 
 [[package]]
@@ -941,6 +943,7 @@ dependencies = [
  "puroro-rt",
  "tokio",
  "tonic",
+ "unmanaged",
 ]
 
 [[package]]
@@ -953,6 +956,7 @@ dependencies = [
  "protoc-gen-puroro",
  "puroro",
  "puroro-rt",
+ "unmanaged",
 ]
 
 [[package]]
@@ -1491,9 +1495,23 @@ checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
 
 [[package]]
 name = "unmanaged"
-version = "0.1.0"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5215d91d205b858d934f957b4108e9d31f10caa16fab0a0e67569e4a5aa62dbf"
 dependencies = [
  "allocator-api2",
+ "unmanaged-derive",
+]
+
+[[package]]
+name = "unmanaged-derive"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fcccd2528cb9a39498bd6d2a62051ca6ea5ccf49c0b35fdd043ba9d89b943130"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.118",
 ]
 
 [[package]]

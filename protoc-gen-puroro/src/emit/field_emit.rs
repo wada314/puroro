@@ -12,8 +12,7 @@ pub(super) use lower::emit_member;
 
 use crate::default_value::CustomDefault;
 use crate::proto_ident::ProtoIdent;
-use ::proc_macro2::{Ident, TokenStream};
-use ::quote::quote;
+use ::proc_macro2::Ident;
 use ::syn::{Attribute, Item, Lifetime, Type, parse_quote};
 
 pub(super) enum FieldEmit {
@@ -290,15 +289,6 @@ impl FieldEmit {
             Self::Repeated(f) => Some(&f.field_const),
             Self::Map(f) => Some(&f.field_const),
             Self::Oneof(_) => None,
-        }
-    }
-
-    pub(super) fn new_in_ctor(&self) -> TokenStream {
-        match self {
-            Self::Singular(_) => quote! { ::puroro_rt::SingularField::new_in },
-            Self::Repeated(_) => quote! { ::puroro_rt::RepeatedField::new_in },
-            Self::Map(_) => quote! { ::puroro_rt::MapField::new_in },
-            Self::Oneof(_) => quote! { ::puroro_rt::OneofSlot::new_in },
         }
     }
 }

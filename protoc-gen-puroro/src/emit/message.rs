@@ -58,6 +58,7 @@ pub(super) fn render_items(ctx: &MessageEmitContext<'_, '_>) -> Result<RenderedM
 
         #(#slot_aliases)*
 
+        #[derive(::unmanaged::DefaultIn)]
         pub(crate) struct #fields_name<
             A: ::allocator_api2::alloc::Allocator + ::core::clone::Clone = ::allocator_api2::alloc::Global,
         > {
@@ -68,6 +69,7 @@ pub(super) fn render_items(ctx: &MessageEmitContext<'_, '_>) -> Result<RenderedM
         #(#has_slot_impls)*
 
         #message_doc
+        #[derive(::unmanaged::CloneIn, ::unmanaged::DefaultIn, ::unmanaged::DeallocateIn)]
         pub struct #name<
             A: ::allocator_api2::alloc::Allocator + ::core::clone::Clone = ::allocator_api2::alloc::Global,
         > {

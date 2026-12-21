@@ -19,4 +19,4 @@ derive_more = { version = "2.1", default-features = false, features = ["deref", 
 hashbrown = "0.17"
 protobuf-core = { path = "../protobuf-core", version = "0.6.0" }
 puroro = { path = "..", version = "0.15.0" }
-unmanaged = { path = "../unmanaged", version = "0.1.0" }
+unmanaged = { version = "0.2.0", features = ["derive"] }

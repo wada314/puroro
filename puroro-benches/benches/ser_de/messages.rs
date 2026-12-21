@@ -12,6 +12,7 @@ use ::puroro_rt::{
     Message as MessagePresence, MessageCommon, MessageEncode, MessageMerge, Packed, ProtoBytes,
     ProtoInt32, ProtoMessage, ProtoString, ProtoUInt64, RepeatedField, SingularField,
 };
+use ::unmanaged::DefaultIn;
 
 macro_rules! drop_fields {
     ($self:ident, $($field:ident),+ $(,)?) => {{
@@ -25,6 +26,7 @@ macro_rules! drop_fields {
 // ---------------------------------------------------------------------------
 
 /// Eight implicit integer fields (varint-heavy).
+#[derive(DefaultIn)]
 pub struct FlatScalars<A: Allocator + Clone = Global> {
     _common: MessageCommon<BitArray<[u8; 1], Lsb0>, A>,
     a: SingularField<ProtoInt32, Implicit, 1, A>,
@@ -56,17 +58,7 @@ impl Default for FlatScalars<Global> {
 
 impl<A: Allocator + Clone> FlatScalars<A> {
     pub fn new_in(alloc: A) -> Self {
-        Self {
-            _common: MessageCommon::new_in(BitArray::ZERO, alloc.clone()),
-            a: SingularField::new_in(alloc.clone()),
-            b: SingularField::new_in(alloc.clone()),
-            c: SingularField::new_in(alloc.clone()),
-            d: SingularField::new_in(alloc.clone()),
-            e: SingularField::new_in(alloc.clone()),
-            f: SingularField::new_in(alloc.clone()),
-            g: SingularField::new_in(alloc.clone()),
-            h: SingularField::new_in(alloc),
-        }
+        Self::default_in(alloc)
     }
 
     /// Fills every field with non-default values.
@@ -182,13 +174,6 @@ impl<A: Allocator + Clone> MessageMerge for FlatScalars<A> {
     }
 }
 
-impl<A: Allocator + Clone> ::unmanaged::DefaultIn<A> for FlatScalars<A> {
-    #[inline]
-    fn default_in(alloc: A) -> Self {
-        Self::new_in(alloc)
-    }
-}
-
 impl<A: Allocator + Clone> Message for FlatScalars<A> {
     type Alloc = A;
     const FULL_NAME: &'static str = "bench.FlatScalars";
@@ -244,6 +229,7 @@ impl<A: Allocator + Clone> Message for FlatScalars<A> {
 ///
 /// Children are [`Boxed`]: a self-recursive inline child cannot have a finite
 /// layout. One-level inline vs boxed is [`WrapInline`] / [`Wrap`].
+#[derive(DefaultIn)]
 pub struct Nest<A: Allocator + Clone = Global> {
     _common: MessageCommon<BitArray<[u8; 1], Lsb0>, A>,
     child: SingularField<ProtoMessage<Nest<A>>, MessagePresence, 1, A, Boxed>,
@@ -269,11 +255,7 @@ impl Default for Nest<Global> {
 
 impl<A: Allocator + Clone> Nest<A> {
     pub fn new_in(alloc: A) -> Self {
-        Self {
-            _common: MessageCommon::new_in(BitArray::ZERO, alloc.clone()),
-            child: SingularField::new_in(alloc.clone()),
-            value: SingularField::new_in(alloc),
-        }
+        Self::default_in(alloc)
     }
 
     /// Chain of `depth` nested children; each level sets `value = depth`.
@@ -347,13 +329,6 @@ impl<A: Allocator + Clone> MessageMerge for Nest<A> {
     }
 }
 
-impl<A: Allocator + Clone> ::unmanaged::DefaultIn<A> for Nest<A> {
-    #[inline]
-    fn default_in(alloc: A) -> Self {
-        Self::new_in(alloc)
-    }
-}
-
 impl<A: Allocator + Clone> Message for Nest<A> {
     type Alloc = A;
     const FULL_NAME: &'static str = "bench.Nest";
@@ -406,6 +381,7 @@ impl<A: Allocator + Clone> Message for Nest<A> {
 // ---------------------------------------------------------------------------
 
 /// Tiny nested body used as the child of [`Wrap`] / [`WrapInline`].
+#[derive(DefaultIn)]
 pub struct Leaf<A: Allocator + Clone = Global> {
     _common: MessageCommon<BitArray<[u8; 1], Lsb0>, A>,
     value: SingularField<ProtoInt32, Implicit, 1, A>,
@@ -425,10 +401,7 @@ impl Default for Leaf<Global> {
 
 impl<A: Allocator + Clone> Leaf<A> {
     pub fn new_in(alloc: A) -> Self {
-        Self {
-            _common: MessageCommon::new_in(BitArray::ZERO, alloc.clone()),
-            value: SingularField::new_in(alloc),
-        }
+        Self::default_in(alloc)
     }
 
     pub fn sample_in(alloc: A, value: i32) -> Self {
@@ -500,13 +473,6 @@ impl<A: Allocator + Clone> MessageMerge for Leaf<A> {
     }
 }
 
-impl<A: Allocator + Clone> ::unmanaged::DefaultIn<A> for Leaf<A> {
-    #[inline]
-    fn default_in(alloc: A) -> Self {
-        Self::new_in(alloc)
-    }
-}
-
 impl<A: Allocator + Clone> Message for Leaf<A> {
     type Alloc = A;
     const FULL_NAME: &'static str = "bench.Leaf";
@@ -555,6 +521,7 @@ impl<A: Allocator + Clone> Message for Leaf<A> {
 }
 
 /// One-level parent: boxed [`Leaf`] child (field 1) plus `extra` (field 2).
+#[derive(DefaultIn)]
 pub struct Wrap<A: Allocator + Clone = Global> {
     _common: MessageCommon<BitArray<[u8; 1], Lsb0>, A>,
     child: SingularField<ProtoMessage<Leaf<A>>, MessagePresence, 1, A, Boxed>,
@@ -562,6 +529,7 @@ pub struct Wrap<A: Allocator + Clone = Global> {
 }
 
 /// Same wire as [`Wrap`], with the child stored inline.
+#[derive(DefaultIn)]
 pub struct WrapInline<A: Allocator + Clone = Global> {
     _common: MessageCommon<BitArray<[u8; 1], Lsb0>, A>,
     child: SingularField<ProtoMessage<Leaf<A>>, MessagePresence, 1, A, Inline>,
@@ -588,11 +556,7 @@ macro_rules! impl_wrap_message {
 
         impl<A: Allocator + Clone> $ty<A> {
             pub fn new_in(alloc: A) -> Self {
-                Self {
-                    _common: MessageCommon::new_in(BitArray::ZERO, alloc.clone()),
-                    child: SingularField::new_in(alloc.clone()),
-                    extra: SingularField::new_in(alloc),
-                }
+                Self::default_in(alloc)
             }
 
             pub fn sample_in(alloc: A) -> Self {
@@ -669,13 +633,6 @@ macro_rules! impl_wrap_message {
             }
         }
 
-        impl<A: Allocator + Clone> ::unmanaged::DefaultIn<A> for $ty<A> {
-            #[inline]
-            fn default_in(alloc: A) -> Self {
-                Self::new_in(alloc)
-            }
-        }
-
         impl<A: Allocator + Clone> Message for $ty<A> {
             type Alloc = A;
             const FULL_NAME: &'static str = "bench.MacroMsg";
@@ -732,6 +689,7 @@ impl_wrap_message!(WrapInline);
 // Packed repeated — large packed varint payload
 // ---------------------------------------------------------------------------
 
+#[derive(DefaultIn)]
 pub struct PackedInts<A: Allocator + Clone = Global> {
     _common: MessageCommon<BitArray<[u8; 1], Lsb0>, A>,
     values: RepeatedField<ProtoInt32, Packed, 1, A>,
@@ -755,10 +713,7 @@ impl Default for PackedInts<Global> {
 
 impl<A: Allocator + Clone> PackedInts<A> {
     pub fn new_in(alloc: A) -> Self {
-        Self {
-            _common: MessageCommon::new_in(BitArray::ZERO, alloc.clone()),
-            values: RepeatedField::new_in(alloc),
-        }
+        Self::default_in(alloc)
     }
 
     pub fn sample_in(alloc: A, n: usize) -> Self {
@@ -828,13 +783,6 @@ impl<A: Allocator + Clone> MessageMerge for PackedInts<A> {
     }
 }
 
-impl<A: Allocator + Clone> ::unmanaged::DefaultIn<A> for PackedInts<A> {
-    #[inline]
-    fn default_in(alloc: A) -> Self {
-        Self::new_in(alloc)
-    }
-}
-
 impl<A: Allocator + Clone> Message for PackedInts<A> {
     type Alloc = A;
     const FULL_NAME: &'static str = "bench.PackedInts";
@@ -886,6 +834,7 @@ impl<A: Allocator + Clone> Message for PackedInts<A> {
 // Strings / bytes — LEN copy + UTF-8
 // ---------------------------------------------------------------------------
 
+#[derive(DefaultIn)]
 pub struct StringHeavy<A: Allocator + Clone = Global> {
     _common: MessageCommon<BitArray<[u8; 2], Lsb0>, A>,
     s0: SingularField<ProtoString, Explicit<0>, 1, A, InlineOrHeap<1>>,
@@ -896,6 +845,7 @@ pub struct StringHeavy<A: Allocator + Clone = Global> {
 }
 
 /// Eight short singular strings (SSO-friendly decode path).
+#[derive(DefaultIn)]
 pub struct ShortStrings<A: Allocator + Clone = Global> {
     _common: MessageCommon<BitArray<[u8; 2], Lsb0>, A>,
     s0: SingularField<ProtoString, Explicit<0>, 1, A, InlineOrHeap<1>>,
@@ -926,14 +876,7 @@ impl Default for StringHeavy<Global> {
 
 impl<A: Allocator + Clone> StringHeavy<A> {
     pub fn new_in(alloc: A) -> Self {
-        Self {
-            _common: MessageCommon::new_in(BitArray::ZERO, alloc.clone()),
-            s0: SingularField::new_in(alloc.clone()),
-            s1: SingularField::new_in(alloc.clone()),
-            s2: SingularField::new_in(alloc.clone()),
-            s3: SingularField::new_in(alloc.clone()),
-            blob: SingularField::new_in(alloc),
-        }
+        Self::default_in(alloc)
     }
 
     pub fn sample_in(alloc: A) -> Self {
@@ -1038,13 +981,6 @@ impl<A: Allocator + Clone> MessageMerge for StringHeavy<A> {
     }
 }
 
-impl<A: Allocator + Clone> ::unmanaged::DefaultIn<A> for StringHeavy<A> {
-    #[inline]
-    fn default_in(alloc: A) -> Self {
-        Self::new_in(alloc)
-    }
-}
-
 impl<A: Allocator + Clone> Message for StringHeavy<A> {
     type Alloc = A;
     const FULL_NAME: &'static str = "bench.StringHeavy";
@@ -1110,17 +1046,7 @@ impl Default for ShortStrings<Global> {
 
 impl<A: Allocator + Clone> ShortStrings<A> {
     pub fn new_in(alloc: A) -> Self {
-        Self {
-            _common: MessageCommon::new_in(BitArray::ZERO, alloc.clone()),
-            s0: SingularField::new_in(alloc.clone()),
-            s1: SingularField::new_in(alloc.clone()),
-            s2: SingularField::new_in(alloc.clone()),
-            s3: SingularField::new_in(alloc.clone()),
-            s4: SingularField::new_in(alloc.clone()),
-            s5: SingularField::new_in(alloc.clone()),
-            s6: SingularField::new_in(alloc.clone()),
-            s7: SingularField::new_in(alloc),
-        }
+        Self::default_in(alloc)
     }
 
     pub fn sample_in(alloc: A) -> Self {
@@ -1232,13 +1158,6 @@ impl<A: Allocator + Clone> MessageMerge for ShortStrings<A> {
             }
         }
         Ok(())
-    }
-}
-
-impl<A: Allocator + Clone> ::unmanaged::DefaultIn<A> for ShortStrings<A> {
-    #[inline]
-    fn default_in(alloc: A) -> Self {
-        Self::new_in(alloc)
     }
 }
 

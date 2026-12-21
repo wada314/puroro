@@ -17,7 +17,7 @@ use ::unmanaged::{CloneIn, DeallocateIn, DefaultIn, UnmanagedBox, UnmanagedVec};
 /// [`on_unrecognized_tag`](Self::on_unrecognized_tag): reject fails, preserve
 /// and discard succeed. Closed-enum diversion uses only `append_blob_mut`,
 /// so a ZST store drops that value instead of failing decode.
-pub trait UnknownStore<A: Allocator>: Sized {
+pub trait UnknownStore<A: Allocator>: DefaultIn<A> + Sized {
     /// Empty store.
     fn new() -> Self;
 

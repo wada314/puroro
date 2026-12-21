@@ -723,19 +723,9 @@ mod tests {
             }
         }
 
-        #[derive(Debug, Clone, PartialEq)]
+        #[derive(Debug, Clone, PartialEq, CloneIn, DeallocateIn)]
         struct CountedMsg {
             val: i32,
-        }
-
-        impl CloneIn<CountingAlloc> for CountedMsg {
-            fn clone_in(&self, _alloc: CountingAlloc) -> Self {
-                self.clone()
-            }
-        }
-
-        impl DeallocateIn<CountingAlloc> for CountedMsg {
-            unsafe fn deallocate_in(self, _alloc: &CountingAlloc) {}
         }
 
         impl Message for CountedMsg {

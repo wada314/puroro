@@ -15,7 +15,7 @@ use ::bytes::{Buf, BufMut};
 use ::hashbrown::hash_map::Iter as HashMapIter;
 use ::hashbrown::{DefaultHashBuilder, Equivalent, HashMap};
 use ::puroro::{DecodeBuf, DecodeError, MapMut, MapRef, ScopedBuf, WireType};
-use ::unmanaged::{CloneIn, ToOwnedIn};
+use ::unmanaged::{CloneIn, DefaultIn, ToOwnedIn};
 
 use super::MapKey;
 use crate::decode;
@@ -53,6 +53,18 @@ where
         Self {
             storage: HashMap::with_hasher_in(DefaultHashBuilder::default(), alloc),
         }
+    }
+}
+
+impl<K, V, const FIELD: u32, A> DefaultIn<A> for MapField<K, V, FIELD, A>
+where
+    K: MapKey,
+    V: RepeatedElement,
+    A: Allocator,
+{
+    #[inline]
+    fn default_in(alloc: A) -> Self {
+        Self::new_in(alloc)
     }
 }
 

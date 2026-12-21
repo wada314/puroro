@@ -18,7 +18,6 @@ pub(super) fn render_record_fields_impl(
     let full_name = ctx.message.fqn().without_leading_dot();
     let may_have_required = ctx.may_have_required;
 
-    let new_in_fields = render_new_in_fields(fields);
     let clone_stmts = render_clone_stmts(fields);
     let visit_shared = render_visit_calls(fields, VisitKind::Shared);
     let visit_pair = render_visit_calls(fields, VisitKind::Pair);
@@ -36,18 +35,6 @@ pub(super) fn render_record_fields_impl(
             const DEBUG_NAME: &'static str = #name_str;
             const FULL_NAME: &'static str = #full_name;
             const MAY_HAVE_REQUIRED: bool = #may_have_required;
-
-            fn empty_bits() -> Self::Bits {
-                ::bitvec::array::BitArray::ZERO
-            }
-
-            #[allow(unused_variables)]
-            fn new(alloc: A) -> Self {
-                Self {
-                    #(#new_in_fields)*
-                    _alloc: ::core::marker::PhantomData,
-                }
-            }
 
             #[allow(unused_variables)]
             fn clone_fields(
@@ -115,23 +102,6 @@ pub(super) fn render_record_fields_impl(
             #validate_method
         }
     }
-}
-
-fn render_new_in_fields(fields: &[FieldEmit]) -> Vec<TokenStream> {
-    let last = fields.len().saturating_sub(1);
-    fields
-        .iter()
-        .enumerate()
-        .map(|(i, field)| {
-            let name = field.name();
-            let ctor = field.new_in_ctor();
-            if i == last {
-                quote! { #name: #ctor(alloc), }
-            } else {
-                quote! { #name: #ctor(alloc.clone()), }
-            }
-        })
-        .collect()
 }
 
 fn render_clone_stmts(fields: &[FieldEmit]) -> Vec<TokenStream> {

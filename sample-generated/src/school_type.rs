@@ -16,12 +16,14 @@ use ::puroro_rt::{
     HasField, InlineOrHeap, MessageCommon, ProtoMessage, ProtoString, Record, RecordFields,
     SingularField, UnknownFields,
 };
+use ::unmanaged::{CloneIn, DeallocateIn, DefaultIn};
 
 use crate::Student;
 use crate::school::{BIT_NAME, BIT_NAME_SSO, BIT_STUDENT, FIELD_NAME, FIELD_STUDENT};
 
 type Bits = BitArray<[u8; 1], Lsb0>;
 
+#[derive(DefaultIn)]
 pub(crate) struct SchoolFields<A: Allocator + Clone = Global> {
     name: SingularField<
         ProtoString,
@@ -90,6 +92,7 @@ impl<A: Allocator + Clone> HasField<{ FIELD_STUDENT }> for SchoolFields<A> {
     }
 }
 
+#[derive(CloneIn, DefaultIn, DeallocateIn)]
 pub struct School<A: Allocator + Clone = Global> {
     pub(crate) record: Record<SchoolFields<A>, A, UnknownFields<A>>,
 }
@@ -102,17 +105,6 @@ impl<A: Allocator + Clone> RecordFields<A> for SchoolFields<A> {
 
     const DEBUG_NAME: &'static str = "School";
     const FULL_NAME: &'static str = "example.School";
-
-    fn empty_bits() -> Self::Bits {
-        BitArray::ZERO
-    }
-
-    fn new(alloc: A) -> Self {
-        Self {
-            name: SingularField::new_in(alloc.clone()),
-            student: SingularField::new_in(alloc),
-        }
-    }
 
     fn clone_fields(
         &self,
