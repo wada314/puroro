@@ -67,21 +67,29 @@ fn render_bit_consts(fields: &[FieldEmit]) -> Vec<Item> {
         match field {
             FieldEmit::Singular(field) => {
                 if let Some((ident, bit)) = &field.presence_bit {
-                    items.push(parse_quote! {
-                        pub const #ident: usize = #bit;
-                    });
+                    items.push(bit_const_item(ident, *bit));
                 }
                 if let Some((ident, bit)) = &field.value_bit {
-                    items.push(parse_quote! {
-                        pub const #ident: usize = #bit;
-                    });
+                    items.push(bit_const_item(ident, *bit));
                 }
             }
-            FieldEmit::Oneof(o) => items.extend(oneof::render_bit_consts(o)),
+            FieldEmit::Oneof(o) => {
+                for v in &o.variants {
+                    if let Some((ident, bit)) = &v.value_bit {
+                        items.push(bit_const_item(ident, *bit));
+                    }
+                }
+            }
             FieldEmit::Repeated(_) | FieldEmit::Map(_) => {}
         }
     }
     items
+}
+
+fn bit_const_item(ident: &Ident, bit: usize) -> Item {
+    parse_quote! {
+        pub const #ident: usize = #bit;
+    }
 }
 
 /// Companion `FIELD_*` consts (`pub const FIELD_TITLE: u32 = 1`).
@@ -95,7 +103,11 @@ fn render_field_consts(fields: &[FieldEmit]) -> Vec<Item> {
             FieldEmit::Singular(f) => items.push(field_const_item(&f.field_const, f.number)),
             FieldEmit::Repeated(f) => items.push(field_const_item(&f.field_const, f.number)),
             FieldEmit::Map(f) => items.push(field_const_item(&f.field_const, f.number)),
-            FieldEmit::Oneof(o) => items.extend(oneof::render_field_consts(o)),
+            FieldEmit::Oneof(o) => {
+                for v in &o.variants {
+                    items.push(field_const_item(&v.field_const, v.number));
+                }
+            }
         }
     }
     items

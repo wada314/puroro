@@ -11,9 +11,9 @@ use super::field_emit::{OneofEmit, OneofVariantKind};
 use crate::descriptor::UnknownFieldsPolicy;
 use crate::error::Result;
 use crate::module_tree::nested_root_alias;
-use ::proc_macro2::{Ident, TokenStream};
+use ::proc_macro2::TokenStream;
 use ::quote::quote;
-use ::syn::{Item, parse_quote};
+use ::syn::Item;
 
 /// Render `mod <oneof> { … }` plus `use` / `pub use` for the parent message module.
 pub(super) fn render_module_and_exports(
@@ -72,62 +72,13 @@ fn render_module_body(
 }
 
 /// Variant payload types for `OneofGroup::Ref<'a>` and `OneofView::Ref`.
-pub(super) fn variant_ref_tys(oneof: &OneofEmit) -> Vec<TokenStream> {
+fn variant_ref_tys(oneof: &OneofEmit) -> Vec<TokenStream> {
     oneof
         .variants
         .iter()
         .map(|v| match &v.kind {
             OneofVariantKind::Message { child_ty, .. } => quote! { &'a #child_ty },
             OneofVariantKind::Value { optional_ty, .. } => quote! { #optional_ty },
-        })
-        .collect()
-}
-
-/// Merge arms for every variant field number.
-pub(super) fn render_merge_arms(oneof: &OneofEmit, companion: &Ident) -> Vec<TokenStream> {
-    oneof
-        .variants
-        .iter()
-        .map(|v| {
-            let field_const = &v.field_const;
-            let slot = super::message::field_mut_expr(companion, field_const);
-            quote! {
-                #companion::#field_const => {
-                    #slot
-                        .bind_mut(common)
-                        .merge(wire_type, buf, depth)?;
-                    ::core::result::Result::Ok(true)
-                }
-            }
-        })
-        .collect()
-}
-
-/// `FIELD_*` constants for each variant.
-pub(super) fn render_field_consts(oneof: &OneofEmit) -> Vec<Item> {
-    oneof
-        .variants
-        .iter()
-        .map(|v| {
-            let ident = &v.field_const;
-            let number = v.number;
-            parse_quote! {
-                pub const #ident: u32 = #number;
-            }
-        })
-        .collect()
-}
-
-/// Bool value-bit constants for oneof variants.
-pub(super) fn render_bit_consts(oneof: &OneofEmit) -> Vec<Item> {
-    oneof
-        .variants
-        .iter()
-        .filter_map(|v| {
-            let (ident, bit) = v.value_bit.as_ref()?;
-            Some(parse_quote! {
-                pub const #ident: usize = #bit;
-            })
         })
         .collect()
 }

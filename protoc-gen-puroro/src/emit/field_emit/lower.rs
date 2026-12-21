@@ -110,23 +110,38 @@ fn emit_oneof_variant<'a>(
         )));
     };
 
-    let plan = plan_singular(wire, layout, custom_default.as_ref(), SingularSite::Oneof)?;
+    let common =
+        resolve_singular_common(wire, layout, custom_default.as_ref(), SingularSite::Oneof)?;
     let kind = match wire {
-        WireTypeKind::Message(child) | WireTypeKind::Group(child) => OneofVariantKind::Message {
-            child_ty: plan.catalog.views.into_mut_target(),
-            validate_nested: ctx.global.required.may_have_required(child),
-        },
+        WireTypeKind::Message(child) | WireTypeKind::Group(child) => {
+            let child_ty = common.catalog.views.into_message_ty().ok_or_else(|| {
+                Error::internal(format!(
+                    "oneof message variant `{}` has no message type",
+                    field.name()
+                ))
+            })?;
+            OneofVariantKind::Message {
+                child_ty,
+                validate_nested: ctx.global.required.may_have_required(child),
+            }
+        }
         _ => {
-            let optional_ty = plan.catalog.views.optional_ty().ok_or_else(|| {
+            let optional_ty = common.catalog.views.optional_ty().ok_or_else(|| {
                 Error::internal(format!(
                     "oneof value variant `{}` has no optional type",
                     field.name()
                 ))
             })?;
+            let mut_target = common.catalog.views.into_mut_target().ok_or_else(|| {
+                Error::internal(format!(
+                    "oneof value variant `{}` has no mut target type",
+                    field.name()
+                ))
+            })?;
             OneofVariantKind::Value {
                 optional_ty,
-                mut_target: Box::new(plan.catalog.views.into_mut_target()),
-                mut_style: plan.mut_style,
+                mut_target: Box::new(mut_target),
+                mut_style: common.mut_style,
             }
         }
     };
@@ -144,11 +159,11 @@ fn emit_oneof_variant<'a>(
         field_alias,
         field_const: field.field_const().clone(),
         number: field.number() as u32,
-        marker: plan.catalog.marker,
-        layout_ty: plan.layout_ty,
-        value_bit: plan.value_bit,
+        marker: common.catalog.marker,
+        layout_ty: common.layout_ty,
+        value_bit: common.value_bit,
         is_bool: matches!(wire, WireTypeKind::Bool),
-        custom_default: plan.custom_default,
+        custom_default: common.custom_default,
         kind,
     })
 }
@@ -232,14 +247,14 @@ fn emit_singular<'a>(
     let name_ident = field.name().to_ident(RustIdentKind::Field)?;
     let companion = &ctx.companion;
     let presence_plan = resolve_presence(field, presence, companion)?;
-    let plan = plan_singular(
+    let common = resolve_singular_common(
         wire,
         layout,
         custom_default,
         SingularSite::Field { companion },
     )?;
     let (marker, kind) =
-        resolve_singular_kind(field, wire, presence, plan.catalog, plan.mut_style, ctx)?;
+        resolve_singular_kind(field, wire, presence, common.catalog, common.mut_style, ctx)?;
 
     Ok(SingularEmit {
         name: name_ident,
@@ -249,11 +264,11 @@ fn emit_singular<'a>(
         number: field.number() as u32,
         marker,
         presence_ty: presence_plan.ty,
-        layout_ty: plan.layout_ty,
+        layout_ty: common.layout_ty,
         presence_bit: presence_plan.bit,
-        value_bit: plan.value_bit,
+        value_bit: common.value_bit,
         required: presence_plan.is_required,
-        custom_default: plan.custom_default,
+        custom_default: common.custom_default,
         kind,
     })
 }
@@ -322,11 +337,17 @@ fn resolve_singular_kind<'a>(
                     field.name()
                 ))
             })?;
+            let mut_target = catalog.views.into_mut_target().ok_or_else(|| {
+                Error::internal(format!(
+                    "non-message field `{}` has no mut target type",
+                    field.name()
+                ))
+            })?;
             Ok((
                 catalog.marker,
                 SingularKind::Optional {
                     optional_ty,
-                    mut_target: catalog.views.into_mut_target(),
+                    mut_target,
                     mut_style,
                 },
             ))
@@ -338,11 +359,17 @@ fn resolve_singular_kind<'a>(
                     field.name()
                 ))
             })?;
+            let mut_target = catalog.views.into_mut_target().ok_or_else(|| {
+                Error::internal(format!(
+                    "non-message field `{}` has no mut target type",
+                    field.name()
+                ))
+            })?;
             Ok((
                 catalog.marker,
                 SingularKind::Value {
                     implicit_ty,
-                    mut_target: catalog.views.into_mut_target(),
+                    mut_target,
                     mut_style,
                 },
             ))
@@ -371,7 +398,12 @@ fn resolve_singular_message_kind<'a>(
         (WireTypeKind::Message(_), ResolvedChildParse::Lazy) => true,
         _ => false,
     };
-    let child_ty = catalog.views.into_mut_target();
+    let child_ty = catalog.views.into_message_ty().ok_or_else(|| {
+        Error::internal(format!(
+            "message field `{}` has no message type",
+            field.name()
+        ))
+    })?;
     let (marker, field_ty) = if is_lazy {
         let lazy_ty: Type = parse_quote! { ::puroro::Lazy<#child_ty> };
         let marker: Type = parse_quote! { ::puroro_rt::ProtoMessage<#lazy_ty> };
@@ -395,7 +427,22 @@ fn needs_nested_validate<'a>(wire: &WireTypeKind<'a>, ctx: &MessageEmitContext<'
         .is_some_and(|m| ctx.global.required.may_have_required(m))
 }
 
-/// Message field versus oneof variant. The planning steps match; the module
+fn singular_mut_style(wire: &WireTypeKind<'_>, layout: &PlannedLayout) -> SingularMutStyle {
+    match (wire, layout) {
+        (WireTypeKind::String { utf8 }, PlannedLayout::InlineOrHeap { .. }) => {
+            match StringCatalogMarker::from_utf8(*utf8) {
+                StringCatalogMarker::ProtoString => SingularMutStyle::SsoString,
+                StringCatalogMarker::ProtoStringUnchecked => SingularMutStyle::SsoBytes,
+            }
+        }
+        (WireTypeKind::Bytes { .. }, PlannedLayout::InlineOrHeap { .. }) => {
+            SingularMutStyle::SsoBytes
+        }
+        _ => SingularMutStyle::DerefMut,
+    }
+}
+
+/// Message field versus oneof variant. The resolution steps match; the module
 /// that owns `BIT_*` does not.
 #[derive(Clone, Copy)]
 enum SingularSite<'a> {
@@ -407,7 +454,7 @@ enum SingularSite<'a> {
 
 /// Facts shared by [`emit_singular`] and [`emit_oneof_variant`] after wire and
 /// layout resolution.
-struct SingularPlan {
+struct SingularCommon {
     layout_ty: Option<Type>,
     value_bit: Option<(Ident, usize)>,
     catalog: WireCatalog,
@@ -415,12 +462,12 @@ struct SingularPlan {
     mut_style: SingularMutStyle,
 }
 
-fn plan_singular(
+fn resolve_singular_common(
     wire: &WireTypeKind<'_>,
     layout: &PlannedLayout,
     custom_default: Option<&CustomDefault>,
     site: SingularSite<'_>,
-) -> Result<SingularPlan> {
+) -> Result<SingularCommon> {
     let (layout_ty, value_bit) = planned_layout_ty(
         layout,
         |ident| match site {
@@ -437,12 +484,12 @@ fn plan_singular(
         None => None,
     };
 
-    Ok(SingularPlan {
+    Ok(SingularCommon {
         layout_ty,
         value_bit,
         catalog,
         custom_default,
-        mut_style: SingularMutStyle::from_layout(wire, layout),
+        mut_style: singular_mut_style(wire, layout),
     })
 }
 

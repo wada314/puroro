@@ -1,7 +1,7 @@
 //! Group getter / clear and per-variant accessors for the parent message.
 
 use crate::emit::field_emit::{OneofEmit, OneofVariantEmit, OneofVariantKind};
-use crate::emit::message::{record_field, record_field_mut};
+use crate::emit::{record_field, record_field_mut};
 use crate::error::Result;
 use crate::proto_ident::RustIdentKind;
 use ::proc_macro2::{Ident, TokenStream};

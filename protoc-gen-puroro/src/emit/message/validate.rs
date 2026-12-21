@@ -40,9 +40,16 @@ fn render_validate_body(fields: &[FieldEmit], companion: &Ident) -> Option<Token
     }
 }
 
+/// `HasField::field` on the fields struct (`self` in validate).
+fn field_expr(companion: &Ident, field_const: &Ident) -> TokenStream {
+    quote! {
+        <Self as ::puroro_rt::HasField<{ #companion::#field_const }>>::field(self)
+    }
+}
+
 fn push_singular_validate(field: &SingularEmit, companion: &Ident, stmts: &mut Vec<TokenStream>) {
     if field.required {
-        let slot = super::field_expr(companion, &field.field_const);
+        let slot = field_expr(companion, &field.field_const);
         stmts.push(quote! {
             #slot.validate_required(common)?;
         });
@@ -53,7 +60,7 @@ fn push_singular_validate(field: &SingularEmit, companion: &Ident, stmts: &mut V
         ..
     } = &field.kind
     {
-        let slot = super::field_expr(companion, &field.field_const);
+        let slot = field_expr(companion, &field.field_const);
         let validate_fn = if *is_lazy {
             quote! { ::puroro::Lazy::validate }
         } else {
@@ -71,7 +78,7 @@ fn render_repeated_validate(field: &RepeatedEmit, companion: &Ident) -> Option<T
     if !field.validate_nested {
         return None;
     }
-    let slot = super::field_expr(companion, &field.field_const);
+    let slot = field_expr(companion, &field.field_const);
     Some(quote! {
         for child in #slot.as_slice() {
             ::puroro::Message::validate(child)?;
@@ -83,7 +90,7 @@ fn render_map_validate(field: &MapEmit, companion: &Ident) -> Option<TokenStream
     if !field.validate_nested {
         return None;
     }
-    let slot = super::field_expr(companion, &field.field_const);
+    let slot = field_expr(companion, &field.field_const);
     Some(quote! {
         for child in #slot.values() {
             ::puroro::Message::validate(child)?;

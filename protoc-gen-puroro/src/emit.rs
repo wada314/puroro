@@ -33,6 +33,28 @@ pub(super) fn unknown_store_ty(policy: UnknownFieldsPolicy) -> TokenStream {
     }
 }
 
+/// Bound view from `self.record.field::<N>()`. `Record` does not implement `HasField`.
+pub(super) fn record_field(companion: &Ident, field_const: &Ident) -> TokenStream {
+    bound_record_field(companion, field_const, false)
+}
+
+/// Mutable bound view of field `N` on `&mut self.record`.
+pub(super) fn record_field_mut(companion: &Ident, field_const: &Ident) -> TokenStream {
+    bound_record_field(companion, field_const, true)
+}
+
+/// `self.record.field::<N>()` / `field_mut::<N>()`, already bound to `common`.
+fn bound_record_field(companion: &Ident, field_const: &Ident, mutable: bool) -> TokenStream {
+    let method = if mutable {
+        quote! { field_mut }
+    } else {
+        quote! { field }
+    };
+    quote! {
+        self.record.#method::<{ #companion::#field_const }>()
+    }
+}
+
 mod context;
 mod defaults;
 mod docs;

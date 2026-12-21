@@ -53,12 +53,21 @@ impl WireViews {
         }
     }
 
-    /// `_mut` `DerefMut` target (or concrete child message type).
-    pub(super) fn into_mut_target(self) -> Type {
+    /// `_mut` `DerefMut` target for non-message fields; `None` for messages.
+    pub(super) fn into_mut_target(self) -> Option<Type> {
         match self {
-            Self::Copy(ty) | Self::Message(ty) => ty,
-            Self::String => parse_quote! { ::puroro::String<A> },
-            Self::Bytes => parse_quote! { ::allocator_api2::vec::Vec<u8, A> },
+            Self::Copy(ty) => Some(ty),
+            Self::String => Some(parse_quote! { ::puroro::String<A> }),
+            Self::Bytes => Some(parse_quote! { ::allocator_api2::vec::Vec<u8, A> }),
+            Self::Message(_) => None,
+        }
+    }
+
+    /// Concrete child message type (`#path<A>`); `None` for non-messages.
+    pub(super) fn into_message_ty(self) -> Option<Type> {
+        match self {
+            Self::Message(ty) => Some(ty),
+            Self::Copy(_) | Self::String | Self::Bytes => None,
         }
     }
 

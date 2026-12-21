@@ -15,7 +15,6 @@ use super::docs;
 use super::field_emit;
 use crate::error::Result;
 use crate::field_kind::bit_array_byte_len;
-use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
 use ::syn::Item;
 
@@ -90,40 +89,4 @@ pub(super) fn render_items(ctx: &MessageEmitContext<'_, '_>) -> Result<RenderedM
         type_items,
         companion_items,
     })
-}
-
-/// `HasField::field_mut` on the fields struct (`self` in merge / apply).
-pub(super) fn field_mut_expr(companion: &Ident, field_const: &Ident) -> TokenStream {
-    quote! {
-        <Self as ::puroro_rt::HasField<{ #companion::#field_const }>>::field_mut(self)
-    }
-}
-
-/// `HasField::field` on the fields struct (`self` in validate).
-pub(super) fn field_expr(companion: &Ident, field_const: &Ident) -> TokenStream {
-    quote! {
-        <Self as ::puroro_rt::HasField<{ #companion::#field_const }>>::field(self)
-    }
-}
-
-/// Bound view from `self.record.field::<N>()`. `Record` does not implement `HasField`.
-pub(super) fn record_field(companion: &Ident, field_const: &Ident) -> TokenStream {
-    bound_record_field(companion, field_const, false)
-}
-
-/// Mutable bound view of field `N` on `&mut self.record`.
-pub(super) fn record_field_mut(companion: &Ident, field_const: &Ident) -> TokenStream {
-    bound_record_field(companion, field_const, true)
-}
-
-/// `self.record.field::<N>()` / `field_mut::<N>()`, already bound to `common`.
-fn bound_record_field(companion: &Ident, field_const: &Ident, mutable: bool) -> TokenStream {
-    let method = if mutable {
-        quote! { field_mut }
-    } else {
-        quote! { field }
-    };
-    quote! {
-        self.record.#method::<{ #companion::#field_const }>()
-    }
 }

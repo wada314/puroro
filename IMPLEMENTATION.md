@@ -894,17 +894,18 @@ Each inlined child keeps its own unknown-field store. Unknowns decoded inside a 
 
 **Status.** Done (refactor only; no change to generated output).
 
-**Submodule layout** under [`protoc-gen-puroro/src/emit/`](protoc-gen-puroro/src/emit/):
+**Submodule layout** under [`protoc-gen-puroro/src/emit/`](protoc-gen-puroro/src/emit/) (strict DAG; zero circular dependencies):
 
-- [`field_emit.rs`](protoc-gen-puroro/src/emit/field_emit.rs): owned emit IR (`FieldEmit`, `SingularEmit`, `RepeatedEmit`, `MapEmit`, `OneofEmit`, `OneofVariantEmit`, `OneofVariantKind`, `SingularKind`, `SingularMutStyle`, `RepeatedAccessorStyle`), plus submodules:
-  - [`field_emit/wire.rs`](protoc-gen-puroro/src/emit/field_emit/wire.rs): `WireCatalog`, on-demand `WireViews` enum projections, and `wire_catalog`.
-  - [`field_emit/lower.rs`](protoc-gen-puroro/src/emit/field_emit/lower.rs): `emit_member` and focused `emit_*` / `resolve_*` / `plan_singular` lowering builders.
-- [`message.rs`](protoc-gen-puroro/src/emit/message.rs): `render_items` orchestrator and shared field expression helpers, plus submodules:
+- [`emit.rs`](protoc-gen-puroro/src/emit.rs): file/message/enum orchestration plus shared `unknown_store_ty`, `record_field`, and `record_field_mut` helpers.
+- [`field_emit.rs`](protoc-gen-puroro/src/emit/field_emit.rs): pure owned emit IR (`FieldEmit`, `SingularEmit`, `RepeatedEmit`, `MapEmit`, `OneofEmit`, `OneofVariantEmit`, `OneofVariantKind`, `SingularKind`, `SingularMutStyle`, `RepeatedAccessorStyle`), decoupled from `field_kind`, plus submodules:
+  - [`field_emit/wire.rs`](protoc-gen-puroro/src/emit/field_emit/wire.rs): `WireCatalog`, symmetric on-demand `WireViews` enum projections, and `wire_catalog`.
+  - [`field_emit/lower.rs`](protoc-gen-puroro/src/emit/field_emit/lower.rs): `emit_member`, `singular_mut_style`, and focused `emit_*` / `resolve_*` lowering builders.
+- [`message.rs`](protoc-gen-puroro/src/emit/message.rs): `render_items` orchestrator, plus submodules:
   - [`message/layout.rs`](protoc-gen-puroro/src/emit/message/layout.rs): companion items (`BIT_*`, `FIELD_*`, `defaults`, oneof modules), slot aliases, struct fields, and `HasField` impls.
-  - [`message/record.rs`](protoc-gen-puroro/src/emit/message/record.rs): `RecordFields<A>` trait impl (`new`, `clone_fields`, `visit_*`, `merge_known`).
+  - [`message/record.rs`](protoc-gen-puroro/src/emit/message/record.rs): `RecordFields<A>` trait impl (`new`, `clone_fields`, `visit_*`, `merge_known` including oneof arms).
   - [`message/accessors.rs`](protoc-gen-puroro/src/emit/message/accessors.rs): public getter, mutator, setter, and clear accessors.
   - [`message/validate.rs`](protoc-gen-puroro/src/emit/message/validate.rs): `RecordFields::validate` per field family.
-- [`oneof.rs`](protoc-gen-puroro/src/emit/oneof.rs): `render_module_and_exports` orchestrator, shared `variant_ref_tys`, merge arms, and companion const helpers, plus submodules:
+- [`oneof.rs`](protoc-gen-puroro/src/emit/oneof.rs): `render_module_and_exports` orchestrator and private `variant_ref_tys` helper, plus submodules:
   - [`oneof/types.rs`](protoc-gen-puroro/src/emit/oneof/types.rs): shape/case enums, default imports, field aliases, and storage struct.
   - [`oneof/group.rs`](protoc-gen-puroro/src/emit/oneof/group.rs): `OneofGroup` impl and arm/bit-clearing helpers.
   - [`oneof/storage.rs`](protoc-gen-puroro/src/emit/oneof/storage.rs): `OneofVariant`, `OneofEncodable`, and `OneofDeallocate` impls.

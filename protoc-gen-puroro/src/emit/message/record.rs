@@ -3,7 +3,6 @@
 use super::validate;
 use crate::emit::context::MessageEmitContext;
 use crate::emit::field_emit::FieldEmit;
-use crate::emit::oneof;
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
 
@@ -182,25 +181,40 @@ fn render_visit_calls(fields: &[FieldEmit], kind: VisitKind) -> Vec<TokenStream>
         .collect()
 }
 
+/// `HasField::field_mut` on the fields struct (`self` in merge / apply).
+fn field_mut_expr(companion: &Ident, field_const: &Ident) -> TokenStream {
+    quote! {
+        <Self as ::puroro_rt::HasField<{ #companion::#field_const }>>::field_mut(self)
+    }
+}
+
+fn merge_arm(companion: &Ident, field_const: &Ident) -> TokenStream {
+    let slot = field_mut_expr(companion, field_const);
+    quote! {
+        #companion::#field_const => {
+            #slot
+                .bind_mut(common)
+                .merge(wire_type, buf, depth)?;
+            ::core::result::Result::Ok(true)
+        }
+    }
+}
+
 fn render_merge_arms(fields: &[FieldEmit], companion: &Ident) -> Vec<TokenStream> {
     let mut arms = Vec::new();
     for field in fields {
         if let FieldEmit::Oneof(o) = field {
-            arms.extend(oneof::render_merge_arms(o, companion));
+            arms.extend(
+                o.variants
+                    .iter()
+                    .map(|v| merge_arm(companion, &v.field_const)),
+            );
             continue;
         }
         let field_const = field
             .field_const()
             .expect("non-oneof field has a FIELD_* const");
-        let slot = super::field_mut_expr(companion, field_const);
-        arms.push(quote! {
-            #companion::#field_const => {
-                #slot
-                    .bind_mut(common)
-                    .merge(wire_type, buf, depth)?;
-                ::core::result::Result::Ok(true)
-            }
-        });
+        arms.push(merge_arm(companion, field_const));
     }
     arms
 }

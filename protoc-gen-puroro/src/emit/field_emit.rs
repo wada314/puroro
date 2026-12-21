@@ -11,7 +11,6 @@ mod wire;
 pub(super) use lower::emit_member;
 
 use crate::default_value::CustomDefault;
-use crate::field_kind::{PlannedLayout, StringCatalogMarker, WireTypeKind};
 use crate::proto_ident::ProtoIdent;
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
@@ -151,7 +150,7 @@ pub(super) struct OneofVariantEmit {
     /// custom `D` must follow. Also `BitPacked<{ super::BIT_DONE_VALUE }>`,
     /// `InlineOrHeap<{ super::BIT_EMAIL_SSO }>`.
     pub(super) layout_ty: Option<Type>,
-    /// Bool value bit — `Some((BIT_FLAG_VALUE, 4))`; `None` otherwise.
+    /// Value / SSO-heap bit — `Some((BIT_FLAG_VALUE, 4))`, `Some((BIT_EMAIL_SSO, 5))`; `None` otherwise.
     pub(super) value_bit: Option<(Ident, usize)>,
     /// Bool variant — value lives in a bit, not in the payload word.
     pub(super) is_bool: bool,
@@ -215,19 +214,6 @@ pub(super) enum SingularMutStyle {
 }
 
 impl SingularMutStyle {
-    pub(super) fn from_layout(wire: &WireTypeKind<'_>, layout: &PlannedLayout) -> Self {
-        match (wire, layout) {
-            (WireTypeKind::String { utf8 }, PlannedLayout::InlineOrHeap { .. }) => {
-                match StringCatalogMarker::from_utf8(*utf8) {
-                    StringCatalogMarker::ProtoString => Self::SsoString,
-                    StringCatalogMarker::ProtoStringUnchecked => Self::SsoBytes,
-                }
-            }
-            (WireTypeKind::Bytes { .. }, PlannedLayout::InlineOrHeap { .. }) => Self::SsoBytes,
-            _ => Self::DerefMut,
-        }
-    }
-
     /// Return type of `_mut` for lifetime `lt` (e.g. `'s`) and `mut_target`.
     pub(super) fn return_ty(self, lt: &Lifetime, mut_target: &Type) -> Type {
         match self {

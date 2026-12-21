@@ -4,7 +4,7 @@ use crate::emit::field_emit::{
     FieldEmit, MapEmit, RepeatedAccessorStyle, RepeatedEmit, SingularEmit, SingularKind,
     SingularMutStyle,
 };
-use crate::emit::oneof;
+use crate::emit::{oneof, record_field, record_field_mut};
 use crate::error::Result;
 use crate::proto_ident::{ProtoIdent, RustIdentKind};
 use ::proc_macro2::{Ident, TokenStream};
@@ -49,9 +49,9 @@ fn render_map_accessors(field: &MapEmit, companion: &Ident) -> Result<(TokenStre
     let value_view = &field.value_view;
     // Pin MutTarget so `*entry_mut(…) = …` / `push_str` resolve through `impl Trait`.
     let mut_target = field.mut_target.as_ref().unwrap_or(value_view);
-    let get = super::record_field(companion, &field.field_const);
-    let get_mut = super::record_field_mut(companion, &field.field_const);
-    let clear = super::record_field_mut(companion, &field.field_const);
+    let get = record_field(companion, &field.field_const);
+    let get_mut = record_field_mut(companion, &field.field_const);
+    let clear = record_field_mut(companion, &field.field_const);
     let doc = &field.doc;
     let getter = quote! {
         #doc
@@ -80,9 +80,9 @@ fn render_repeated_accessors(
     let name = &field.name;
     let (name_mut, clear_name) = accessor_method_names(&field.proto_name)?;
     let elem = &field.slice_elem_ty;
-    let get = super::record_field(companion, &field.field_const);
-    let get_mut = super::record_field_mut(companion, &field.field_const);
-    let clear = super::record_field_mut(companion, &field.field_const);
+    let get = record_field(companion, &field.field_const);
+    let get_mut = record_field_mut(companion, &field.field_const);
+    let clear = record_field_mut(companion, &field.field_const);
     let doc = &field.doc;
     let getter = quote! {
         #doc
@@ -123,10 +123,6 @@ fn render_singular_accessors(
     field: &SingularEmit,
     companion: &Ident,
 ) -> Result<(TokenStream, TokenStream)> {
-    let name = &field.name;
-    let get = super::record_field(companion, &field.field_const);
-    let doc = &field.doc;
-
     match &field.kind {
         SingularKind::Message {
             field_ty,
@@ -139,6 +135,9 @@ fn render_singular_accessors(
             mut_target,
             mut_style,
         } => {
+            let name = &field.name;
+            let get = record_field(companion, &field.field_const);
+            let doc = &field.doc;
             let getter = quote! {
                 #doc
                 pub fn #name<'a>(&'a self) -> ::puroro::Optional<#optional_ty, impl ::puroro::HasDefault<#optional_ty>>
@@ -155,6 +154,9 @@ fn render_singular_accessors(
             mut_target,
             mut_style,
         } => {
+            let name = &field.name;
+            let get = record_field(companion, &field.field_const);
+            let doc = &field.doc;
             let getter = quote! {
                 #doc
                 pub fn #name(&self) -> #implicit_ty {
@@ -179,10 +181,10 @@ fn render_singular_message_accessors(
         .proto_name
         .with_prefix("set_")
         .to_ident(RustIdentKind::Method)?;
-    let get = super::record_field(companion, &field.field_const);
-    let get_mut = super::record_field_mut(companion, &field.field_const);
-    let set = super::record_field_mut(companion, &field.field_const);
-    let clear = super::record_field_mut(companion, &field.field_const);
+    let get = record_field(companion, &field.field_const);
+    let get_mut = record_field_mut(companion, &field.field_const);
+    let set = record_field_mut(companion, &field.field_const);
+    let clear = record_field_mut(companion, &field.field_const);
     let doc = &field.doc;
     let getter = quote! {
         #doc
@@ -219,8 +221,8 @@ fn render_singular_value_accessors(
     companion: &Ident,
 ) -> Result<(TokenStream, TokenStream)> {
     let (name_mut, clear_name) = accessor_method_names(&field.proto_name)?;
-    let get_mut = super::record_field_mut(companion, &field.field_const);
-    let clear = super::record_field_mut(companion, &field.field_const);
+    let get_mut = record_field_mut(companion, &field.field_const);
+    let clear = record_field_mut(companion, &field.field_const);
     // RPIT `StringMut` so public signatures do not name `puroro-rt`.
     let mut_ret = mut_style.return_ty(&parse_quote! { 's }, mut_target);
     let mutator = quote! {
