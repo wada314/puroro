@@ -52,6 +52,7 @@ use ::bitvec::{
 ///
 /// Catalog code bounds [`MessageCommonBits`] on the common context instead.
 pub trait BitStorage {
+    /// Returns a zero-initialized bit storage with every bit cleared.
     fn zero() -> Self
     where
         Self: Sized;

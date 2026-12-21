@@ -674,9 +674,11 @@ Nested LEN payloads use `Buf::take(len)` before child `merge_from`.
 
 | Trait | Bounds | Notes |
 |---|---|---|
+| `DefaultIn<A>` | `A: Clone` | `#[derive(::unmanaged::DefaultIn)]` on `Name<A>` and `NameFields<A>`; forwards through `Record::default_in` |
 | `Default` | `A: Clone + Default` | Clears presence; empty heap fields |
+| `DeallocateIn<A>` | `A: Clone` | `#[derive(::unmanaged::DeallocateIn)]` on `Name<A>`; delegates to `Record::deallocate_in`, which runs `Drop` |
 | `Drop` | `A: Clone` | `Record`'s `Drop` walks `RecordFields::visit_mut` ([`FieldDeallocate`](puroro-rt/src/fields/shared/field_deallocate.rs) per child) then frees the unknown store |
-| `Clone` / `CloneIn` | `A: Clone` | Field-wise [`FieldCloneIn::clone_field`](puroro-rt/src/fields/shared/field_inspect.rs); `Clone` clones `MessageCommon.alloc` and delegates |
+| `Clone` / `CloneIn<A>` | `A: Clone` | `#[derive(::unmanaged::CloneIn)]` on `Name<A>` forwards to `Record::clone_in` (field-wise [`FieldCloneIn::clone_field`](puroro-rt/src/fields/shared/field_inspect.rs)); `Clone` clones `MessageCommon.alloc` and delegates |
 | `PartialEq` | `A: Clone` | Semantic getter comparison (not wire bytes); float uses Rust `PartialEq` |
 | `Debug` | `A: Clone` | Field-name `debug_struct` (oneof shown as `notification` → `case`) |
 

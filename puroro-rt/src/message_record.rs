@@ -423,8 +423,10 @@ where
 /// }
 /// ```
 ///
-/// `$name` must implement [`CloneIn`], [`DefaultIn`], and [`DeallocateIn`]
-/// (typically derived as shown above). `$fields` is the catalog type
+/// `$name` must implement [`CloneIn`] and [`DeallocateIn`] (used by the
+/// `CloneBound` / `DeallocateBound` impls emitted below); generated messages
+/// also derive [`DefaultIn`] per the [`Message`](::puroro::Message)
+/// convention as shown above. `$fields` is the catalog type
 /// (`TaskFields`); [`Message::FULL_NAME`] comes from [`RecordFields::FULL_NAME`]
 /// on `$fields<A>` so the protobuf type name is written once.
 #[macro_export]

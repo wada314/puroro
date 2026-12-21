@@ -168,7 +168,7 @@ pub struct OneofSlot<E> {
 }
 
 impl<E> OneofSlot<E> {
-    /// Creates an empty oneof slot, ignoring `alloc` (codegen uses `new_in` uniformly).
+    /// Creates an empty oneof slot, ignoring `alloc`.
     #[inline]
     pub fn new_in<A: Allocator>(_alloc: A) -> Self {
         Self { value: None }
@@ -179,16 +179,7 @@ impl<E> OneofSlot<E> {
     pub fn from_option(value: Option<E>) -> Self {
         Self { value }
     }
-}
 
-impl<E, A: Allocator> DefaultIn<A> for OneofSlot<E> {
-    #[inline]
-    fn default_in(alloc: A) -> Self {
-        Self::new_in(alloc)
-    }
-}
-
-impl<E> OneofSlot<E> {
     /// Returns the active variant, if any.
     #[inline]
     pub fn as_ref(&self) -> Option<&E> {
@@ -264,6 +255,13 @@ where
 impl<E> Default for OneofSlot<E> {
     fn default() -> Self {
         Self { value: None }
+    }
+}
+
+impl<E, A: Allocator> DefaultIn<A> for OneofSlot<E> {
+    #[inline]
+    fn default_in(alloc: A) -> Self {
+        Self::new_in(alloc)
     }
 }
 
