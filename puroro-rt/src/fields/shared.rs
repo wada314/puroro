@@ -52,12 +52,21 @@ use ::bitvec::{
 ///
 /// Catalog code bounds [`MessageCommonBits`] on the common context instead.
 pub trait BitStorage {
+    /// Returns a zero-initialized bit storage with every bit cleared.
+    fn zero() -> Self
+    where
+        Self: Sized;
     fn is_set(&self, bit: usize) -> bool;
     fn set(&mut self, bit: usize, value: bool);
     fn bit_mut(&mut self, bit: usize) -> BitRef<'_, Mut, u8, Lsb0>;
 }
 
 impl<const N: usize> BitStorage for BitArray<[u8; N], Lsb0> {
+    #[inline]
+    fn zero() -> Self {
+        Self::ZERO
+    }
+
     #[inline]
     fn is_set(&self, bit: usize) -> bool {
         self[bit]
@@ -191,6 +200,15 @@ impl<B, A: Allocator + Clone, U: UnknownStore<A>> MessageCommon<B, A, U> {
             )),
             alloc,
         }
+    }
+}
+
+impl<B: BitStorage, A: Allocator + Clone, U: UnknownStore<A>> DefaultIn<A>
+    for MessageCommon<B, A, U>
+{
+    #[inline]
+    fn default_in(alloc: A) -> Self {
+        Self::new_in(B::zero(), alloc)
     }
 }
 

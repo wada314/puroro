@@ -19,6 +19,7 @@ bitvec = "1"
 bytes = "1"
 puroro = { path = ".." }
 puroro-rt = { path = "../puroro-rt" }
+unmanaged = { version = "0.2.0", features = ["derive"] }
 
 [dev-dependencies]
 http-body = "1"

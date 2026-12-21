@@ -31,6 +31,7 @@ use ::puroro_rt::{
     EncodeCtx, Explicit, FieldDeallocate, FieldEncode, INLINE_CAP, Inline, InlineOrHeap,
     MessageCommon, MessageEncode, MessageMerge, ProtoString, SingularField,
 };
+use ::unmanaged::DefaultIn;
 
 use keep::iter_keep;
 
@@ -73,6 +74,7 @@ macro_rules! drop_fields {
 }
 
 /// Eight explicit strings, SSO layout (presence + heap bit per field).
+#[derive(DefaultIn)]
 pub struct SsoShort<A: Allocator + Clone = Global> {
     _common: MessageCommon<BitArray<[u8; 2], Lsb0>, A>,
     s0: SingularField<ProtoString, Explicit<0>, 1, A, InlineOrHeap<1>>,
@@ -86,6 +88,7 @@ pub struct SsoShort<A: Allocator + Clone = Global> {
 }
 
 /// Same eight strings, always-heap layout (presence bit only).
+#[derive(DefaultIn)]
 pub struct HeapShort<A: Allocator + Clone = Global> {
     _common: MessageCommon<BitArray<[u8; 1], Lsb0>, A>,
     s0: SingularField<ProtoString, Explicit<0>, 1, A, Inline>,
@@ -102,17 +105,7 @@ macro_rules! impl_eight_string_message {
     ($ty:ident) => {
         impl<A: Allocator + Clone> $ty<A> {
             pub fn new_in(alloc: A) -> Self {
-                Self {
-                    _common: MessageCommon::new_in(BitArray::ZERO, alloc.clone()),
-                    s0: SingularField::new_in(alloc.clone()),
-                    s1: SingularField::new_in(alloc.clone()),
-                    s2: SingularField::new_in(alloc.clone()),
-                    s3: SingularField::new_in(alloc.clone()),
-                    s4: SingularField::new_in(alloc.clone()),
-                    s5: SingularField::new_in(alloc.clone()),
-                    s6: SingularField::new_in(alloc.clone()),
-                    s7: SingularField::new_in(alloc),
-                }
+                Self::default_in(alloc)
             }
         }
 
@@ -215,13 +208,6 @@ macro_rules! impl_eight_string_message {
                     }
                 }
                 Ok(())
-            }
-        }
-
-        impl<A: Allocator + Clone> ::unmanaged::DefaultIn<A> for $ty<A> {
-            #[inline]
-            fn default_in(alloc: A) -> Self {
-                Self::new_in(alloc)
             }
         }
 

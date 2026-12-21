@@ -175,7 +175,7 @@ mod tests {
     use crate::fields::wire::numerical::ProtoInt32;
     use crate::message_encode::{EncodeCtx, MessageEncode};
     use crate::message_merge::MessageMerge;
-    use crate::{CloneBound, DeallocateBound, DefaultIn};
+    use crate::{CloneBound, DeallocateBound};
     use ::allocator_api2::alloc::{Allocator, Global};
     use ::bitvec::array::BitArray;
     use ::bitvec::order::Lsb0;
@@ -183,21 +183,15 @@ mod tests {
     use ::protobuf_core::{FieldNumber, Varint};
     use ::puroro::{DecodeBuf, DecodeError, RECURSION_LIMIT, ScopedBuf, WireType};
     use ::std::vec::Vec;
-    use ::unmanaged::DeallocateIn;
+    use ::unmanaged::{DeallocateIn, DefaultIn};
 
     type Bits1 = BitArray<[u8; 1], Lsb0>;
     type TestCommon = MessageCommon<Bits1, Global>;
 
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq, Eq, DefaultIn, DeallocateIn)]
     struct Counts {
         a: i32,
         b: i32,
-    }
-
-    impl<A: Allocator> DefaultIn<A> for Counts {
-        fn default_in(_alloc: A) -> Self {
-            Self { a: 0, b: 0 }
-        }
     }
 
     impl<A: Allocator> DeallocateBound<A> for Counts {
@@ -208,10 +202,6 @@ mod tests {
         fn clone_bound<Cx: MessageBindingMut<A>>(&self, _common: &Cx, _alloc: A) -> Self {
             self.clone()
         }
-    }
-
-    impl<A: Allocator> DeallocateIn<A> for Counts {
-        unsafe fn deallocate_in(self, _alloc: &A) {}
     }
 
     impl MessageEncode for Counts {

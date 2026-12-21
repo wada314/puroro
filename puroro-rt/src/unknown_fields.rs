@@ -17,8 +17,14 @@ use ::unmanaged::{CloneIn, DeallocateIn, DefaultIn, UnmanagedBox, UnmanagedVec};
 /// [`on_unrecognized_tag`](Self::on_unrecognized_tag): reject fails, preserve
 /// and discard succeed. Closed-enum diversion uses only `append_blob_mut`,
 /// so a ZST store drops that value instead of failing decode.
-pub trait UnknownStore<A: Allocator>: Sized {
+pub trait UnknownStore<A: Allocator>: DefaultIn<A> + Sized {
     /// Empty store.
+    ///
+    /// Kept alongside the [`DefaultIn`] supertrait (which lets
+    /// [`Record`](crate::Record) derive `DefaultIn`) so callers such as
+    /// [`MessageCommon::new_in`](crate::MessageCommon::new_in) can build an
+    /// empty store without passing an allocator (matching
+    /// [`UnknownFields`]'s allocator-free `const fn new`).
     fn new() -> Self;
 
     /// Whether this store has no unknown bytes.

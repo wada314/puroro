@@ -15,11 +15,13 @@ use ::puroro_rt::{
     FieldVisitorMut, HasField, Implicit, MessageCommon, ProtoInt32, Record, RecordFields,
     SingularField,
 };
+use ::unmanaged::{CloneIn, DeallocateIn, DefaultIn};
 
 use crate::marker::FIELD_N;
 
 type Bits = BitArray<[u8; 1], Lsb0>;
 
+#[derive(DefaultIn)]
 pub(crate) struct MarkerFields<A: Allocator + Clone = Global> {
     n: SingularField<ProtoInt32, Implicit, { FIELD_N }, A>,
 }
@@ -43,6 +45,7 @@ impl<A: Allocator + Clone> HasField<{ FIELD_N }> for MarkerFields<A> {
     }
 }
 
+#[derive(CloneIn, DefaultIn, DeallocateIn)]
 pub struct Marker<A: Allocator + Clone = Global> {
     pub(crate) record: Record<MarkerFields<A>, A, DiscardUnknowns>,
 }
@@ -55,16 +58,6 @@ impl<A: Allocator + Clone> RecordFields<A> for MarkerFields<A> {
 
     const DEBUG_NAME: &'static str = "Marker";
     const FULL_NAME: &'static str = "example.Marker";
-
-    fn empty_bits() -> Self::Bits {
-        BitArray::ZERO
-    }
-
-    fn new(alloc: A) -> Self {
-        Self {
-            n: SingularField::new_in(alloc),
-        }
-    }
 
     fn clone_fields(
         &self,

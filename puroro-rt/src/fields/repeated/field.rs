@@ -12,6 +12,7 @@ use ::bytes::BufMut;
 use ::puroro::{DecodeBuf, DecodeError, WireType};
 use ::unmanaged::CloneIn;
 use ::unmanaged::DeallocateIn;
+use ::unmanaged::DefaultIn;
 use ::unmanaged::UnmanagedVec;
 use ::unmanaged::vec::VecGuard;
 
@@ -50,6 +51,18 @@ where
             storage: ManuallyDrop::new(UnmanagedVec::new(alloc)),
             _encoding: PhantomData,
         }
+    }
+}
+
+impl<T, E, const FIELD: u32, A> DefaultIn<A> for RepeatedField<T, E, FIELD, A>
+where
+    T: RepeatedElement,
+    E: RepeatedEncoding<T, A>,
+    A: Allocator,
+{
+    #[inline]
+    fn default_in(alloc: A) -> Self {
+        Self::new_in(alloc)
     }
 }
 

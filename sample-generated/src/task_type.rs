@@ -22,6 +22,7 @@ use ::puroro_rt::{
     Open, Packed, ProtoBool, ProtoBytes, ProtoEnum, ProtoInt32, ProtoMessage, ProtoString, Record,
     RecordFields, RepeatedField, SingularField, UnknownFields,
 };
+use ::unmanaged::{CloneIn, DeallocateIn, DefaultIn};
 
 use crate::Address;
 use crate::Point;
@@ -41,6 +42,7 @@ use crate::task::{
 type Bits = BitArray<[u8; 2], Lsb0>;
 
 /// Field slots for `Task`.
+#[derive(DefaultIn)]
 pub(crate) struct TaskFields<A: Allocator + Clone = Global> {
     title: SingularField<
         ProtoString,
@@ -256,6 +258,7 @@ has_task_oneof!(FIELD_WEBHOOK_ID);
 has_task_oneof!(FIELD_POSTAL);
 has_task_oneof!(FIELD_URGENT);
 
+#[derive(CloneIn, DefaultIn, DeallocateIn)]
 pub struct Task<A: Allocator + Clone = Global> {
     pub(crate) record: Record<TaskFields<A>, A, UnknownFields<A>>,
 }
@@ -286,33 +289,6 @@ impl<A: Allocator + Clone> RecordFields<A> for TaskFields<A> {
     const DEBUG_NAME: &'static str = "Task";
     const FULL_NAME: &'static str = "example.Task";
     const MAY_HAVE_REQUIRED: bool = true;
-
-    fn empty_bits() -> Self::Bits {
-        BitArray::ZERO
-    }
-
-    fn new(alloc: A) -> Self {
-        Self {
-            title: SingularField::new_in(alloc.clone()),
-            score: SingularField::new_in(alloc.clone()),
-            max_retries: SingularField::new_in(alloc.clone()),
-            owner_id: SingularField::new_in(alloc.clone()),
-            payload: SingularField::new_in(alloc.clone()),
-            tag_ids: RepeatedField::new_in(alloc.clone()),
-            scores: RepeatedField::new_in(alloc.clone()),
-            labels: RepeatedField::new_in(alloc.clone()),
-            status: SingularField::new_in(alloc.clone()),
-            priority: SingularField::new_in(alloc.clone()),
-            assignee: SingularField::new_in(alloc.clone()),
-            notification: OneofSlot::new_in(alloc.clone()),
-            done: SingularField::new_in(alloc.clone()),
-            flag: SingularField::new_in(alloc.clone()),
-            watchers: RepeatedField::new_in(alloc.clone()),
-            votes: RepeatedField::new_in(alloc.clone()),
-            attributes: MapField::new_in(alloc.clone()),
-            origin: SingularField::new_in(alloc),
-        }
-    }
 
     fn clone_fields(
         &self,

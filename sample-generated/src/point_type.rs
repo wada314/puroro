@@ -17,11 +17,13 @@ use ::puroro_rt::{
     FieldCloneIn, FieldDeallocate, FieldPairVisitor, FieldVisitor, FieldVisitorMut, HasField,
     Implicit, MessageCommon, ProtoInt32, Record, RecordFields, SingularField, UnknownFields,
 };
+use ::unmanaged::{CloneIn, DeallocateIn, DefaultIn};
 
 use crate::point::{FIELD_X, FIELD_Y};
 
 type Bits = BitArray<[u8; 0], Lsb0>;
 
+#[derive(DefaultIn)]
 pub(crate) struct PointFields<A: Allocator + Clone = Global> {
     x: SingularField<ProtoInt32, Implicit, { FIELD_X }, A>,
     y: SingularField<ProtoInt32, Implicit, { FIELD_Y }, A>,
@@ -65,6 +67,7 @@ impl<A: Allocator + Clone> HasField<{ FIELD_Y }> for PointFields<A> {
     }
 }
 
+#[derive(CloneIn, DefaultIn, DeallocateIn)]
 pub struct Point<A: Allocator + Clone = Global> {
     pub(crate) record: Record<PointFields<A>, A, UnknownFields<A>>,
 }
@@ -77,17 +80,6 @@ impl<A: Allocator + Clone> RecordFields<A> for PointFields<A> {
 
     const DEBUG_NAME: &'static str = "Point";
     const FULL_NAME: &'static str = "example.Point";
-
-    fn empty_bits() -> Self::Bits {
-        BitArray::ZERO
-    }
-
-    fn new(alloc: A) -> Self {
-        Self {
-            x: SingularField::new_in(alloc.clone()),
-            y: SingularField::new_in(alloc),
-        }
-    }
 
     fn clone_fields(
         &self,

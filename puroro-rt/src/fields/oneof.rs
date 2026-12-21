@@ -35,6 +35,7 @@ use ::core::fmt::{self, Debug, Formatter, Result as FmtResult};
 use ::puroro::{
     HasDefault, OneofView as OneofViewTrait, OneofViewMut as OneofViewMutTrait, Optional,
 };
+use ::unmanaged::DefaultIn;
 
 /// Install a fresh oneof variant payload.
 pub trait OneofInstall<A: Allocator> {
@@ -167,7 +168,7 @@ pub struct OneofSlot<E> {
 }
 
 impl<E> OneofSlot<E> {
-    /// Creates an empty oneof slot, ignoring `alloc` (codegen uses `new_in` uniformly).
+    /// Creates an empty oneof slot, ignoring `alloc`.
     #[inline]
     pub fn new_in<A: Allocator>(_alloc: A) -> Self {
         Self { value: None }
@@ -254,6 +255,13 @@ where
 impl<E> Default for OneofSlot<E> {
     fn default() -> Self {
         Self { value: None }
+    }
+}
+
+impl<E, A: Allocator> DefaultIn<A> for OneofSlot<E> {
+    #[inline]
+    fn default_in(alloc: A) -> Self {
+        Self::new_in(alloc)
     }
 }
 

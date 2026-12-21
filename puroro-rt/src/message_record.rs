@@ -28,7 +28,7 @@ use crate::{CloneIn, DeallocateIn, DefaultIn};
 use ::allocator_api2::vec::Vec as AllocVec;
 
 /// Field payload of one generated message.
-pub trait RecordFields<A>: Sized
+pub trait RecordFields<A>: DefaultIn<A> + Sized
 where
     A: Allocator + Clone,
 {
@@ -45,13 +45,7 @@ where
     /// `LEGACY_REQUIRED` field (see [`Message::MAY_HAVE_REQUIRED`]).
     const MAY_HAVE_REQUIRED: bool = false;
 
-    /// Empty common bits.
-    fn empty_bits() -> Self::Bits;
-
-    /// Field slots only. [`Record::new_in`] builds the common state.
-    fn new(alloc: A) -> Self;
-
-    /// Replace `dst`'s slots with clones of `self`. `dst` comes from [`RecordFields::new`].
+    /// Replace `dst`'s slots with clones of `self`. `dst` comes from [`DefaultIn::default_in`].
     fn clone_fields(
         &self,
         dst: &mut Self,
@@ -107,6 +101,7 @@ where
 /// `common` and `fields` are visible to the generated crate. [`Self::field`]
 /// binds a field number to `common` for getters. Decode still receives `fields`
 /// and `common` apart. User code should call the generated accessors.
+#[derive(DefaultIn)]
 pub struct Record<F, A, U>
 where
     A: Allocator + Clone,
@@ -163,14 +158,7 @@ where
     /// Empty message using `alloc` for every slot.
     #[inline]
     pub fn new_in(alloc: A) -> Self {
-        Self::build_in(alloc)
-    }
-
-    fn build_in(alloc: A) -> Self {
-        Self {
-            fields: F::new(alloc.clone()),
-            common: MessageCommon::new_in(F::empty_bits(), alloc),
-        }
+        Self::default_in(alloc)
     }
 }
 
@@ -194,7 +182,7 @@ where
     F: RecordFields<A, Unknown = U>,
 {
     fn clone_in(&self, alloc: A) -> Self {
-        let mut dst = Self::build_in(alloc.clone());
+        let mut dst = Self::default_in(alloc.clone());
         self.fields
             .clone_fields(&mut dst.fields, &self.common, &dst.common, alloc.clone());
         let mut old = mem::replace(&mut dst.common, self.common.clone_in(alloc));
@@ -215,18 +203,6 @@ where
     }
 }
 
-impl<F, A, U> DefaultIn<A> for Record<F, A, U>
-where
-    A: Allocator + Clone,
-    U: UnknownStore<A>,
-    F: RecordFields<A, Unknown = U>,
-{
-    #[inline]
-    fn default_in(alloc: A) -> Self {
-        Self::build_in(alloc)
-    }
-}
-
 impl<F, A, U> Default for Record<F, A, U>
 where
     A: Allocator + Clone + Default,
@@ -235,7 +211,7 @@ where
 {
     #[inline]
     fn default() -> Self {
-        Self::build_in(A::default())
+        Self::default_in(A::default())
     }
 }
 
@@ -376,7 +352,7 @@ where
     where
         A: Clone,
     {
-        Self::build_in(alloc)
+        Self::default_in(alloc)
     }
 
     #[inline]
@@ -441,14 +417,18 @@ where
 /// impls on it. The newtype is:
 ///
 /// ```ignore
+/// #[derive(::unmanaged::CloneIn, ::unmanaged::DefaultIn, ::unmanaged::DeallocateIn)]
 /// pub struct Task<A: Allocator + Clone = Global> {
 ///     record: Record<TaskFields<A>, A, UnknownFields<A>>,
 /// }
 /// ```
 ///
-/// `$fields` is the catalog type (`TaskFields`); [`Message::FULL_NAME`] comes
-/// from [`RecordFields::FULL_NAME`] on `$fields<A>` so the protobuf type name
-/// is written once.
+/// `$name` must implement [`CloneIn`] and [`DeallocateIn`] (used by the
+/// `CloneBound` / `DeallocateBound` impls emitted below); generated messages
+/// also derive [`DefaultIn`] per the [`Message`](::puroro::Message)
+/// convention as shown above. `$fields` is the catalog type
+/// (`TaskFields`); [`Message::FULL_NAME`] comes from [`RecordFields::FULL_NAME`]
+/// on `$fields<A>` so the protobuf type name is written once.
 #[macro_export]
 macro_rules! forward_record {
     ($name:ident, $fields:ident) => {
@@ -510,37 +490,6 @@ macro_rules! forward_record {
                 Self {
                     record: ::core::default::Default::default(),
                 }
-            }
-        }
-
-        impl<A: ::allocator_api2::alloc::Allocator + ::core::clone::Clone> $crate::CloneIn<A>
-            for $name<A>
-        {
-            #[inline]
-            fn clone_in(&self, alloc: A) -> Self {
-                Self {
-                    record: $crate::CloneIn::clone_in(&self.record, alloc),
-                }
-            }
-        }
-
-        impl<A: ::allocator_api2::alloc::Allocator + ::core::clone::Clone> $crate::DefaultIn<A>
-            for $name<A>
-        {
-            #[inline]
-            fn default_in(alloc: A) -> Self {
-                Self {
-                    record: $crate::DefaultIn::default_in(alloc),
-                }
-            }
-        }
-
-        impl<A: ::allocator_api2::alloc::Allocator + ::core::clone::Clone> $crate::DeallocateIn<A>
-            for $name<A>
-        {
-            #[inline]
-            unsafe fn deallocate_in(self, alloc: &A) {
-                unsafe { $crate::DeallocateIn::deallocate_in(self.record, alloc) }
             }
         }
 

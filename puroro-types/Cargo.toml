@@ -30,6 +30,7 @@ bitvec = "1"
 bytes = "1"
 puroro = { path = "..", version = "0.15.0" }
 puroro-rt = { path = "../puroro-rt", version = "0.1.0" }
+unmanaged = { version = "0.2.0", features = ["derive"] }
 
 # Host plugin binary for the build script (`CARGO_BIN_FILE_PROTOC_GEN_PURORO`).
 # Requires nightly Cargo `-Z bindeps` (enabled via `.cargo/config.toml`).

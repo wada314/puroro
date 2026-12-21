@@ -19,7 +19,7 @@ bytes = "1"
 criterion = { version = "0.5.1", features = ["html_reports"] }
 protobuf-core = { path = "../protobuf-core", version = "0.6.0" }
 puroro = { path = ".." }
-unmanaged = { path = "../unmanaged", version = "0.1.0" }
+unmanaged = { version = "0.2.0", features = ["derive"] }
 puroro-rt = { path = "../puroro-rt" }
 puroro-sample-generated = { path = "../sample-generated" }
 rand = { version = "0.9", features = ["small_rng"] }

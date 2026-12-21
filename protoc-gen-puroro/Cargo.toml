@@ -41,6 +41,7 @@ bitvec = "1"
 bytes = "1"
 puroro = { path = "..", version = "0.15.0" }
 puroro-rt = { path = "../puroro-rt", version = "0.1.0" }
+unmanaged = "0.2.0"
 # Version captured into generated Cargo.toml when services are emitted (enabled by feature `tonic`).
 tonic = { version = "0.14", default-features = false, optional = true }
 

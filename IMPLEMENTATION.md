@@ -491,7 +491,7 @@ Accessors call `self.record.field::<{FIELD}>()` / `field_mut::<{FIELD}>()`. `Dro
 1. `NameFields<A>` (`pub(crate)`) — catalog members + `OneofSlot` per oneof (plus `_alloc: PhantomData<A>` in plugin output). `Name<A>` is a newtype around `Record<NameFields<A>, A, …>`.
 2. **Module-level** `pub const FIELD_*` / `BIT_*` (usable as `match` patterns). `BIT_*` is baked into each `Explicit<BIT>` / `LegacyRequired<BIT>` / `BitPacked<BIT>` field type; `FIELD` is a struct const generic on the wrapper.
 3. Inherent accessor delegates ([DESIGN.md §4.0](DESIGN.md#40-inherent-accessors-current))
-4. `forward_record!` forwards `Message`, `Clone` / `PartialEq` / `Debug` / `Drop` onto the newtype. The bodies live on `Record`. Field walks ([`RecordFields`](puroro-rt/src/message_record.rs)) are implemented on `NameFields`.
+4. `NameFields<A>` derives `::unmanaged::DefaultIn`, and `Name<A>` derives `::unmanaged::CloneIn`, `::unmanaged::DefaultIn`, and `::unmanaged::DeallocateIn`. `forward_record!` forwards `Message`, `Clone` / `PartialEq` / `Debug` / `Default` onto the newtype (with `Drop` and the other bodies living on `Record`). Field walks ([`RecordFields`](puroro-rt/src/message_record.rs)) are implemented on `NameFields`.
 5. Child modules — nested types and oneof submodules named after the oneof (under the message **companion** module; the struct itself lives in the parent package / enclosing companion — see below)
 
 IR step: `ProtoField → FieldKind → catalog type + const args` — implemented as [`protoc-gen-puroro::field_kind`](protoc-gen-puroro/src/field_kind.rs) (`plan_fields` assigns `FIELD_*` / `BIT_*` and builds [`MessageFieldPlan`](protoc-gen-puroro/src/field_kind/plan.rs)).
@@ -606,7 +606,7 @@ Generated code indexes bits only through `MessageCommonBits` / inherent `Message
 
 ## 11. Constructors & allocator
 
-- **`Task::new_in(alloc)`** — `forward_record!` calls `Record::new_in`, which builds empty common bits and `RecordFields::new`. Heap fields take `alloc.clone()`, and the last field takes `alloc` by move. (Building an empty `unmanaged` container does not allocate, so the clone is only used to decompose an empty `Vec`.)
+- **`Task::new_in(alloc)`** — `forward_record!` calls `Record::new_in`, which calls `Record::default_in` (`#[derive(DefaultIn)]` on `Record` and `NameFields`). Heap fields take `alloc.clone()`, and the last field takes `alloc` by move. (Building an empty `unmanaged` container does not allocate, so the clone is only used to decompose an empty `Vec`.)
 - **`Task::new()`** — `A = Global` only, so `Task::new()` infers. Delegates to `Default`.
 - **`Default`** — `A: Clone + Default` → `new_in(A::default())`.
 
@@ -674,9 +674,11 @@ Nested LEN payloads use `Buf::take(len)` before child `merge_from`.
 
 | Trait | Bounds | Notes |
 |---|---|---|
+| `DefaultIn<A>` | `A: Clone` | `#[derive(::unmanaged::DefaultIn)]` on `Name<A>` and `NameFields<A>`; forwards through `Record::default_in` |
 | `Default` | `A: Clone + Default` | Clears presence; empty heap fields |
+| `DeallocateIn<A>` | `A: Clone` | `#[derive(::unmanaged::DeallocateIn)]` on `Name<A>`; delegates to `Record::deallocate_in`, which runs `Drop` |
 | `Drop` | `A: Clone` | `Record`'s `Drop` walks `RecordFields::visit_mut` ([`FieldDeallocate`](puroro-rt/src/fields/shared/field_deallocate.rs) per child) then frees the unknown store |
-| `Clone` / `CloneIn` | `A: Clone` | Field-wise [`FieldCloneIn::clone_field`](puroro-rt/src/fields/shared/field_inspect.rs); `Clone` clones `MessageCommon.alloc` and delegates |
+| `Clone` / `CloneIn<A>` | `A: Clone` | `#[derive(::unmanaged::CloneIn)]` on `Name<A>` forwards to `Record::clone_in` (field-wise [`FieldCloneIn::clone_field`](puroro-rt/src/fields/shared/field_inspect.rs)); `Clone` clones `MessageCommon.alloc` and delegates |
 | `PartialEq` | `A: Clone` | Semantic getter comparison (not wire bytes); float uses Rust `PartialEq` |
 | `Debug` | `A: Clone` | Field-name `debug_struct` (oneof shown as `notification` → `case`) |
 
@@ -875,9 +877,9 @@ Each inlined child keeps its own unknown-field store. Unknowns decoded inside a 
 
 ### 17.2 String / Bytes inline optimisation
 
-**Status (string / bytes): done.** Singular `string` and `bytes` (IMPLICIT / EXPLICIT / LEGACY_REQUIRED / oneof) default to the shared 3-word SSO slot ([`SsoBuf`](puroro-rt/src/fields/wire/sso_buf.rs) → [`SsoString`](puroro-rt/src/fields/wire/sso_string.rs) / [`SsoBytes`](puroro-rt/src/fields/wire/sso_bytes.rs)) + [`InlineOrHeap`](puroro-rt/src/fields/shared/value_layout.rs). The puroro field options [`(puroro.string_layout)`](proto/puroro/options.proto) and [`(puroro.bytes_layout)`](proto/puroro/options.proto) (`UNSPECIFIED` / unset) use that generator default; `SSO` pins SSO; `HEAP` selects heap [`UnmanagedString`](unmanaged/src/string.rs) / [`UnmanagedVec`](unmanaged/src/vec.rs) via `ProtoString` / `ProtoBytes` + [`Inline`](puroro-rt/src/fields/shared/value_layout.rs) (`PayloadAccess`). Heap `_mut` is `impl DerefMut<Target = puroro::String<A>>` / `impl DerefMut<Target = Vec<u8, A>>`; SSO `_mut` is `impl StringMut<A>` / `impl BytesMut<A>`. This is independent of C++ `FieldOptions.ctype`. Do not reuse `string_layout` on `bytes` fields.
+**Status (string / bytes): done.** Singular `string` and `bytes` (IMPLICIT / EXPLICIT / LEGACY_REQUIRED / oneof) default to the shared 3-word SSO slot ([`SsoBuf`](puroro-rt/src/fields/wire/sso_buf.rs) → [`SsoString`](puroro-rt/src/fields/wire/sso_string.rs) / [`SsoBytes`](puroro-rt/src/fields/wire/sso_bytes.rs)) + [`InlineOrHeap`](puroro-rt/src/fields/shared/value_layout.rs). The puroro field options [`(puroro.string_layout)`](proto/puroro/options.proto) and [`(puroro.bytes_layout)`](proto/puroro/options.proto) (`UNSPECIFIED` / unset) use that generator default; `SSO` pins SSO; `HEAP` selects heap `UnmanagedString` / `UnmanagedVec` via `ProtoString` / `ProtoBytes` + [`Inline`](puroro-rt/src/fields/shared/value_layout.rs) (`PayloadAccess`). Heap `_mut` is `impl DerefMut<Target = puroro::String<A>>` / `impl DerefMut<Target = Vec<u8, A>>`; SSO `_mut` is `impl StringMut<A>` / `impl BytesMut<A>`. This is independent of C++ `FieldOptions.ctype`. Do not reuse `string_layout` on `bytes` fields.
 
-**Layout.** The slot stays **3 words** (same as [`UnmanagedString`](unmanaged/src/string.rs) / [`UnmanagedVec`](unmanaged/src/vec.rs)):
+**Layout.** The slot stays **3 words** (same as `UnmanagedString` / `UnmanagedVec`):
 
 - **heap arm:** `UnmanagedString` or `UnmanagedVec<u8>` (any length, including short/empty — allowed when packed as heap; not an in-slot tag)
 - **inline arm:** `[MaybeUninit<u8>; INLINE_CAP]` + length byte (`INLINE_CAP = 3*usize - 1`, 23 on 64-bit). Length lives in the **last byte** of the slot (`0..=INLINE_CAP`). Only that prefix is initialized; the tail stays uninitialized. Reads go through `InlineBuf::as_bytes` (`assume_init_ref` on the prefix). Do not read the tail as `[u8]`, and do not `assume_init` the whole array
@@ -902,7 +904,7 @@ Each inlined child keeps its own unknown-field store. Unknowns decoded inside a 
   - [`field_emit/lower.rs`](protoc-gen-puroro/src/emit/field_emit/lower.rs): `emit_member`, `singular_mut_style`, and focused `emit_*` / `resolve_*` lowering builders.
 - [`message.rs`](protoc-gen-puroro/src/emit/message.rs): `render_items` orchestrator, plus submodules:
   - [`message/layout.rs`](protoc-gen-puroro/src/emit/message/layout.rs): companion items (`BIT_*`, `FIELD_*`, `defaults`, oneof modules), slot aliases, struct fields, and `HasField` impls.
-  - [`message/record.rs`](protoc-gen-puroro/src/emit/message/record.rs): `RecordFields<A>` trait impl (`new`, `clone_fields`, `visit_*`, `merge_known` including oneof arms).
+  - [`message/record.rs`](protoc-gen-puroro/src/emit/message/record.rs): `RecordFields<A>` trait impl (`clone_fields`, `visit_*`, `merge_known` including oneof arms).
   - [`message/accessors.rs`](protoc-gen-puroro/src/emit/message/accessors.rs): public getter, mutator, setter, and clear accessors.
   - [`message/validate.rs`](protoc-gen-puroro/src/emit/message/validate.rs): `RecordFields::validate` per field family.
 - [`oneof.rs`](protoc-gen-puroro/src/emit/oneof.rs): `render_module_and_exports` orchestrator and private `variant_ref_tys` helper, plus submodules:

@@ -21,12 +21,26 @@ const DEFAULT_CRATE_NAME: &str = "generated";
 struct GeneratedDependency {
     name: &'static str,
     version: &'static str,
+    features: &'static [&'static str],
 }
 
 impl GeneratedDependency {
     /// One `[dependencies]` line, including the trailing newline.
     fn toml_line(&self) -> String {
-        format!("{} = \"{}\"\n", self.name, self.version)
+        if self.features.is_empty() {
+            format!("{} = \"{}\"\n", self.name, self.version)
+        } else {
+            let features = self
+                .features
+                .iter()
+                .map(|f| format!("\"{f}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "{} = {{ version = \"{}\", features = [{features}] }}\n",
+                self.name, self.version
+            )
+        }
     }
 }
 
@@ -36,22 +50,32 @@ const GENERATED_DEPENDENCIES: &[GeneratedDependency] = &[
     GeneratedDependency {
         name: "allocator-api2",
         version: env!("PURORO_GEN_DEP_ALLOCATOR_API2"),
+        features: &[],
     },
     GeneratedDependency {
         name: "bitvec",
         version: env!("PURORO_GEN_DEP_BITVEC"),
+        features: &[],
     },
     GeneratedDependency {
         name: "bytes",
         version: env!("PURORO_GEN_DEP_BYTES"),
+        features: &[],
     },
     GeneratedDependency {
         name: "puroro",
         version: env!("PURORO_GEN_DEP_PURORO"),
+        features: &[],
     },
     GeneratedDependency {
         name: "puroro-rt",
         version: env!("PURORO_GEN_DEP_PURORO_RT"),
+        features: &[],
+    },
+    GeneratedDependency {
+        name: "unmanaged",
+        version: env!("PURORO_GEN_DEP_UNMANAGED"),
+        features: &["derive"],
     },
 ];
 
@@ -627,6 +651,14 @@ mod tests {
         assert_eq!(
             env!("PURORO_GEN_DEP_PURORO_RT"),
             package_version(&root.join("puroro-rt/Cargo.toml"))
+        );
+        let unmanaged_version = env!("PURORO_GEN_DEP_UNMANAGED");
+        assert!(
+            manifest.content.contains(&format!(
+                "unmanaged = {{ version = \"{unmanaged_version}\", features = [\"derive\"] }}"
+            )),
+            "missing unmanaged derive dependency: {}",
+            manifest.content
         );
         let lib = response
             .files
@@ -1338,6 +1370,24 @@ mod tests {
         assert!(
             content.contains("::puroro_rt::forward_record!(Marker, MarkerFields)"),
             "discard still uses the Record shell, which calls skip_field_and_save_in: {content}"
+        );
+        assert!(
+            content.contains("#[derive(::unmanaged::DefaultIn)]"),
+            "fields struct must derive DefaultIn: {content}"
+        );
+        assert!(
+            content.contains(
+                "#[derive(::unmanaged::CloneIn, ::unmanaged::DefaultIn, ::unmanaged::DeallocateIn)]"
+            ),
+            "message struct must derive CloneIn, DefaultIn, and DeallocateIn: {content}"
+        );
+        assert!(
+            !content.contains("fn empty_bits("),
+            "generated RecordFields must not emit empty_bits: {content}"
+        );
+        assert!(
+            !content.contains("fn new("),
+            "generated RecordFields must not emit new: {content}"
         );
     }
 

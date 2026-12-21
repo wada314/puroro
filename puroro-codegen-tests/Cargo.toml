@@ -34,6 +34,7 @@ bytes = "1"
 futures = { version = "0.3", default-features = false, features = ["std"], optional = true }
 puroro = { path = ".." }
 puroro-rt = { path = "../puroro-rt" }
+unmanaged = { version = "0.2.0", features = ["derive"] }
 puroro-rpc = { path = "../puroro-rpc", optional = true }
 tonic = { version = "0.14", optional = true }
 # Loopback `Server` / `Channel` for the grpc_helloworld unary round-trip.

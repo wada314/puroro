@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "puroro-rt", "puroro-benches", "protobuf-core", "protoc-gen-puroro", "puroro-codegen-tests", "puroro-types", "puroro-rpc", "sample-generated", "unmanaged", "archive/address-view-spike"]
+members = [".", "puroro-rt", "puroro-benches", "protobuf-core", "protoc-gen-puroro", "puroro-codegen-tests", "puroro-types", "puroro-rpc", "sample-generated", "archive/address-view-spike"]
 resolver = "2"
 
 [workspace.lints.clippy]
@@ -40,7 +40,10 @@ bytes = "1"
 cached-pair = "0.15.0"
 protobuf-core = { path = "protobuf-core", version = "0.6.0" }
 tonic = { version = "0.14", default-features = false, optional = true }
-unmanaged = { path = "unmanaged", version = "0.1.0" }
+unmanaged = "0.2.0"
+
+[dev-dependencies]
+unmanaged = { version = "0.2.0", features = ["derive"] }
 
 [package.metadata.docs.rs]
 features = ["tonic"]
