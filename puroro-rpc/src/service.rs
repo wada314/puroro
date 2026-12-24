@@ -7,10 +7,8 @@ use crate::request::Request;
 use crate::response::Response;
 use crate::status::{Code, Status};
 use crate::streaming::{
-    Streaming, collect_chunks, drive_bidi, drive_buffered_outcome, drive_client_streaming,
-    drive_server_streaming,
+    Streaming, drive_bidi, drive_client_streaming, drive_server_streaming, drive_unary,
 };
-use crate::unary::call_unary;
 use ::allocator_api2::alloc::Allocator;
 use ::core::future::Future;
 use ::core::pin::Pin;
@@ -128,16 +126,17 @@ where
 
 /// Open-stream unary entry for generated / hand-written routers.
 ///
-/// Collects the request body, awaits the handler, then writes the outcome.
-/// The handler future is not `Send`-bounded (`&Bump` stays on this worker).
-/// An `.await` inside the handler returns `Pending` to the connection task,
-/// so sibling streams on that connection keep being polled. A blocking call
-/// that never `.await`s still occupies the task until it returns.
+/// Reads a single request message via [`Streaming`], awaits the handler, then
+/// writes response headers, framed message, and status directly through
+/// [`ResponseWriter`]. The handler future is not `Send`-bounded (`&Bump` stays
+/// on this worker). An `.await` inside the handler returns `Pending` to the
+/// connection task, so sibling streams on that connection keep being polled. A
+/// blocking call that never `.await`s still occupies the task until it returns.
 pub async fn invoke_unary<'a, AReq, Req, Resp, Fut, H>(
     request_alloc: AReq,
     metadata: Metadata,
     chunks: ByteChunkStream,
-    mut writer: Box<dyn ResponseWriter + 'a>,
+    writer: Box<dyn ResponseWriter + 'a>,
     handler: H,
 ) -> Result<(), Status>
 where
@@ -148,15 +147,7 @@ where
     Fut: Future<Output = Result<Response<Resp>, Status>> + 'a,
     H: FnOnce(Request<Req>) -> Fut + 'a,
 {
-    let body = match collect_chunks(chunks).await {
-        Ok(body) => body,
-        Err(status) => {
-            let _ = writer.send_status(&status);
-            return Err(status);
-        }
-    };
-    let outcome = call_unary(request_alloc, metadata, &body, handler).await;
-    drive_buffered_outcome(outcome, writer).await
+    drive_unary(request_alloc, metadata, chunks, writer, handler).await
 }
 
 /// Open-stream server-streaming entry for generated / hand-written routers.

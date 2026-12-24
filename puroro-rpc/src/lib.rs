@@ -20,9 +20,12 @@
 //! Public entry points are re-exported below. Modules themselves are private.
 //! Start servers via [`Server::new`] or [`Server::builder`].
 
+#![forbid(unsafe_code)]
+
 pub use crate::byte_chunks::{ByteChunkSender, ByteChunkStream, byte_chunk_channel};
 pub use crate::frame::{
     DEFAULT_MAX_DECODING_MESSAGE_SIZE, FrameError, decode_frame, decode_frames, encode_frame,
+    try_encode_frame,
 };
 pub use crate::grpc_write::{ResponseWriteFuture, ResponseWriter};
 pub use crate::metadata::{InvalidMetadata, Metadata};
