@@ -73,12 +73,248 @@ impl Status {
         Self::new(Code::Ok, "")
     }
 
+    /// Creates a status with [`Code::Cancelled`].
+    pub fn cancelled(message: impl Into<String>) -> Self {
+        Self::new(Code::Cancelled, message)
+    }
+
+    /// Creates a status with [`Code::Unknown`].
+    pub fn unknown(message: impl Into<String>) -> Self {
+        Self::new(Code::Unknown, message)
+    }
+
+    /// Creates a status with [`Code::InvalidArgument`].
+    pub fn invalid_argument(message: impl Into<String>) -> Self {
+        Self::new(Code::InvalidArgument, message)
+    }
+
+    /// Creates a status with [`Code::DeadlineExceeded`].
+    pub fn deadline_exceeded(message: impl Into<String>) -> Self {
+        Self::new(Code::DeadlineExceeded, message)
+    }
+
+    /// Creates a status with [`Code::NotFound`].
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(Code::NotFound, message)
+    }
+
+    /// Creates a status with [`Code::AlreadyExists`].
+    pub fn already_exists(message: impl Into<String>) -> Self {
+        Self::new(Code::AlreadyExists, message)
+    }
+
+    /// Creates a status with [`Code::PermissionDenied`].
+    pub fn permission_denied(message: impl Into<String>) -> Self {
+        Self::new(Code::PermissionDenied, message)
+    }
+
+    /// Creates a status with [`Code::ResourceExhausted`].
+    pub fn resource_exhausted(message: impl Into<String>) -> Self {
+        Self::new(Code::ResourceExhausted, message)
+    }
+
+    /// Creates a status with [`Code::FailedPrecondition`].
+    pub fn failed_precondition(message: impl Into<String>) -> Self {
+        Self::new(Code::FailedPrecondition, message)
+    }
+
+    /// Creates a status with [`Code::Aborted`].
+    pub fn aborted(message: impl Into<String>) -> Self {
+        Self::new(Code::Aborted, message)
+    }
+
+    /// Creates a status with [`Code::OutOfRange`].
+    pub fn out_of_range(message: impl Into<String>) -> Self {
+        Self::new(Code::OutOfRange, message)
+    }
+
+    /// Creates a status with [`Code::Unimplemented`].
+    pub fn unimplemented(message: impl Into<String>) -> Self {
+        Self::new(Code::Unimplemented, message)
+    }
+
+    /// Creates a status with [`Code::Internal`].
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new(Code::Internal, message)
+    }
+
+    /// Creates a status with [`Code::Unavailable`].
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self::new(Code::Unavailable, message)
+    }
+
+    /// Creates a status with [`Code::DataLoss`].
+    pub fn data_loss(message: impl Into<String>) -> Self {
+        Self::new(Code::DataLoss, message)
+    }
+
+    /// Creates a status with [`Code::Unauthenticated`].
+    pub fn unauthenticated(message: impl Into<String>) -> Self {
+        Self::new(Code::Unauthenticated, message)
+    }
+
     pub fn code(&self) -> Code {
         self.code
+    }
+
+    /// Returns `true` if the status code is [`Code::Ok`].
+    pub fn is_ok(&self) -> bool {
+        self.code == Code::Ok
     }
 
     /// Text of the `grpc-message` trailer (may be empty).
     pub fn message(&self) -> &str {
         &self.message
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Code, Status};
+    use ::std::string::String;
+
+    // Canonical `google.rpc.Code` spans contiguous discriminants `0..=16`.
+    const MAX_CANONICAL_CODE: i32 = 16;
+    const CANONICAL_CODE_COUNT: usize = (MAX_CANONICAL_CODE + 1) as usize;
+
+    #[test]
+    fn ok_and_is_ok() {
+        let ok = Status::ok();
+        assert_eq!(ok.code(), Code::Ok);
+        assert_eq!(ok.message(), "");
+        assert!(ok.is_ok());
+
+        let explicit_ok = Status::new(Code::Ok, "explicit ok");
+        assert_eq!(explicit_ok.code(), Code::Ok);
+        assert_eq!(explicit_ok.message(), "explicit ok");
+        assert!(explicit_ok.is_ok());
+
+        let non_ok = Status::new(Code::Internal, "");
+        assert_eq!(non_ok.code(), Code::Internal);
+        assert_eq!(non_ok.message(), "");
+        assert!(!non_ok.is_ok());
+    }
+
+    #[test]
+    fn convenience_constructors_str_and_empty_messages() {
+        type StatusCtor = fn(&str) -> Status;
+        // Wrap constructors in closures so they coerce to `for<'a> fn(&'a str) -> Status`.
+        let cases: [(Code, StatusCtor, &str); CANONICAL_CODE_COUNT - 1] = [
+            (Code::Cancelled, |m| Status::cancelled(m), "cancelled"),
+            (Code::Unknown, |m| Status::unknown(m), "unknown"),
+            (
+                Code::InvalidArgument,
+                |m| Status::invalid_argument(m),
+                "invalid argument",
+            ),
+            (
+                Code::DeadlineExceeded,
+                |m| Status::deadline_exceeded(m),
+                "deadline exceeded",
+            ),
+            (Code::NotFound, |m| Status::not_found(m), "not found"),
+            (
+                Code::AlreadyExists,
+                |m| Status::already_exists(m),
+                "already exists",
+            ),
+            (
+                Code::PermissionDenied,
+                |m| Status::permission_denied(m),
+                "permission denied",
+            ),
+            (
+                Code::ResourceExhausted,
+                |m| Status::resource_exhausted(m),
+                "resource exhausted",
+            ),
+            (
+                Code::FailedPrecondition,
+                |m| Status::failed_precondition(m),
+                "failed precondition",
+            ),
+            (Code::Aborted, |m| Status::aborted(m), "aborted"),
+            (
+                Code::OutOfRange,
+                |m| Status::out_of_range(m),
+                "out of range",
+            ),
+            (
+                Code::Unimplemented,
+                |m| Status::unimplemented(m),
+                "unimplemented",
+            ),
+            (Code::Internal, |m| Status::internal(m), "internal"),
+            (Code::Unavailable, |m| Status::unavailable(m), "unavailable"),
+            (Code::DataLoss, |m| Status::data_loss(m), "data loss"),
+            (
+                Code::Unauthenticated,
+                |m| Status::unauthenticated(m),
+                "unauthenticated",
+            ),
+        ];
+
+        let mut seen = [false; CANONICAL_CODE_COUNT];
+        for (expected_code, ctor, msg) in cases {
+            let idx = usize::try_from(expected_code.to_i32()).expect("non-negative code");
+            assert!(!seen[idx], "duplicate code entry: {expected_code:?}");
+            seen[idx] = true;
+
+            let status = ctor(msg);
+            assert_eq!(status.code(), expected_code);
+            assert_eq!(status.message(), msg);
+            assert!(!status.is_ok());
+
+            let owned = String::from(msg);
+            let borrowed = ctor(owned.as_str());
+            assert_eq!(borrowed.code(), expected_code);
+            assert_eq!(borrowed.message(), msg);
+            assert!(!borrowed.is_ok());
+
+            let empty = ctor("");
+            assert_eq!(empty.code(), expected_code);
+            assert_eq!(empty.message(), "");
+            assert!(!empty.is_ok());
+        }
+
+        assert!(!seen[0]);
+        assert!(seen[1..].iter().all(|&present| present));
+    }
+
+    #[test]
+    fn convenience_constructors_accept_owned_string_exhaustively() {
+        assert!(
+            Code::try_from(MAX_CANONICAL_CODE + 1).is_err(),
+            "update MAX_CANONICAL_CODE for new Code variants"
+        );
+
+        for raw in 0..=MAX_CANONICAL_CODE {
+            let code = Code::try_from(raw).expect("canonical gRPC code");
+            let msg = || String::from("owned message");
+            let status = match code {
+                // `Status::ok()` assertions live in `ok_and_is_ok`.
+                Code::Ok => continue,
+                Code::Cancelled => Status::cancelled(msg()),
+                Code::Unknown => Status::unknown(msg()),
+                Code::InvalidArgument => Status::invalid_argument(msg()),
+                Code::DeadlineExceeded => Status::deadline_exceeded(msg()),
+                Code::NotFound => Status::not_found(msg()),
+                Code::AlreadyExists => Status::already_exists(msg()),
+                Code::PermissionDenied => Status::permission_denied(msg()),
+                Code::ResourceExhausted => Status::resource_exhausted(msg()),
+                Code::FailedPrecondition => Status::failed_precondition(msg()),
+                Code::Aborted => Status::aborted(msg()),
+                Code::OutOfRange => Status::out_of_range(msg()),
+                Code::Unimplemented => Status::unimplemented(msg()),
+                Code::Internal => Status::internal(msg()),
+                Code::Unavailable => Status::unavailable(msg()),
+                Code::DataLoss => Status::data_loss(msg()),
+                Code::Unauthenticated => Status::unauthenticated(msg()),
+            };
+
+            assert_eq!(status.code(), code);
+            assert_eq!(status.message(), "owned message");
+            assert!(!status.is_ok());
+        }
     }
 }
