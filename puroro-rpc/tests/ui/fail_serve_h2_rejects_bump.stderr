@@ -17,7 +17,7 @@ note: required because it appears within the type `Bump`
 note: required by a bound in `serve`
   --> src/h2/server.rs
    |
-   | pub async fn serve<AReq, S>(server: Server<AReq, S>, addr: SocketAddr) -> Result<(), Error>
+   | pub async fn serve<P, S>(server: Server<P, S>, addr: SocketAddr) -> Result<(), Error>
    | where
-   |     AReq: Allocator + Clone + Send + Sync + 'static,
-   |                               ^^^^ required by this bound in `serve`
+   |     P: Send + Sync + 'static,
+   |        ^^^^ required by this bound in `serve`

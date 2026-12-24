@@ -1,0 +1,22 @@
+error[E0277]: `RefCell<Vec<Bump>>` cannot be shared between threads safely
+  --> tests/ui/fail_serve_h2_rejects_local_arena_pool.rs:42:22
+   |
+42 |     let _fut = serve(server, addr);
+   |                ----- ^^^^^^ `RefCell<Vec<Bump>>` cannot be shared between threads safely
+   |                |
+   |                required by a bound introduced by this call
+   |
+   = help: within `LocalArenaPool<Bump, fn() -> Bump {Bump::new}, for<'a> fn(&'a mut Bump) {Bump::reset}>`, the trait `Sync` is not implemented for `RefCell<Vec<Bump>>`
+   = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock` instead
+note: required because it appears within the type `LocalArenaPool<Bump, fn() -> Bump {Bump::new}, for<'a> fn(&'a mut Bump) {Bump::reset}>`
+  --> src/alloc_pool.rs
+   |
+   | pub struct LocalArenaPool<T, Init = fn() -> T, Reset = fn(&mut T)> {
+   |            ^^^^^^^^^^^^^^
+note: required by a bound in `serve`
+  --> src/h2/server.rs
+   |
+   | pub async fn serve<P, S>(server: Server<P, S>, addr: SocketAddr) -> Result<(), Error>
+   | where
+   |     P: Send + Sync + 'static,
+   |               ^^^^ required by this bound in `serve`
