@@ -5,19 +5,58 @@
 //! Only [`ModuleNode::children`] are layout-eligible units that a later pass may
 //! turn into `mod name;` + separate files, or inline as `mod name { … }`.
 //!
-//! Origins are non-exclusive: a package segment and a message may contribute to
-//! the same Rust path. Nodes are merged by module name; item-level clashes are
-//! left to `rustc`.
+//! Origins are non-exclusive only for compatible pairs: a package segment and a
+//! message companion may contribute to the same Rust path, and multiple `.proto`
+//! files in the same package merge into one [`ServiceStubContainer`](ModuleOrigin::ServiceStubContainer)
+//! (`tonic` / `rpc`). Incompatible origins (for example, a stub container vs a
+//! package segment or message companion, or duplicate leaf service stub modules)
+//! are rejected with [`Error::Codegen`]. Other item-level clashes are left to
+//! `rustc`.
 
 pub mod layout;
 
 pub(crate) use layout::nested_root_alias;
 
 use crate::descriptor::ProtoFqn;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::proto_ident::{IdentKind, ProtoIdent, RustIdentKind};
-use ::proc_macro2::Ident;
-use ::syn::{Attribute, Item};
+use ::proc_macro2::{Ident, Span};
+use ::syn::{Attribute, Item, parse_quote};
+
+/// Kind of generated gRPC service stub container (`pub mod tonic` / `pub mod rpc`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ServiceStubKind {
+    /// Tonic client/server stubs under `pub mod tonic`.
+    Tonic,
+    /// Allocator-aware `puroro-rpc` stubs under `pub mod rpc`.
+    Rpc,
+}
+
+impl ServiceStubKind {
+    /// Rust parent module name inside the package module.
+    pub const fn module_name(self) -> &'static str {
+        match self {
+            Self::Tonic => "tonic",
+            Self::Rpc => "rpc",
+        }
+    }
+
+    /// Generated-crate Cargo feature name gating this stub family.
+    pub const fn feature_name(self) -> &'static str {
+        match self {
+            Self::Tonic => "tonic",
+            Self::Rpc => "rpc",
+        }
+    }
+
+    /// Human-readable stub backend label for diagnostics.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Tonic => "tonic",
+            Self::Rpc => "puroro-rpc",
+        }
+    }
+}
 
 /// One codegen invocation's logical module tree.
 ///
@@ -35,6 +74,8 @@ pub struct ModuleNode {
     name: Option<Ident>,
     /// Why this module exists. Multiple entries are allowed after merges.
     origins: Vec<ModuleOrigin>,
+    /// Outer attributes (`#[cfg(…)]`, `#[doc = …]`) emitted before `pub mod`.
+    outer_attrs: Vec<Attribute>,
     /// Inner attributes (`#![…]`). On the forest root these become file attrs.
     inner_attrs: Vec<Attribute>,
     /// Items that belong directly in this module (may include private `mod`).
@@ -55,6 +96,151 @@ pub enum ModuleOrigin {
         /// Absolute protobuf FQN (e.g. `.example.Task`).
         proto_fqn: ProtoFqn,
     },
+    /// Container module (`pub mod tonic` / `pub mod rpc`) holding leaf service stubs.
+    ServiceStubContainer {
+        /// Stub backend family owning this container.
+        kind: ServiceStubKind,
+        /// Protobuf package (`""` for the generated crate root).
+        package: String,
+    },
+    /// Leaf service stub module (`{service}_client` / `{service}_server`).
+    ServiceStub {
+        /// Stub backend family owning this leaf module.
+        kind: ServiceStubKind,
+        /// Absolute protobuf FQN (e.g. `.example.Greeter`).
+        service_fqn: ProtoFqn,
+        /// Source `.proto` file path.
+        proto_file: String,
+    },
+}
+
+impl ModuleOrigin {
+    pub(crate) fn describe(&self) -> String {
+        match self {
+            Self::GeneratedRoot => "generated crate root".to_owned(),
+            Self::PackageSegment { package } => format!("protobuf package `{package}`"),
+            Self::Message { proto_fqn } => format!("message `{proto_fqn}` companion module"),
+            Self::ServiceStubContainer { kind, package } => {
+                let label = kind.label();
+                let mod_name = kind.module_name();
+                if package.is_empty() {
+                    format!("{label} stub container (`pub mod {mod_name}`) at the crate root")
+                } else {
+                    format!("{label} stub container (`pub mod {mod_name}`) for package `{package}`")
+                }
+            }
+            Self::ServiceStub {
+                kind,
+                service_fqn,
+                proto_file,
+            } => format!(
+                "{} service `{service_fqn}` (from `{proto_file}`)",
+                kind.label()
+            ),
+        }
+    }
+}
+
+fn origins_compatible(existing: &ModuleOrigin, incoming: &ModuleOrigin) -> bool {
+    match (existing, incoming) {
+        (
+            ModuleOrigin::PackageSegment { .. } | ModuleOrigin::Message { .. },
+            ModuleOrigin::PackageSegment { .. } | ModuleOrigin::Message { .. },
+        ) => true,
+        (
+            ModuleOrigin::ServiceStubContainer {
+                kind: k1,
+                package: p1,
+            },
+            ModuleOrigin::ServiceStubContainer {
+                kind: k2,
+                package: p2,
+            },
+        ) => k1 == k2 && p1 == p2,
+        (ModuleOrigin::GeneratedRoot, ModuleOrigin::GeneratedRoot) => true,
+        _ => false,
+    }
+}
+
+fn check_origin_conflict(
+    mod_name: &str,
+    existing_origins: &[ModuleOrigin],
+    incoming: &ModuleOrigin,
+) -> Result<()> {
+    for existing in existing_origins {
+        if !origins_compatible(existing, incoming) {
+            return Err(Error::Codegen(format!(
+                "module name collision on `{mod_name}`: {} conflicts with {}",
+                existing.describe(),
+                incoming.describe()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Verify that no node in `node`'s subtree holds incompatible origins or invalid stub nesting.
+pub(crate) fn validate_subtree(node: &ModuleNode) -> Result<()> {
+    let mod_name = node
+        .name
+        .as_ref()
+        .map_or_else(|| "<root>".to_owned(), ToString::to_string);
+    for (i, a) in node.origins.iter().enumerate() {
+        for b in &node.origins[i + 1..] {
+            if !origins_compatible(a, b) {
+                return Err(Error::Codegen(format!(
+                    "module name collision on `{mod_name}`: {} conflicts with {}",
+                    a.describe(),
+                    b.describe()
+                )));
+            }
+        }
+    }
+    if let Some(container_kind) = node.service_stub_container_kind() {
+        let expected_name = container_kind.module_name();
+        if !node.name.as_ref().is_some_and(|n| n == expected_name) {
+            return Err(Error::Codegen(format!(
+                "{} stub container must be named `{expected_name}`, found `{mod_name}`",
+                container_kind.label()
+            )));
+        }
+        for child in &node.children {
+            let child_name = child
+                .name
+                .as_ref()
+                .map_or_else(|| "<unnamed>".to_owned(), ToString::to_string);
+            let valid_child = !child.origins.is_empty()
+                && child.origins.iter().all(|origin| {
+                    matches!(
+                        origin,
+                        ModuleOrigin::ServiceStub { kind, .. } if *kind == container_kind
+                    )
+                });
+            if !valid_child {
+                return Err(Error::Codegen(format!(
+                    "child `{child_name}` of `{expected_name}` stub container must be a {} service stub",
+                    container_kind.label()
+                )));
+            }
+        }
+    } else {
+        for child in &node.children {
+            if let Some(stub_origin) = child
+                .origins
+                .iter()
+                .find(|origin| matches!(origin, ModuleOrigin::ServiceStub { .. }))
+            {
+                return Err(Error::Codegen(format!(
+                    "{} must be installed inside a matching service stub container, not `{mod_name}`",
+                    stub_origin.describe()
+                )));
+            }
+        }
+    }
+    for child in &node.children {
+        validate_subtree(child)?;
+    }
+    Ok(())
 }
 
 impl ModuleForest {
@@ -64,6 +250,7 @@ impl ModuleForest {
             root: ModuleNode {
                 name: None,
                 origins: vec![ModuleOrigin::GeneratedRoot],
+                outer_attrs: Vec::new(),
                 inner_attrs: Vec::new(),
                 items: Vec::new(),
                 children: Vec::new(),
@@ -99,10 +286,12 @@ impl ModuleForest {
             so_far.push_str(segment);
             let ident = ProtoIdent::new(IdentKind::PackageSegment, segment)
                 .to_ident(RustIdentKind::Module)?;
-            node = node.get_or_insert_child(ident);
-            node.add_origin(ModuleOrigin::PackageSegment {
-                package: so_far.clone(),
-            });
+            node = node.ensure_child_with_origin(
+                ident,
+                ModuleOrigin::PackageSegment {
+                    package: so_far.clone(),
+                },
+            )?;
         }
         Ok(node)
     }
@@ -120,6 +309,7 @@ impl ModuleNode {
         Self {
             name: Some(name),
             origins: Vec::new(),
+            outer_attrs: Vec::new(),
             inner_attrs: Vec::new(),
             items: Vec::new(),
             children: Vec::new(),
@@ -134,6 +324,10 @@ impl ModuleNode {
         &self.origins
     }
 
+    pub fn outer_attrs(&self) -> &[Attribute] {
+        &self.outer_attrs
+    }
+
     pub fn inner_attrs(&self) -> &[Attribute] {
         &self.inner_attrs
     }
@@ -146,6 +340,14 @@ impl ModuleNode {
         &self.children
     }
 
+    /// Return the [`ServiceStubKind`] if this node is a service stub container.
+    pub fn service_stub_container_kind(&self) -> Option<ServiceStubKind> {
+        self.origins.iter().find_map(|origin| match origin {
+            ModuleOrigin::ServiceStubContainer { kind, .. } => Some(*kind),
+            _ => None,
+        })
+    }
+
     /// Record an origin unless an identical one is already present.
     pub fn add_origin(&mut self, origin: ModuleOrigin) {
         if !self.origins.contains(&origin) {
@@ -153,7 +355,18 @@ impl ModuleNode {
         }
     }
 
+    /// Append outer attributes (`#[…]`) emitted before this module definition.
+    ///
+    /// Callers must pass only [`::syn::AttrStyle::Outer`] attributes; inner
+    /// attributes belong in [`Self::append_inner_attrs`].
+    pub fn append_outer_attrs(&mut self, attrs: impl IntoIterator<Item = Attribute>) {
+        self.outer_attrs.extend(attrs);
+    }
+
     /// Append inner attributes (`#![…]`) to this module.
+    ///
+    /// Callers must pass only [`::syn::AttrStyle::Inner`] attributes; outer
+    /// attributes belong in [`Self::append_outer_attrs`].
     pub fn append_inner_attrs(&mut self, attrs: impl IntoIterator<Item = Attribute>) {
         self.inner_attrs.extend(attrs);
     }
@@ -180,6 +393,130 @@ impl ModuleNode {
         self.children
             .last_mut()
             .expect("child just pushed must exist")
+    }
+
+    /// Get or create a child module and verify `origin` is compatible with any existing origins.
+    pub fn ensure_child_with_origin(
+        &mut self,
+        name: Ident,
+        origin: ModuleOrigin,
+    ) -> Result<&mut ModuleNode> {
+        let key = name.to_string();
+        if let Some(index) = self
+            .children
+            .iter()
+            .position(|child| child.name.as_ref().is_some_and(|n| n == &*key))
+        {
+            check_origin_conflict(&key, self.children[index].origins(), &origin)?;
+            let child = &mut self.children[index];
+            child.add_origin(origin);
+            return Ok(child);
+        }
+        let mut child = Self::new_child(name);
+        child.add_origin(origin);
+        self.children.push(child);
+        Ok(self
+            .children
+            .last_mut()
+            .expect("child just pushed must exist"))
+    }
+
+    /// Get or create the `cfg`-gated `tonic` or `rpc` service stub container module.
+    ///
+    /// Reuses an existing container of the same `kind` and `package` without
+    /// duplicating its `#[cfg(feature = "...")]` attribute, and returns
+    /// [`Error::Codegen`] if an untagged module, package segment, message
+    /// companion, or other incompatible module already occupies that name.
+    pub fn ensure_service_stub_container(
+        &mut self,
+        kind: ServiceStubKind,
+        package: &str,
+    ) -> Result<&mut ModuleNode> {
+        let mod_name = kind.module_name();
+        let feature_lit = kind.feature_name();
+        let origin = ModuleOrigin::ServiceStubContainer {
+            kind,
+            package: package.to_owned(),
+        };
+        if let Some(index) = self
+            .children
+            .iter()
+            .position(|child| child.name.as_ref().is_some_and(|n| n == mod_name))
+        {
+            let existing = &self.children[index];
+            if existing.origins().is_empty() {
+                return Err(Error::Codegen(format!(
+                    "module name collision on `{mod_name}`: existing module `{mod_name}` conflicts with {}",
+                    origin.describe()
+                )));
+            }
+            check_origin_conflict(mod_name, existing.origins(), &origin)?;
+            let child = &mut self.children[index];
+            child.add_origin(origin);
+            return Ok(child);
+        }
+        let mut child = Self::new_child(Ident::new(mod_name, Span::call_site()));
+        child.append_outer_attrs([parse_quote!(#[cfg(feature = #feature_lit)])]);
+        child.add_origin(origin);
+        self.children.push(child);
+        Ok(self
+            .children
+            .last_mut()
+            .expect("child just pushed must exist"))
+    }
+
+    /// Install a leaf service stub module (`{service}_client` / `{service}_server`).
+    ///
+    /// Requires `origin` to be [`ModuleOrigin::ServiceStub`] matching `self`'s
+    /// [`ServiceStubKind`]. Leaf stub modules never merge: any pre-existing
+    /// child with the same Rust module name returns [`Error::Codegen`].
+    pub fn install_service_stub(
+        &mut self,
+        name: Ident,
+        origin: ModuleOrigin,
+        outer_attrs: impl IntoIterator<Item = Attribute>,
+        inner_attrs: impl IntoIterator<Item = Attribute>,
+        items: impl IntoIterator<Item = Item>,
+    ) -> Result<&mut ModuleNode> {
+        let ModuleOrigin::ServiceStub { kind, .. } = &origin else {
+            return Err(Error::Codegen(format!(
+                "cannot install `{name}` as a service stub: expected `ModuleOrigin::ServiceStub`, got {}",
+                origin.describe()
+            )));
+        };
+        if self.service_stub_container_kind() != Some(*kind) {
+            let parent_name = self
+                .name
+                .as_ref()
+                .map_or_else(|| "<root>".to_owned(), ToString::to_string);
+            return Err(Error::Codegen(format!(
+                "cannot install {} on `{parent_name}`: parent must be a `{}` service stub container",
+                origin.describe(),
+                kind.module_name()
+            )));
+        }
+        let key = name.to_string();
+        if let Some(existing) = self
+            .children
+            .iter()
+            .find(|child| child.name.as_ref().is_some_and(|n| n == &*key))
+        {
+            check_origin_conflict(&key, existing.origins(), &origin)?;
+            return Err(Error::Codegen(format!(
+                "module name collision on `{key}`: existing module `{key}` conflicts with {}",
+                origin.describe()
+            )));
+        }
+        let mut child = Self::new_child(name);
+        child.add_origin(origin);
+        child.append_outer_attrs(outer_attrs);
+        child.append_inner_attrs(inner_attrs);
+        child.append_items(items);
+        self.children.push(child);
+        Ok(self
+            .children
+            .last_mut()
+            .expect("child just pushed must exist"))
     }
 
     /// Find a direct child by Rust module name.
@@ -333,5 +670,292 @@ mod tests {
                 "expected error for `{bad}`"
             );
         }
+    }
+
+    #[test]
+    fn service_stub_container_merges_across_calls_without_duplicating_cfg() {
+        for kind in [ServiceStubKind::Tonic, ServiceStubKind::Rpc] {
+            let mut forest = ModuleForest::new();
+            let pkg = forest.ensure_package("example").unwrap();
+            let first = pkg.ensure_service_stub_container(kind, "example").unwrap();
+            first
+                .install_service_stub(
+                    format_ident!("alpha_server"),
+                    ModuleOrigin::ServiceStub {
+                        kind,
+                        service_fqn: ProtoFqn::parse(".example.Alpha"),
+                        proto_file: "alpha.proto".into(),
+                    },
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .unwrap();
+
+            let second = pkg.ensure_service_stub_container(kind, "example").unwrap();
+            second
+                .install_service_stub(
+                    format_ident!("beta_server"),
+                    ModuleOrigin::ServiceStub {
+                        kind,
+                        service_fqn: ProtoFqn::parse(".example.Beta"),
+                        proto_file: "beta.proto".into(),
+                    },
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .unwrap();
+
+            let container = pkg.get_child(kind.module_name()).expect("stub container");
+            assert_eq!(container.outer_attrs().len(), 1);
+            assert_eq!(container.origins().len(), 1);
+            assert_eq!(container.children().len(), 2);
+            assert_eq!(container.service_stub_container_kind(), Some(kind));
+        }
+    }
+
+    #[test]
+    fn service_stub_container_collides_with_package_segment_in_both_orders() {
+        for kind in [ServiceStubKind::Tonic, ServiceStubKind::Rpc] {
+            let mod_name = kind.module_name();
+            for package in ["", "foo"] {
+                let subpkg = if package.is_empty() {
+                    mod_name.to_owned()
+                } else {
+                    format!("{package}.{mod_name}")
+                };
+
+                // Subpackage first, then stub container.
+                let mut forest = ModuleForest::new();
+                forest.ensure_package(&subpkg).unwrap();
+                let parent = forest.ensure_package(package).unwrap();
+                let err = parent
+                    .ensure_service_stub_container(kind, package)
+                    .unwrap_err();
+                let msg = err.to_string();
+                assert!(msg.contains(mod_name), "missing module name: {msg}");
+                assert!(msg.contains(&subpkg), "missing package: {msg}");
+                assert!(msg.contains(kind.label()), "missing stub label: {msg}");
+
+                // Stub container first, then subpackage.
+                let mut forest = ModuleForest::new();
+                let parent = forest.ensure_package(package).unwrap();
+                parent.ensure_service_stub_container(kind, package).unwrap();
+                let err = forest.ensure_package(&subpkg).unwrap_err();
+                let msg = err.to_string();
+                assert!(msg.contains(mod_name), "missing module name: {msg}");
+                assert!(msg.contains(&subpkg), "missing package: {msg}");
+                assert!(msg.contains(kind.label()), "missing stub label: {msg}");
+            }
+        }
+    }
+
+    #[test]
+    fn service_stub_container_collides_with_message_companion_in_both_orders() {
+        for kind in [ServiceStubKind::Tonic, ServiceStubKind::Rpc] {
+            let mod_name = kind.module_name();
+            let msg_type = if mod_name == "tonic" { "Tonic" } else { "Rpc" };
+            for package in ["", "foo"] {
+                let msg_fqn = ProtoFqn::from_package_path(package, &[msg_type]);
+                let msg_origin = ModuleOrigin::Message {
+                    proto_fqn: msg_fqn.clone(),
+                };
+
+                // Message companion first, then stub container.
+                let mut forest = ModuleForest::new();
+                let parent = forest.ensure_package(package).unwrap();
+                parent
+                    .ensure_child_with_origin(format_ident!("{mod_name}"), msg_origin.clone())
+                    .unwrap();
+                let err = parent
+                    .ensure_service_stub_container(kind, package)
+                    .unwrap_err();
+                let msg = err.to_string();
+                assert!(msg.contains(mod_name), "missing module name: {msg}");
+                assert!(
+                    msg.contains(&msg_fqn.to_string()),
+                    "missing message fqn: {msg}"
+                );
+                assert!(msg.contains(kind.label()), "missing stub label: {msg}");
+
+                // Stub container first, then message companion.
+                let mut forest = ModuleForest::new();
+                let parent = forest.ensure_package(package).unwrap();
+                parent.ensure_service_stub_container(kind, package).unwrap();
+                let err = parent
+                    .ensure_child_with_origin(format_ident!("{mod_name}"), msg_origin)
+                    .unwrap_err();
+                let msg = err.to_string();
+                assert!(msg.contains(mod_name), "missing module name: {msg}");
+                assert!(
+                    msg.contains(&msg_fqn.to_string()),
+                    "missing message fqn: {msg}"
+                );
+                assert!(msg.contains(kind.label()), "missing stub label: {msg}");
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_leaf_service_stub_is_rejected() {
+        for kind in [ServiceStubKind::Tonic, ServiceStubKind::Rpc] {
+            let mut forest = ModuleForest::new();
+            let pkg = forest.ensure_package("example").unwrap();
+            let container = pkg.ensure_service_stub_container(kind, "example").unwrap();
+            container
+                .install_service_stub(
+                    format_ident!("foo_bar_server"),
+                    ModuleOrigin::ServiceStub {
+                        kind,
+                        service_fqn: ProtoFqn::parse(".example.FooBar"),
+                        proto_file: "a.proto".into(),
+                    },
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .unwrap();
+
+            let err = container
+                .install_service_stub(
+                    format_ident!("foo_bar_server"),
+                    ModuleOrigin::ServiceStub {
+                        kind,
+                        service_fqn: ProtoFqn::parse(".example.foo_bar"),
+                        proto_file: "b.proto".into(),
+                    },
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.contains("foo_bar_server"), "missing leaf mod: {msg}");
+            assert!(msg.contains(".example.FooBar"), "missing first fqn: {msg}");
+            assert!(
+                msg.contains(".example.foo_bar"),
+                "missing second fqn: {msg}"
+            );
+            assert!(msg.contains("a.proto"), "missing first file: {msg}");
+            assert!(msg.contains("b.proto"), "missing second file: {msg}");
+
+            // Identical origin (e.g. same service name & file) must also be rejected.
+            let dup_err = container
+                .install_service_stub(
+                    format_ident!("foo_bar_server"),
+                    ModuleOrigin::ServiceStub {
+                        kind,
+                        service_fqn: ProtoFqn::parse(".example.FooBar"),
+                        proto_file: "a.proto".into(),
+                    },
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .unwrap_err();
+            assert!(dup_err.to_string().contains("foo_bar_server"));
+        }
+    }
+
+    #[test]
+    fn service_stub_container_rejects_untagged_and_mismatched_package() {
+        for kind in [ServiceStubKind::Tonic, ServiceStubKind::Rpc] {
+            let mod_name = kind.module_name();
+
+            // Pre-existing untagged child created via get_or_insert_child must not be hijacked.
+            let mut forest = ModuleForest::new();
+            let pkg = forest.ensure_package("example").unwrap();
+            let untagged = pkg.get_or_insert_child(format_ident!("{mod_name}"));
+            untagged.append_items([parse_quote! { pub struct Existing; }]);
+            let err = pkg
+                .ensure_service_stub_container(kind, "example")
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(mod_name) && err.contains("existing module"),
+                "{err}"
+            );
+
+            // Merging containers for different package names must fail.
+            let mut forest = ModuleForest::new();
+            let pkg = forest.ensure_package("alpha").unwrap();
+            pkg.ensure_service_stub_container(kind, "alpha").unwrap();
+            let err = pkg
+                .ensure_service_stub_container(kind, "beta")
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("alpha") && err.contains("beta") && err.contains(mod_name),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn install_service_stub_validates_origin_and_parent() {
+        let mut forest = ModuleForest::new();
+        let pkg = forest.ensure_package("example").unwrap();
+
+        // Non-ServiceStub origin rejected.
+        let err = pkg
+            .install_service_stub(
+                format_ident!("bad_stub"),
+                ModuleOrigin::Message {
+                    proto_fqn: ProtoFqn::parse(".example.BadStub"),
+                },
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("expected `ModuleOrigin::ServiceStub`"),
+            "{err}"
+        );
+
+        // Installing directly on a package node (not a container) rejected.
+        let err = pkg
+            .install_service_stub(
+                format_ident!("alpha_server"),
+                ModuleOrigin::ServiceStub {
+                    kind: ServiceStubKind::Tonic,
+                    service_fqn: ProtoFqn::parse(".example.Alpha"),
+                    proto_file: "alpha.proto".into(),
+                },
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("service stub container") && err.contains("example"),
+            "{err}"
+        );
+
+        // Installing an Rpc leaf inside a Tonic container rejected.
+        let tonic_container = pkg
+            .ensure_service_stub_container(ServiceStubKind::Tonic, "example")
+            .unwrap();
+        let err = tonic_container
+            .install_service_stub(
+                format_ident!("alpha_server"),
+                ModuleOrigin::ServiceStub {
+                    kind: ServiceStubKind::Rpc,
+                    service_fqn: ProtoFqn::parse(".example.Alpha"),
+                    proto_file: "alpha.proto".into(),
+                },
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("service stub container") && err.contains("`rpc`"),
+            "{err}"
+        );
     }
 }

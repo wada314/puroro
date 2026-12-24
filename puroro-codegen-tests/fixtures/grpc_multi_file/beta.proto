@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package multifile;
+
+import "alpha.proto";
+
+message BetaRequest {
+  string text = 1;
+}
+
+message BetaReply {
+  string text = 1;
+}
+
+service Beta {
+  rpc Echo(BetaRequest) returns (BetaReply);
+  rpc CrossFile(AlphaRequest) returns (BetaReply);
+}

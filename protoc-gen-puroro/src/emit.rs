@@ -8,14 +8,14 @@
 use crate::descriptor::{ProtoFqn, UnknownFieldsPolicy};
 use crate::error::{Error, Result};
 use crate::module_tree::layout::RESERVED_ROOT_NAMES;
-#[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
-use crate::module_tree::nested_root_alias;
 use crate::module_tree::{ModuleForest, ModuleNode, ModuleOrigin};
+#[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
+use crate::module_tree::{ServiceStubKind, nested_root_alias};
 use crate::resolved::{Enum, File, Message};
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
 #[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
-use ::syn::parse_quote;
+use ::syn::AttrStyle;
 use ::syn::{Attribute, Item};
 
 /// Runtime unknown-field store baked for `policy`.
@@ -121,6 +121,19 @@ struct PreparedEnum {
     items: Vec<Item>,
 }
 
+/// One rendered leaf service stub (`{service}_client` / `{service}_server`)
+/// waiting to be installed into the package's `tonic` or `rpc` container node.
+#[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
+struct PreparedServiceStub {
+    kind: ServiceStubKind,
+    service_fqn: ProtoFqn,
+    proto_file: String,
+    module_name: Ident,
+    outer_attrs: Vec<Attribute>,
+    inner_attrs: Vec<Attribute>,
+    items: Vec<Item>,
+}
+
 /// One `.proto` file, prepared to install into a package module.
 pub(crate) struct PreparedFile {
     /// Protobuf package — e.g. `example.v1`. Empty string is the forest root.
@@ -129,10 +142,10 @@ pub(crate) struct PreparedFile {
     enums: Vec<PreparedEnum>,
     /// File-level messages — e.g. `[PreparedMessage` for `Foo]`.
     messages: Vec<PreparedMessage>,
-    /// cfg-gated `tonic` / `rpc` parent modules (each holding tonic-style
-    /// `{service}_client` / `{service}_server`) plus package-level glob
-    /// re-exports of those nested modules' public names.
-    service_items: Vec<Item>,
+    /// Leaf `{service}_client` / `{service}_server` stubs installed into the
+    /// package's `tonic` / `rpc` container nodes in [`ModuleForest`].
+    #[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
+    service_stubs: Vec<PreparedServiceStub>,
 }
 
 /// Which tonic stub modules to emit for services in a file.
@@ -181,25 +194,25 @@ fn prepare_enum(enumeration: &Enum<'_>) -> Result<PreparedEnum> {
 pub(crate) fn prepare_file<'a>(file: &'a File<'a>, ctx: &EmitContext<'a>) -> Result<PreparedFile> {
     let tonic = ctx.tonic;
     let emit_rpc = ctx.emit_rpc;
-    #[cfg(feature = "tonic")]
-    let mut tonic_inner = Vec::new();
-    #[cfg(feature = "tonic")]
-    let mut tonic_mod_names = Vec::new();
-    #[cfg(feature = "puroro-rpc")]
-    let mut rpc_inner = Vec::new();
-    #[cfg(feature = "puroro-rpc")]
-    let mut rpc_mod_names = Vec::new();
+    #[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
+    let mut service_stubs = Vec::new();
     for service in file.services() {
         #[cfg(feature = "tonic")]
         if let Some(tonic) = tonic {
-            let (items, names) = service::render_service_items(
+            let (items, _names) = service::render_service_items(
                 service,
                 file.package(),
                 tonic.build_client,
                 tonic.build_server,
             )?;
-            tonic_inner.extend(items);
-            tonic_mod_names.extend(names);
+            prepare_service_stubs(
+                ServiceStubKind::Tonic,
+                file.package(),
+                service.name().as_str(),
+                file.name(),
+                items,
+                &mut service_stubs,
+            )?;
         }
         #[cfg(not(feature = "tonic"))]
         if tonic.is_some() {
@@ -213,9 +226,15 @@ pub(crate) fn prepare_file<'a>(file: &'a File<'a>, ctx: &EmitContext<'a>) -> Res
         }
         #[cfg(feature = "puroro-rpc")]
         if emit_rpc {
-            let (items, names) = service_rpc::render_rpc_service_items(service, file.package())?;
-            rpc_inner.extend(items);
-            rpc_mod_names.extend(names);
+            let (items, _names) = service_rpc::render_rpc_service_items(service, file.package())?;
+            prepare_service_stubs(
+                ServiceStubKind::Rpc,
+                file.package(),
+                service.name().as_str(),
+                file.name(),
+                items,
+                &mut service_stubs,
+            )?;
         }
         #[cfg(not(feature = "puroro-rpc"))]
         if emit_rpc {
@@ -229,21 +248,6 @@ pub(crate) fn prepare_file<'a>(file: &'a File<'a>, ctx: &EmitContext<'a>) -> Res
         }
     }
 
-    #[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
-    let mut service_items = Vec::new();
-    #[cfg(not(any(feature = "tonic", feature = "puroro-rpc")))]
-    let service_items = Vec::new();
-    #[cfg(feature = "tonic")]
-    if !tonic_inner.is_empty() {
-        service_items.push(wrap_stub_parent("tonic", "tonic", tonic_inner));
-        service_items.extend(glob_reexports("tonic", &tonic_mod_names, "tonic"));
-    }
-    #[cfg(feature = "puroro-rpc")]
-    if !rpc_inner.is_empty() {
-        service_items.push(wrap_stub_parent("rpc", "rpc", rpc_inner));
-        service_items.extend(glob_reexports("rpc", &rpc_mod_names, "rpc"));
-    }
-
     Ok(PreparedFile {
         package: file.package().to_owned(),
         enums: file.enums().map(prepare_enum).collect::<Result<Vec<_>>>()?,
@@ -251,39 +255,61 @@ pub(crate) fn prepare_file<'a>(file: &'a File<'a>, ctx: &EmitContext<'a>) -> Res
             .messages()
             .map(|m| prepare_message(m, ctx))
             .collect::<Result<Vec<_>>>()?,
-        service_items,
+        #[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
+        service_stubs,
     })
 }
 
 #[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
-fn wrap_stub_parent(feature: &str, module_name: &str, items: Vec<Item>) -> Item {
-    let feature_lit = feature.to_owned();
-    let mod_ident = Ident::new(module_name, ::proc_macro2::Span::call_site());
-    // Bridge package `_root` into this parent so nested `{service}_*` modules
-    // can keep using `nested_root_alias()` (`super::super::_root`).
-    let root = nested_root_alias();
-    parse_quote! {
-        #[cfg(feature = #feature_lit)]
-        pub mod #mod_ident {
-            #root
-            #(#items)*
-        }
-    }
-}
-
-#[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
-fn glob_reexports(parent: &str, nested_mods: &[Ident], feature: &str) -> Vec<Item> {
-    let parent_ident = Ident::new(parent, ::proc_macro2::Span::call_site());
-    let feature_lit = feature.to_owned();
-    nested_mods
-        .iter()
-        .map(|nested| {
-            parse_quote! {
-                #[cfg(feature = #feature_lit)]
-                pub use self::#parent_ident::#nested::*;
+fn prepare_service_stubs(
+    kind: ServiceStubKind,
+    package: &str,
+    service_name: &str,
+    proto_file: &str,
+    rendered_items: Vec<Item>,
+    out: &mut Vec<PreparedServiceStub>,
+) -> Result<()> {
+    let service_fqn = ProtoFqn::from_package_path(package, &[service_name]);
+    for item in rendered_items {
+        let Item::Mod(item_mod) = item else {
+            return Err(Error::internal(format!(
+                "{} service `{service_fqn}` emitted a non-module item",
+                kind.label()
+            )));
+        };
+        let Some((_, body_items)) = item_mod.content else {
+            return Err(Error::internal(format!(
+                "{} service `{service_fqn}` module `{}` has no body",
+                kind.label(),
+                item_mod.ident
+            )));
+        };
+        let mut outer_attrs = Vec::new();
+        let mut inner_attrs = Vec::new();
+        for attr in item_mod.attrs {
+            match attr.style {
+                AttrStyle::Outer => outer_attrs.push(attr),
+                AttrStyle::Inner(_) => inner_attrs.push(attr),
             }
-        })
-        .collect()
+        }
+        // `layout::render_child_mod` inserts `nested_root_alias()` on every child
+        // module, so drop the exact `_root` alias already emitted by service{,_rpc}.rs.
+        let root_alias = nested_root_alias();
+        let items = body_items
+            .into_iter()
+            .filter(|item| item != &root_alias)
+            .collect();
+        out.push(PreparedServiceStub {
+            kind,
+            service_fqn: service_fqn.clone(),
+            proto_file: proto_file.to_owned(),
+            module_name: item_mod.ident,
+            outer_attrs,
+            inner_attrs,
+            items,
+        });
+    }
+    Ok(())
 }
 
 impl ModuleForest {
@@ -302,36 +328,582 @@ impl ModuleForest {
                     )));
                 }
             }
-            package.install_message(message);
+            package.install_message(message)?;
         }
-        package.append_items(prepared.service_items);
+        #[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
+        for stub in prepared.service_stubs {
+            let container = package.ensure_service_stub_container(stub.kind, &prepared.package)?;
+            let origin = ModuleOrigin::ServiceStub {
+                kind: stub.kind,
+                service_fqn: stub.service_fqn,
+                proto_file: stub.proto_file,
+            };
+            container.install_service_stub(
+                stub.module_name,
+                origin,
+                stub.outer_attrs,
+                stub.inner_attrs,
+                stub.items,
+            )?;
+        }
         Ok(())
     }
 }
 
 impl ModuleNode {
-    fn install_message(&mut self, prepared: PreparedMessage) {
+    fn install_message(&mut self, prepared: PreparedMessage) -> Result<()> {
         self.append_items(prepared.type_items);
         if prepared.companion_items.is_empty()
             && prepared.nested_enums.is_empty()
             && prepared.nested.is_empty()
         {
-            return;
+            return Ok(());
         }
-        let companion = self.get_or_insert_child(prepared.module_name);
-        companion.add_origin(ModuleOrigin::Message {
-            proto_fqn: prepared.proto_fqn,
-        });
+        let companion = self.ensure_child_with_origin(
+            prepared.module_name,
+            ModuleOrigin::Message {
+                proto_fqn: prepared.proto_fqn,
+            },
+        )?;
         companion.append_items(prepared.companion_items);
         for nested_enum in prepared.nested_enums {
             companion.install_enum(nested_enum);
         }
         for nested in prepared.nested {
-            companion.install_message(nested);
+            companion.install_message(nested)?;
         }
+        Ok(())
     }
 
     fn install_enum(&mut self, prepared: PreparedEnum) {
         self.append_items(prepared.items);
+    }
+}
+
+#[cfg(all(test, any(feature = "tonic", feature = "puroro-rpc")))]
+mod tests {
+    use crate::descriptor::test_helpers as desc;
+    use crate::descriptor::{CodegenRequest, FieldType, MessageDesc, ProtoFile, ProtoFqn};
+    use crate::generate::generate;
+    use ::quote::ToTokens as _;
+    use ::syn::{Attribute, Item, ItemMod, UseTree, parse_file};
+
+    fn msg_with_field(name: &str) -> MessageDesc {
+        MessageDesc {
+            fields: vec![desc::field("value", 1, FieldType::String)],
+            ..desc::message(name)
+        }
+    }
+
+    fn service_file(
+        file_name: &str,
+        package: &str,
+        req_name: &str,
+        resp_name: &str,
+        service_name: &str,
+        method_name: &str,
+    ) -> ProtoFile {
+        let req_fqn = ProtoFqn::from_package_path(package, &[req_name]);
+        let resp_fqn = ProtoFqn::from_package_path(package, &[resp_name]);
+        ProtoFile {
+            messages: vec![msg_with_field(req_name), msg_with_field(resp_name)],
+            services: vec![desc::service(
+                service_name,
+                vec![desc::method(method_name, req_fqn, resp_fqn)],
+            )],
+            ..desc::proto_file(file_name, package)
+        }
+    }
+
+    fn two_file_same_package_request(package: &str, parameter: Option<&str>) -> CodegenRequest {
+        let mut req = desc::request(vec![
+            service_file(
+                "alpha.proto",
+                package,
+                "AlphaReq",
+                "AlphaResp",
+                "Alpha",
+                "Ping",
+            ),
+            service_file("beta.proto", package, "BetaReq", "BetaResp", "Beta", "Echo"),
+        ]);
+        req.meta.parameter = parameter.map(str::to_owned);
+        req
+    }
+
+    fn lib_rs(req: &CodegenRequest) -> String {
+        let resp = generate(req).expect("codegen should succeed");
+        resp.files
+            .into_iter()
+            .find(|f| f.name == "lib.rs")
+            .expect("lib.rs")
+            .content
+    }
+
+    fn count_mod_root(item_mod: &ItemMod) -> usize {
+        item_mod
+            .content
+            .as_ref()
+            .map(|(_, items)| {
+                items
+                    .iter()
+                    .filter(|item| matches!(item, Item::Mod(m) if m.ident == "_root"))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    fn attr_matches_cfg_feature(attrs: &[Attribute], feature: &str) -> bool {
+        let expected = format!("feature = \"{feature}\"");
+        attrs
+            .iter()
+            .filter(|attr| attr.path().is_ident("cfg"))
+            .any(|attr| attr.meta.to_token_stream().to_string().contains(&expected))
+    }
+
+    fn count_cfg_attrs(attrs: &[Attribute]) -> usize {
+        attrs
+            .iter()
+            .filter(|attr| attr.path().is_ident("cfg"))
+            .count()
+    }
+
+    fn attr_allows_ambiguous_glob_reexports(attrs: &[Attribute]) -> bool {
+        attrs
+            .iter()
+            .filter(|attr| attr.path().is_ident("allow"))
+            .any(|attr| {
+                attr.meta
+                    .to_token_stream()
+                    .to_string()
+                    .contains("ambiguous_glob_reexports")
+            })
+    }
+
+    fn find_mod<'a>(items: &'a [Item], target: &str) -> Option<&'a ItemMod> {
+        items.iter().find_map(|item| match item {
+            Item::Mod(m) if m.ident == target => Some(m),
+            _ => None,
+        })
+    }
+
+    fn assert_container_in_scope(
+        scope_items: &[Item],
+        container_name: &str,
+        expected_leaves: &[&str],
+        content: &str,
+    ) {
+        let containers: Vec<_> = scope_items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Mod(m) if m.ident == container_name => Some(m),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            containers.len(),
+            1,
+            "expected exactly one `pub mod {container_name}` in scope:\n{content}"
+        );
+        let container = containers[0];
+        assert_eq!(
+            count_cfg_attrs(&container.attrs),
+            1,
+            "expected exactly one #[cfg] on `pub mod {container_name}`:\n{content}"
+        );
+        assert!(
+            attr_matches_cfg_feature(&container.attrs, container_name),
+            "expected #[cfg(feature = \"{container_name}\")] on container:\n{content}"
+        );
+        assert_eq!(
+            count_mod_root(container),
+            1,
+            "container _root count:\n{content}"
+        );
+
+        let (_, inner_items) = container.content.as_ref().expect("container body");
+        let leaf_mods: Vec<_> = inner_items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Mod(m) if m.ident != "_root" => Some(m),
+                _ => None,
+            })
+            .collect();
+        let mut actual_leaves: Vec<String> =
+            leaf_mods.iter().map(|m| m.ident.to_string()).collect();
+        actual_leaves.sort();
+        let mut expected_sorted: Vec<String> =
+            expected_leaves.iter().map(|s| (*s).to_owned()).collect();
+        expected_sorted.sort();
+        assert_eq!(
+            actual_leaves, expected_sorted,
+            "unexpected leaf modules under `{container_name}`:\n{content}"
+        );
+        for leaf in leaf_mods {
+            assert_eq!(
+                count_mod_root(leaf),
+                1,
+                "leaf `{}` should have exactly one `mod _root`:\n{content}",
+                leaf.ident
+            );
+        }
+
+        for expected_leaf in expected_leaves {
+            let matching_use = scope_items.iter().find_map(|item| match item {
+                Item::Use(item_use) => {
+                    let UseTree::Path(root_path) = &item_use.tree else {
+                        return None;
+                    };
+                    if root_path.ident != "self" {
+                        return None;
+                    }
+                    let UseTree::Path(parent_path) = root_path.tree.as_ref() else {
+                        return None;
+                    };
+                    if parent_path.ident != container_name {
+                        return None;
+                    }
+                    let UseTree::Path(leaf_path) = parent_path.tree.as_ref() else {
+                        return None;
+                    };
+                    if leaf_path.ident != *expected_leaf {
+                        return None;
+                    }
+                    matches!(leaf_path.tree.as_ref(), UseTree::Glob(_)).then_some(item_use)
+                }
+                _ => None,
+            });
+            let item_use = matching_use.unwrap_or_else(|| {
+                panic!("missing `pub use self::{container_name}::{expected_leaf}::*;`:\n{content}")
+            });
+            assert_eq!(
+                count_cfg_attrs(&item_use.attrs),
+                1,
+                "expected one #[cfg] on glob re-export for `{expected_leaf}`:\n{content}"
+            );
+            assert!(
+                attr_matches_cfg_feature(&item_use.attrs, container_name),
+                "expected #[cfg(feature = \"{container_name}\")] on glob re-export:\n{content}"
+            );
+            assert!(
+                attr_allows_ambiguous_glob_reexports(&item_use.attrs),
+                "missing #[allow(ambiguous_glob_reexports)] on glob for `{expected_leaf}`:\n{content}"
+            );
+        }
+    }
+
+    fn assert_single_container_and_no_dup_root(
+        content: &str,
+        container_name: &str,
+        package: &str,
+        expected_leaves: &[&str],
+    ) {
+        let file = parse_file(content).expect("generated lib.rs must parse");
+        if package.is_empty() {
+            assert_container_in_scope(&file.items, container_name, expected_leaves, content);
+        } else {
+            let mut items = file.items.as_slice();
+            for segment in package.split('.') {
+                let pkg = find_mod(items, segment)
+                    .unwrap_or_else(|| panic!("missing package module `{segment}`:\n{content}"));
+                let (_, inner) = pkg.content.as_ref().expect("package body");
+                items = inner.as_slice();
+            }
+            assert_container_in_scope(items, container_name, expected_leaves, content);
+        }
+    }
+
+    fn enabled_params() -> &'static [(&'static str, &'static str)] {
+        &[
+            #[cfg(feature = "tonic")]
+            ("tonic", "rpc=false"),
+            #[cfg(feature = "puroro-rpc")]
+            ("rpc", "tonic=false,rpc=true"),
+        ]
+    }
+
+    #[test]
+    fn multi_file_same_package_merges_into_single_stub_container() {
+        let expected = ["alpha_client", "alpha_server", "beta_client", "beta_server"];
+        for &(mod_name, param) in enabled_params() {
+            let content = lib_rs(&two_file_same_package_request("shared", Some(param)));
+            assert_single_container_and_no_dup_root(&content, mod_name, "shared", &expected);
+        }
+    }
+
+    #[test]
+    fn multi_file_empty_package_merges_into_single_root_stub_container() {
+        let expected = ["alpha_client", "alpha_server", "beta_client", "beta_server"];
+        for &(mod_name, param) in enabled_params() {
+            let content = lib_rs(&two_file_same_package_request("", Some(param)));
+            assert_single_container_and_no_dup_root(&content, mod_name, "", &expected);
+        }
+    }
+
+    #[cfg(all(feature = "tonic", feature = "puroro-rpc"))]
+    #[test]
+    fn multi_file_same_package_merges_tonic_and_rpc_together() {
+        let expected = ["alpha_client", "alpha_server", "beta_client", "beta_server"];
+        for package in ["", "shared"] {
+            let content = lib_rs(&two_file_same_package_request(package, Some("rpc=true")));
+            assert_single_container_and_no_dup_root(&content, "tonic", package, &expected);
+            assert_single_container_and_no_dup_root(&content, "rpc", package, &expected);
+        }
+    }
+
+    #[cfg(feature = "tonic")]
+    #[test]
+    fn partial_tonic_client_or_server_merges_across_files() {
+        for (param, expected) in [
+            (
+                "tonic_client=false,rpc=false",
+                ["alpha_server", "beta_server"],
+            ),
+            (
+                "tonic_server=false,rpc=false",
+                ["alpha_client", "beta_client"],
+            ),
+        ] {
+            let content = lib_rs(&two_file_same_package_request("shared", Some(param)));
+            assert_single_container_and_no_dup_root(&content, "tonic", "shared", &expected);
+        }
+    }
+
+    #[test]
+    fn stub_container_collides_with_package_segment_in_both_orders() {
+        for &(mod_name, param) in enabled_params() {
+            for base_pkg in ["", "foo"] {
+                let subpkg = if base_pkg.is_empty() {
+                    mod_name.to_owned()
+                } else {
+                    format!("{base_pkg}.{mod_name}")
+                };
+                let pkg_file = ProtoFile {
+                    messages: vec![msg_with_field("Holder")],
+                    ..desc::proto_file("subpkg.proto", &subpkg)
+                };
+                let svc_file = service_file("svc.proto", base_pkg, "Req", "Resp", "Svc", "Call");
+
+                for files in [
+                    vec![pkg_file.clone(), svc_file.clone()],
+                    vec![svc_file, pkg_file],
+                ] {
+                    let mut req = desc::request(files);
+                    req.meta.parameter = Some(param.into());
+                    let err = generate(&req).expect_err("expected package collision");
+                    let msg = err.to_string();
+                    assert!(
+                        msg.contains(mod_name) && msg.contains(&subpkg),
+                        "unexpected collision error for `{subpkg}` ({param}): {msg}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stub_container_collides_with_message_companion_in_both_orders_and_same_file() {
+        for &(mod_name, param) in enabled_params() {
+            let msg_type = if mod_name == "tonic" { "Tonic" } else { "Rpc" };
+            for base_pkg in ["", "foo"] {
+                let msg_fqn = ProtoFqn::from_package_path(base_pkg, &[msg_type]);
+                let msg_file = ProtoFile {
+                    messages: vec![msg_with_field(msg_type)],
+                    ..desc::proto_file("msg.proto", base_pkg)
+                };
+                let svc_file = service_file("svc.proto", base_pkg, "Req", "Resp", "Svc", "Call");
+
+                // Two-file orders.
+                for files in [
+                    vec![msg_file.clone(), svc_file.clone()],
+                    vec![svc_file.clone(), msg_file],
+                ] {
+                    let mut req = desc::request(files);
+                    req.meta.parameter = Some(param.into());
+                    let err = generate(&req).expect_err("expected message companion collision");
+                    let msg = err.to_string();
+                    assert!(
+                        msg.contains(mod_name) && msg.contains(&msg_fqn.to_string()),
+                        "unexpected collision error for `{msg_fqn}` ({param}): {msg}"
+                    );
+                }
+
+                // Single file defining both.
+                let mut combined = svc_file;
+                combined.name = "combined.proto".into();
+                combined.messages.push(msg_with_field(msg_type));
+                let mut req = desc::request(vec![combined]);
+                req.meta.parameter = Some(param.into());
+                let err = generate(&req).expect_err("expected single-file message collision");
+                let msg = err.to_string();
+                assert!(
+                    msg.contains(mod_name) && msg.contains(&msg_fqn.to_string()),
+                    "unexpected single-file collision error for `{msg_fqn}` ({param}): {msg}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn empty_message_with_stub_name_does_not_collide() {
+        let expected = ["svc_client", "svc_server"];
+        for &(mod_name, param) in enabled_params() {
+            let msg_type = if mod_name == "tonic" { "Tonic" } else { "Rpc" };
+            for base_pkg in ["", "foo"] {
+                // Single file.
+                let mut file = service_file("svc.proto", base_pkg, "Req", "Resp", "Svc", "Call");
+                // Empty message has no companion module, so it does not occupy `mod tonic`/`mod rpc`.
+                file.messages.push(desc::message(msg_type));
+                let mut req = desc::request(vec![file]);
+                req.meta.parameter = Some(param.into());
+                let content = lib_rs(&req);
+                assert_single_container_and_no_dup_root(&content, mod_name, base_pkg, &expected);
+                assert!(
+                    content.contains(&format!("pub struct {msg_type}")),
+                    "expected `pub struct {msg_type}` alongside stub container:\n{content}"
+                );
+
+                // Two files in both orders.
+                let msg_file = ProtoFile {
+                    messages: vec![desc::message(msg_type)],
+                    ..desc::proto_file("empty_msg.proto", base_pkg)
+                };
+                let svc_file = service_file("svc.proto", base_pkg, "Req", "Resp", "Svc", "Call");
+                for files in [
+                    vec![msg_file.clone(), svc_file.clone()],
+                    vec![svc_file, msg_file],
+                ] {
+                    let mut req = desc::request(files);
+                    req.meta.parameter = Some(param.into());
+                    let content = lib_rs(&req);
+                    assert_single_container_and_no_dup_root(
+                        &content, mod_name, base_pkg, &expected,
+                    );
+                    assert!(
+                        content.contains(&format!("pub struct {msg_type}")),
+                        "expected `pub struct {msg_type}` in two-file build:\n{content}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn suppressed_stub_family_does_not_collide() {
+        let collision_req = |mod_name: &str, param: &str| {
+            let msg_type = if mod_name == "tonic" { "Tonic" } else { "Rpc" };
+            let mut svc_file = service_file("svc.proto", "foo", "Req", "Resp", "Svc", "Call");
+            svc_file.messages.push(msg_with_field(msg_type));
+            let mut req = desc::request(vec![
+                ProtoFile {
+                    messages: vec![msg_with_field("Holder")],
+                    ..desc::proto_file("subpkg.proto", format!("foo.{mod_name}"))
+                },
+                svc_file,
+            ]);
+            req.meta.parameter = Some(param.into());
+            req
+        };
+
+        // Both families suppressed.
+        for &(mod_name, _param) in enabled_params() {
+            generate(&collision_req(mod_name, "tonic=false,rpc=false"))
+                .expect("fully suppressed stubs must not collide");
+        }
+
+        // Single-family suppression: enabled family still emits without colliding
+        // against the suppressed family's package/message name.
+        #[cfg(feature = "tonic")]
+        {
+            let content = lib_rs(&collision_req("rpc", "rpc=false"));
+            assert_single_container_and_no_dup_root(
+                &content,
+                "tonic",
+                "foo",
+                &["svc_client", "svc_server"],
+            );
+            generate(&collision_req(
+                "tonic",
+                "tonic=true,tonic_client=false,tonic_server=false,rpc=false",
+            ))
+            .expect("tonic with both client and server disabled must not collide");
+        }
+        #[cfg(feature = "puroro-rpc")]
+        {
+            let content = lib_rs(&collision_req("tonic", "tonic=false,rpc=true"));
+            assert_single_container_and_no_dup_root(
+                &content,
+                "rpc",
+                "foo",
+                &["svc_client", "svc_server"],
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_leaf_service_stub_names_return_codegen_error() {
+        for &(_mod_name, param) in enabled_params() {
+            for package in ["", "dup"] {
+                let fqn_a = ProtoFqn::from_package_path(package, &["FooBar"]);
+                let fqn_b = ProtoFqn::from_package_path(package, &["foo_bar"]);
+
+                // Across two files.
+                let mut req = desc::request(vec![
+                    service_file("a.proto", package, "AReq", "AResp", "FooBar", "Call"),
+                    service_file("b.proto", package, "BReq", "BResp", "foo_bar", "Call"),
+                ]);
+                req.meta.parameter = Some(param.into());
+                let err = generate(&req).expect_err("expected cross-file duplicate leaf error");
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("foo_bar_")
+                        && msg.contains(&fqn_a.to_string())
+                        && msg.contains(&fqn_b.to_string())
+                        && msg.contains("a.proto")
+                        && msg.contains("b.proto"),
+                    "unexpected cross-file duplicate error ({param}, pkg=`{package}`): {msg}"
+                );
+
+                // Within a single file.
+                let req_fqn = ProtoFqn::from_package_path(package, &["Req"]);
+                let resp_fqn = ProtoFqn::from_package_path(package, &["Resp"]);
+                let mut single = desc::request(vec![ProtoFile {
+                    messages: vec![msg_with_field("Req"), msg_with_field("Resp")],
+                    services: vec![
+                        desc::service(
+                            "FooBar",
+                            vec![desc::method("Call", req_fqn.clone(), resp_fqn.clone())],
+                        ),
+                        desc::service("foo_bar", vec![desc::method("Call", req_fqn, resp_fqn)]),
+                    ],
+                    ..desc::proto_file("single.proto", package)
+                }]);
+                single.meta.parameter = Some(param.into());
+                let err = generate(&single).expect_err("expected same-file duplicate leaf error");
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("foo_bar_")
+                        && msg.contains(&fqn_a.to_string())
+                        && msg.contains(&fqn_b.to_string())
+                        && msg.contains("single.proto"),
+                    "unexpected same-file duplicate error ({param}, pkg=`{package}`): {msg}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn same_service_name_in_different_packages_succeeds() {
+        let expected = ["greeter_client", "greeter_server"];
+        for &(mod_name, param) in enabled_params() {
+            let mut req = desc::request(vec![
+                service_file("alpha.proto", "alpha", "Req", "Resp", "Greeter", "Call"),
+                service_file("beta.proto", "beta", "Req", "Resp", "Greeter", "Call"),
+            ]);
+            req.meta.parameter = Some(param.into());
+            let content = lib_rs(&req);
+            assert_single_container_and_no_dup_root(&content, mod_name, "alpha", &expected);
+            assert_single_container_and_no_dup_root(&content, mod_name, "beta", &expected);
+        }
     }
 }
