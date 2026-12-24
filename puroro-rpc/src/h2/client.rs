@@ -51,9 +51,7 @@ impl Channel {
         let tcp = TcpStream::connect((host, port)).await?;
         let (sender, conn) = h2_client::handshake(tcp).await?;
         ::tokio::spawn(async move {
-            if let Err(e) = conn.await {
-                ::std::eprintln!("puroro-rpc h2 client connection error: {e}");
-            }
+            let _ = conn.await;
         });
         Ok(Self {
             sender,

@@ -6,6 +6,7 @@
 //!
 //! - [`serve`] / [`serve_connection`]: accept HTTP/2 streams and drive
 //! - [`Channel`]: dial + unary / server-streaming / client-streaming / bidi
+//! - [`BidiSender`] / [`BidiResponse`]: `!Send`-request-friendly bidi handles
 //!
 //! Concurrent stream body feeding for the in-task (`!Send`) path lives in
 //! `conn_mux`.
@@ -18,6 +19,7 @@ mod flow;
 mod server;
 mod writer;
 
+pub use call::{BidiResponse, BidiSender};
 pub use client::Channel;
 pub use error::Error;
 pub use server::{serve, serve_connection};

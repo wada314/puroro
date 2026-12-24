@@ -628,3 +628,438 @@ async fn loopback_bidi_client_bump_response() {
 
     ::tokio::join!(server_task, client_task);
 }
+
+fn point_in(bump: &::bumpalo::Bump, x: i32, y: i32) -> Point<&::bumpalo::Bump> {
+    let mut message = Point::new_in(bump);
+    *message.x_mut() = x;
+    *message.y_mut() = y;
+    message
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn open_bidi_bump_requests_with_reset_and_bump_response() {
+    use ::bumpalo::Bump;
+
+    let (listener, addr) = bind_loopback().await;
+    let (drained_tx, drained_rx) = oneshot::channel();
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(BidiService {
+            plan: ResponsePlan::EchoUntilRequestEnds,
+            drained: Mutex::new(Some(drained_tx)),
+        })
+        .build();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        h2::serve_connection(&server, tcp)
+            .await
+            .expect("serve conn");
+    };
+
+    let client_task = async move {
+        let client = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let mut req_bump = Bump::new();
+        let resp_bump = Bump::new();
+
+        let (mut tx, resp) = client
+            .open_bidi::<Point<&Bump>>(BIDI_PATH, Metadata::new(), &resp_bump)
+            .await
+            .expect("open_bidi");
+        let mut inbound = resp.await.expect("headers").into_body();
+
+        let first = timeout(STEP_TIMEOUT, inbound.next())
+            .await
+            .expect("hello timeout")
+            .expect("hello")
+            .expect("ok");
+        assert_eq!((first.x(), first.y()), ECHO_HELLO);
+
+        for i in 1..=5 {
+            let req = point_in(&req_bump, i, i + 10);
+            tx.send(&req).await.expect("send");
+            drop(req);
+            req_bump.reset();
+
+            let echoed = timeout(STEP_TIMEOUT, inbound.next())
+                .await
+                .expect("echo timeout")
+                .expect("echo")
+                .expect("ok");
+            assert_eq!((echoed.x(), echoed.y()), (i * 10, (i + 10) * 10));
+        }
+
+        tx.close().await.expect("close");
+        assert!(
+            timeout(STEP_TIMEOUT, inbound.next())
+                .await
+                .expect("end timeout")
+                .is_none()
+        );
+        timeout(STEP_TIMEOUT, drained_rx)
+            .await
+            .expect("drain timeout")
+            .expect("drain dropped");
+        drop(inbound);
+        drop(client);
+    };
+
+    ::tokio::join!(server_task, client_task);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn open_bidi_client_speaks_first_before_response_headers() {
+    use ::bumpalo::Bump;
+
+    struct ClientFirstBidiService;
+
+    impl Service<Global> for ClientFirstBidiService {
+        fn handles_path(&self, path: &str) -> bool {
+            path == BIDI_PATH
+        }
+
+        async fn call<'a>(
+            &'a self,
+            path: &'a str,
+            request_alloc: Global,
+            metadata: Metadata,
+            chunks: ByteChunkStream,
+            writer: Box<dyn ResponseWriter + 'a>,
+        ) -> Result<(), Status>
+        where
+            Global: 'a,
+        {
+            if path != BIDI_PATH {
+                return invoke_unimplemented(path, writer).await;
+            }
+            invoke_bidi::<_, Point<_>, Point<_>, _, _, _>(
+                request_alloc,
+                metadata,
+                chunks,
+                writer,
+                |request| async move {
+                    let mut inbound = request.into_body();
+                    // Wait for the first request message BEFORE returning response headers.
+                    let first =
+                        inbound.next().await.transpose()?.ok_or_else(|| {
+                            Status::new(Code::InvalidArgument, "missing first msg")
+                        })?;
+                    let first_reply = point(first.x() * 10, first.y() * 10);
+                    let (tx, rx) = mpsc::unbounded::<Result<Point<Global>, Status>>();
+                    tx.unbounded_send(Ok(first_reply)).expect("first reply");
+                    ::tokio::spawn(async move {
+                        while let Some(item) = inbound.next().await {
+                            match item {
+                                Ok(msg) => {
+                                    let reply = point(msg.x() * 10, msg.y() * 10);
+                                    if tx.unbounded_send(Ok(reply)).is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(status) => {
+                                    let _ = tx.unbounded_send(Err(status));
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                    Ok(Response::new(rx))
+                },
+            )
+            .await
+        }
+    }
+
+    let (listener, addr) = bind_loopback().await;
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(ClientFirstBidiService)
+        .build();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        h2::serve_connection(&server, tcp)
+            .await
+            .expect("serve conn");
+    };
+
+    let client_task = async move {
+        let client = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let mut req_bump = Bump::new();
+        let resp_bump = Bump::new();
+
+        let (mut tx, resp) = client
+            .open_bidi::<Point<&Bump>>(BIDI_PATH, Metadata::new(), &resp_bump)
+            .await
+            .expect("open_bidi");
+
+        let first_req = point_in(&req_bump, 3, 5);
+        tx.send(&first_req).await.expect("send first");
+        drop(first_req);
+        req_bump.reset();
+
+        let mut inbound = timeout(STEP_TIMEOUT, resp)
+            .await
+            .expect("headers timeout")
+            .expect("headers")
+            .into_body();
+        let first_reply = timeout(STEP_TIMEOUT, inbound.next())
+            .await
+            .expect("first reply timeout")
+            .expect("first reply")
+            .expect("ok");
+        assert_eq!((first_reply.x(), first_reply.y()), (30, 50));
+
+        let second_req = point_in(&req_bump, 7, 8);
+        tx.send(&second_req).await.expect("send second");
+        drop(second_req);
+        req_bump.reset();
+        tx.close().await.expect("close");
+
+        let second_reply = timeout(STEP_TIMEOUT, inbound.next())
+            .await
+            .expect("second reply timeout")
+            .expect("second reply")
+            .expect("ok");
+        assert_eq!((second_reply.x(), second_reply.y()), (70, 80));
+        assert!(
+            timeout(STEP_TIMEOUT, inbound.next())
+                .await
+                .expect("end timeout")
+                .is_none()
+        );
+        drop(inbound);
+        drop(client);
+    };
+
+    ::tokio::join!(server_task, client_task);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn open_bidi_early_server_ok_and_error_while_sender_held() {
+    use ::bumpalo::Bump;
+
+    // Case A: OK half-close while `BidiSender` is still held (using `.response()`).
+    {
+        let (listener, addr) = bind_loopback().await;
+        let (drained_tx, drained_rx) = oneshot::channel();
+        let server = Server::builder()
+            .request_allocator(Global)
+            .add_service(BidiService {
+                plan: ResponsePlan::OkAfterHello,
+                drained: Mutex::new(Some(drained_tx)),
+            })
+            .build();
+
+        let server_task = async move {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            h2::serve_connection(&server, tcp)
+                .await
+                .expect("serve conn");
+        };
+
+        let client_task = async move {
+            let client = Channel::connect(format!("http://{addr}"))
+                .await
+                .expect("connect");
+            let resp_bump = Bump::new();
+            let (tx, resp) = client
+                .open_bidi::<Point<&Bump>>(BIDI_PATH, Metadata::new(), &resp_bump)
+                .await
+                .expect("open_bidi");
+            let mut inbound = timeout(STEP_TIMEOUT, resp.response())
+                .await
+                .expect("headers timeout")
+                .expect("headers")
+                .into_body();
+            let hello = timeout(STEP_TIMEOUT, inbound.next())
+                .await
+                .expect("hello timeout")
+                .expect("hello")
+                .expect("ok");
+            assert_eq!((hello.x(), hello.y()), OK_HELLO);
+            assert!(
+                timeout(STEP_TIMEOUT, inbound.next())
+                    .await
+                    .expect("end timeout")
+                    .is_none()
+            );
+            drop(tx);
+            timeout(STEP_TIMEOUT, drained_rx)
+                .await
+                .expect("drain timeout")
+                .expect("drain dropped");
+            drop(inbound);
+            drop(client);
+        };
+
+        ::tokio::join!(server_task, client_task);
+    }
+
+    // Case B: Non-OK status after hello while `BidiSender` is still held.
+    {
+        let (listener, addr) = bind_loopback().await;
+        let (drained_tx, drained_rx) = oneshot::channel();
+        let server = Server::builder()
+            .request_allocator(Global)
+            .add_service(BidiService {
+                plan: ResponsePlan::StatusAfterHello,
+                drained: Mutex::new(Some(drained_tx)),
+            })
+            .build();
+
+        let server_task = async move {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            h2::serve_connection(&server, tcp)
+                .await
+                .expect("serve conn");
+        };
+
+        let client_task = async move {
+            let client = Channel::connect(format!("http://{addr}"))
+                .await
+                .expect("connect");
+            let resp_bump = Bump::new();
+            let (tx, resp) = client
+                .open_bidi::<Point<&Bump>>(BIDI_PATH, Metadata::new(), &resp_bump)
+                .await
+                .expect("open_bidi");
+            let mut inbound = timeout(STEP_TIMEOUT, resp)
+                .await
+                .expect("headers timeout")
+                .expect("headers")
+                .into_body();
+            let hello = timeout(STEP_TIMEOUT, inbound.next())
+                .await
+                .expect("hello timeout")
+                .expect("hello")
+                .expect("ok");
+            assert_eq!((hello.x(), hello.y()), FAIL_HELLO);
+            let status = timeout(STEP_TIMEOUT, inbound.next())
+                .await
+                .expect("status timeout")
+                .expect("status item")
+                .expect_err("status");
+            assert_eq!(status.code(), Code::Internal);
+            assert!(
+                status.message().contains(FAIL_MESSAGE),
+                "unexpected message: {:?}",
+                status.message()
+            );
+            drop(tx);
+            timeout(STEP_TIMEOUT, drained_rx)
+                .await
+                .expect("drain timeout")
+                .expect("drain dropped");
+            drop(inbound);
+            drop(client);
+        };
+
+        ::tokio::join!(server_task, client_task);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn open_bidi_dropping_response_aborts_sender_and_trailers_only_error() {
+    use ::bumpalo::Bump;
+    use ::h2::server as h2_server;
+    use ::http::{Response as HttpResponse, header};
+    use ::tokio::task::yield_now;
+
+    // Case A: Dropping `BidiResponse` before awaiting aborts `send_task`.
+    {
+        let (listener, addr) = bind_loopback().await;
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let server = async move {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            let mut conn = h2_server::handshake(tcp).await.expect("handshake");
+            if let Some(Ok((_req, _respond))) = conn.accept().await {
+                let _ = release_rx.await;
+            }
+        };
+
+        let client = async move {
+            let client = Channel::connect(format!("http://{addr}"))
+                .await
+                .expect("connect");
+            let req_bump = Bump::new();
+            let resp_bump = Bump::new();
+            let (mut tx, resp) = client
+                .open_bidi::<Point<&Bump>>(BIDI_PATH, Metadata::new(), &resp_bump)
+                .await
+                .expect("open_bidi");
+            drop(resp);
+            yield_now().await;
+            let err = tx
+                .send(&point_in(&req_bump, 1, 2))
+                .await
+                .expect_err("sender should be closed after dropping BidiResponse");
+            assert_eq!(err.code(), Code::Unavailable);
+            let _ = release_tx.send(());
+            drop(client);
+        };
+
+        ::tokio::join!(server, client);
+    }
+
+    // Case B: Trailers-Only non-OK response aborts `send_task` and surfaces status.
+    {
+        let (listener, addr) = bind_loopback().await;
+        let server = async move {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            let mut conn = h2_server::handshake(tcp).await.expect("handshake");
+            if let Some(Ok((req, mut respond))) = conn.accept().await {
+                drop(req);
+                let response = HttpResponse::builder()
+                    .status(200)
+                    .header(header::CONTENT_TYPE, "application/grpc")
+                    .header("grpc-status", "7")
+                    .header("grpc-message", "denied early")
+                    .body(())
+                    .expect("response");
+                respond.send_response(response, true).expect("send");
+            }
+            while let Some(res) = conn.accept().await {
+                if res.is_err() {
+                    break;
+                }
+            }
+        };
+
+        let client = async move {
+            let client = Channel::connect(format!("http://{addr}"))
+                .await
+                .expect("connect");
+            let req_bump = Bump::new();
+            let resp_bump = Bump::new();
+            let (mut tx, resp) = client
+                .open_bidi::<Point<&Bump>>(BIDI_PATH, Metadata::new(), &resp_bump)
+                .await
+                .expect("open_bidi");
+            let err = timeout(STEP_TIMEOUT, resp)
+                .await
+                .expect("headers timeout")
+                .err()
+                .expect("expected Trailers-Only PermissionDenied");
+            assert_eq!(err.code(), Code::PermissionDenied);
+            assert!(
+                err.message().contains("denied early"),
+                "unexpected message: {:?}",
+                err.message()
+            );
+            yield_now().await;
+            let send_err = tx
+                .send(&point_in(&req_bump, 1, 2))
+                .await
+                .expect_err("sender should be closed after Trailers-Only error");
+            assert_eq!(send_err.code(), Code::Unavailable);
+            drop(client);
+        };
+
+        ::tokio::join!(server, client);
+    }
+}
