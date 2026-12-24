@@ -28,6 +28,10 @@ impl Metadata {
 
     /// Inserts a header from string name/value; returns an error if either is
     /// not a valid HTTP header token / value.
+    ///
+    /// Note that `http`'s `HeaderValue::try_from(&str)` accepts obs-text bytes
+    /// (`0x80..=0xFF`, including multi-byte UTF-8), which [`Self::get_str`]
+    /// subsequently returns `None` for.
     pub fn insert_str(&mut self, name: &str, value: &str) -> Result<(), InvalidMetadata> {
         let name = HeaderName::try_from(name).map_err(|_| InvalidMetadata)?;
         let value = HeaderValue::try_from(value).map_err(|_| InvalidMetadata)?;
@@ -44,6 +48,10 @@ impl Metadata {
     /// Appends a header from string name/value without replacing existing
     /// values under the same key; returns an error if either is not a valid
     /// HTTP header token / value.
+    ///
+    /// Note that `http`'s `HeaderValue::try_from(&str)` accepts obs-text bytes
+    /// (`0x80..=0xFF`, including multi-byte UTF-8), which [`Self::get_str`]
+    /// subsequently returns `None` for.
     pub fn append_str(&mut self, name: &str, value: &str) -> Result<(), InvalidMetadata> {
         let name = HeaderName::try_from(name).map_err(|_| InvalidMetadata)?;
         let value = HeaderValue::try_from(value).map_err(|_| InvalidMetadata)?;
@@ -56,20 +64,24 @@ impl Metadata {
     }
 
     /// Returns the first value associated with `name` as a `&str` (same lookup
-    /// as [`Self::get`]), or `None` when absent (or `name` is invalid) or when
-    /// the [`HeaderValue`] contains non-visible-ASCII / non-UTF-8 bytes
-    /// (matching [`HeaderValue::to_str`]).
+    /// as [`Self::get`]), or `None` when absent, when `name` is invalid, or
+    /// when the [`HeaderValue`] contains bytes outside printable ASCII, space
+    /// (`0x20`), and HTAB (`0x09`) (matching [`HeaderValue::to_str`]). In
+    /// particular, valid multi-byte UTF-8 (`0x80..=0xFF`) returns `None` even
+    /// though [`Self::insert_str`] and [`Self::append_str`] accept it.
     pub fn get_str(&self, name: &str) -> Option<&str> {
         self.inner.get(name).and_then(|v| v.to_str().ok())
     }
 
-    /// Removes all values associated with `name` and returns the first removed
-    /// value, if any (matching [`HeaderMap::remove`]).
+    /// Removes all values associated with `name` (or does nothing when `name`
+    /// is invalid) and returns the first removed value, if any (matching
+    /// [`HeaderMap::remove`]).
     pub fn remove(&mut self, name: &str) -> Option<HeaderValue> {
         self.inner.remove(name)
     }
 
-    /// Returns `true` if the map contains at least one value for `name`.
+    /// Returns `true` if the map contains at least one value for `name`, or
+    /// `false` when absent or `name` is invalid.
     pub fn contains_key(&self, name: &str) -> bool {
         self.inner.contains_key(name)
     }
@@ -132,9 +144,11 @@ mod tests {
     fn get_str_valid_case_insensitive_missing_and_invalid_name() {
         let mut md = Metadata::new();
         md.insert_str("x-trace-id", "abc-123").unwrap();
+        md.insert_str("x-whitespace", "a\tb c").unwrap();
 
         assert_eq!(md.get_str("x-trace-id"), Some("abc-123"));
         assert_eq!(md.get_str("X-Trace-Id"), Some("abc-123"));
+        assert_eq!(md.get_str("x-whitespace"), Some("a\tb c"));
         assert_eq!(md.get_str("x-missing"), None);
         assert_eq!(md.get_str(""), None);
         assert_eq!(md.get_str("bad name"), None);
@@ -148,25 +162,43 @@ mod tests {
 
         md.insert(HeaderName::from_static("x-utf8"), non_ascii_utf8.clone());
         md.insert(HeaderName::from_static("x-bin"), non_utf8.clone());
+        // `http::HeaderValue::try_from(&str)` accepts obs-text, while `get_str` rejects it.
+        md.insert_str("x-obs-insert", "café").unwrap();
+        md.append_str("x-obs-append", "café").unwrap();
 
         assert_eq!(md.get("x-utf8"), Some(&non_ascii_utf8));
         assert_eq!(md.get_str("x-utf8"), None);
         assert_eq!(md.get("x-bin"), Some(&non_utf8));
         assert_eq!(md.get_str("x-bin"), None);
+        assert_eq!(md.get("x-obs-insert"), Some(&non_ascii_utf8));
+        assert_eq!(md.get_str("x-obs-insert"), None);
+        assert_eq!(md.get("x-obs-append"), Some(&non_ascii_utf8));
+        assert_eq!(md.get_str("x-obs-append"), None);
 
-        // First value determines `get_str` result even when a later value is valid ASCII.
-        md.append(
-            HeaderName::from_static("x-mixed"),
-            HeaderValue::from_bytes(b"caf\xc3\xa9").unwrap(),
-        );
+        // First value determines `get_str` result in both directions.
+        md.append(HeaderName::from_static("x-mixed"), non_ascii_utf8.clone());
         md.append_str("x-mixed", "ascii").unwrap();
-        assert_eq!(md.len(), 4);
+        md.append_str("x-mixed-ascii-first", "ascii").unwrap();
+        md.append(
+            HeaderName::from_static("x-mixed-ascii-first"),
+            non_ascii_utf8,
+        );
+        assert_eq!(md.len(), 8);
         assert_eq!(md.get_str("x-mixed"), None);
+        assert_eq!(md.get_str("x-mixed-ascii-first"), Some("ascii"));
     }
 
     #[test]
     fn append_and_append_str_preserve_multi_values_and_insert_replaces() {
         let mut md = Metadata::new();
+        fn all_bytes<'a>(md: &'a Metadata, key: &str) -> Vec<&'a [u8]> {
+            md.as_header_map()
+                .get_all(key)
+                .iter()
+                .map(HeaderValue::as_bytes)
+                .collect()
+        }
+
         md.append(
             HeaderName::from_static("x-multi"),
             HeaderValue::from_static("one"),
@@ -177,27 +209,15 @@ mod tests {
         assert!(!md.is_empty());
         assert_eq!(md.len(), 3);
         assert_eq!(md.get_str("x-multi"), Some("one"));
-        let values: Vec<&[u8]> = md
-            .as_header_map()
-            .get_all("x-multi")
-            .iter()
-            .map(HeaderValue::as_bytes)
-            .collect();
         assert_eq!(
-            values,
+            all_bytes(&md, "x-multi"),
             [b"one".as_slice(), b"two".as_slice(), b"three".as_slice()]
         );
 
         md.insert_str("x-multi", "replaced").unwrap();
         assert_eq!(md.len(), 1);
         assert_eq!(md.get_str("x-multi"), Some("replaced"));
-        let replaced_values: Vec<&[u8]> = md
-            .as_header_map()
-            .get_all("x-multi")
-            .iter()
-            .map(HeaderValue::as_bytes)
-            .collect();
-        assert_eq!(replaced_values, [b"replaced".as_slice()]);
+        assert_eq!(all_bytes(&md, "x-multi"), [b"replaced".as_slice()]);
 
         md.append_str("x-multi", "second").unwrap();
         assert_eq!(md.len(), 2);
@@ -219,6 +239,7 @@ mod tests {
 
         assert_eq!(md.remove("x-missing"), None);
         assert_eq!(md.remove(""), None);
+        assert_eq!(md.remove("bad name"), None);
         assert_eq!(md.len(), 3);
 
         let removed_single = md.remove("x-single");
@@ -292,8 +313,19 @@ mod tests {
                 Err(InvalidMetadata),
                 "{value:?}"
             );
+            assert_eq!(
+                md.insert_str("x-new", value),
+                Err(InvalidMetadata),
+                "{value:?}"
+            );
+            assert_eq!(
+                md.append_str("x-new", value),
+                Err(InvalidMetadata),
+                "{value:?}"
+            );
         }
 
+        assert!(!md.contains_key("x-new"));
         assert_eq!(md.len(), 1);
         assert_eq!(md.get_str("x-keep"), Some("value"));
     }
