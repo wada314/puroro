@@ -760,7 +760,7 @@ impl<'a> Service<&'a Bump> for H2SyncService {
                 let req = request.into_body();
                 let reply = make_task(alloc, req.owner_id().get(), req.title().get());
                 self.max_seen_bytes
-                    .fetch_max(alloc.allocated_bytes(), Ordering::Relaxed);
+                    .fetch_max(alloc.allocated_bytes(), Ordering::Release);
                 Ok(Response::new(reply))
             },
         )
@@ -787,11 +787,11 @@ async fn h2_serve_multi_threaded_with_arena_pool() {
     let pool = Arc::new(
         ArenaPool::new(
             move || {
-                inits_c.fetch_add(1, Ordering::Relaxed);
+                inits_c.fetch_add(1, Ordering::Release);
                 Bump::new()
             },
             move |b: &mut Bump| {
-                resets_c.fetch_add(1, Ordering::Relaxed);
+                resets_c.fetch_add(1, Ordering::Release);
                 b.reset();
             },
         )
@@ -810,12 +810,15 @@ async fn h2_serve_multi_threaded_with_arena_pool() {
     });
 
     // Wait briefly until the listener accepts TCP connections.
+    let mut ready = false;
     for _ in 0..50 {
         if TcpStream::connect(addr).await.is_ok() {
+            ready = true;
             break;
         }
         time::sleep(Duration::from_millis(10)).await;
     }
+    assert!(ready, "h2::serve did not start accepting on {addr}");
 
     const CLIENTS: usize = 4;
     const RPCS_PER_CLIENT: usize = 40;
@@ -860,11 +863,17 @@ async fn h2_serve_multi_threaded_with_arena_pool() {
 
     assert!(seen_errors.lock().unwrap().is_empty());
     let total_rpcs = CLIENTS * RPCS_PER_CLIENT;
-    assert_eq!(resets.load(Ordering::Relaxed), total_rpcs);
-    assert!(inits.load(Ordering::Relaxed) <= total_rpcs);
+    assert_eq!(resets.load(Ordering::Acquire), total_rpcs);
+    // Each client issues requests sequentially and leases drop before response
+    // trailers flush, so at most `CLIENTS` arenas are needed concurrently.
+    let init_count = inits.load(Ordering::Acquire);
+    assert!(
+        init_count <= CLIENTS,
+        "expected at most {CLIENTS} arenas for {total_rpcs} RPCs, initialized {init_count}"
+    );
     assert!(pool.idle_len() <= 16);
-    assert!(max_seen_bytes.load(Ordering::Relaxed) >= PAYLOAD_LEN);
-    assert!(max_seen_bytes.load(Ordering::Relaxed) < MAX_EXPECTED_ALLOC_BYTES);
+    assert!(max_seen_bytes.load(Ordering::Acquire) >= PAYLOAD_LEN);
+    assert!(max_seen_bytes.load(Ordering::Acquire) < MAX_EXPECTED_ALLOC_BYTES);
 
     serve_task.abort();
     let _ = serve_task.await;

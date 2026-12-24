@@ -133,6 +133,10 @@ where
 /// wrappers for handlers generic over `AReq`). Used as the unsized service
 /// parameter on [`Server<P, S>`](crate::Server) when configured via
 /// [`ServerBuilder::request_allocator_provider`](crate::ServerBuilder::request_allocator_provider).
+///
+/// [`handles_path`](Self::handles_path) invokes
+/// `<T as Service<F::Alloc<'static>>>::handles_path` so routing never acquires
+/// an allocator lease.
 pub trait DynScopedService<F>
 where
     F: RequestAllocFamily,
