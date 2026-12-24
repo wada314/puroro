@@ -37,7 +37,8 @@ pub trait ResponseWriter {
     }
 
     /// Send already length-prefixed gRPC frame bytes (e.g. from
-    /// `encode_message_frame` or a buffered [`crate::CallOutcome`] body).
+    /// [`crate::encode_frame`], [`crate::try_encode_frame`], or a buffered
+    /// [`crate::CallOutcome`] body).
     fn send_framed_bytes(&mut self, framed: Bytes) -> ResponseWriteFuture<'_>;
 
     /// Send `grpc-status` / `grpc-message` trailers and end the stream.

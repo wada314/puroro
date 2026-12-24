@@ -49,6 +49,17 @@ fn check_frame_payload_len(payload_len: usize) -> Result<u32, Status> {
     })
 }
 
+pub(crate) fn frame_buffer_len(payload_len: usize) -> Result<(u32, usize), Status> {
+    let len = check_frame_payload_len(payload_len)?;
+    let total = HEADER_LEN.checked_add(payload_len).ok_or_else(|| {
+        Status::new(
+            Code::ResourceExhausted,
+            format!("gRPC frame size overflow for payload length {payload_len}"),
+        )
+    })?;
+    Ok((len, total))
+}
+
 /// Appends one uncompressed gRPC data frame around `payload`, returning
 /// [`Code::ResourceExhausted`] if `payload.len()` exceeds `u32::MAX`.
 pub fn try_encode_frame(payload: &[u8], dst: &mut impl BufMut) -> Result<(), Status> {
@@ -73,10 +84,11 @@ pub fn encode_frame(payload: &[u8], dst: &mut impl BufMut) {
 }
 
 /// Frames an already-encoded protobuf payload into a single owned [`Bytes`],
-/// rejecting payloads larger than `u32::MAX` before allocating.
+/// rejecting payloads whose length exceeds `u32::MAX` or overflows `usize`
+/// with the frame header before allocating.
 pub(crate) fn encode_payload_frame(payload: &[u8]) -> Result<Bytes, Status> {
-    let len = check_frame_payload_len(payload.len())?;
-    let mut buf = BytesMut::with_capacity(HEADER_LEN + payload.len());
+    let (len, total) = frame_buffer_len(payload.len())?;
+    let mut buf = BytesMut::with_capacity(total);
     buf.put_u8(0);
     buf.put_u32(len);
     buf.put_slice(payload);
@@ -88,6 +100,11 @@ pub(crate) fn encode_payload_frame(payload: &[u8]) -> Result<Bytes, Status> {
 /// Reserves the 5-byte frame header upfront, encodes via [`Message::encode_in`]
 /// using `msg.allocator()`, checks `u32::try_from` on the payload length, and
 /// patches the big-endian length prefix in place before freezing.
+///
+/// Uses a single allocation with no copy for payloads fitting in
+/// `INITIAL_FRAME_CAPACITY` (59 bytes). Larger messages grow the `BytesMut` in
+/// place without a double traversal because [`Message`] does not expose
+/// `encoded_len`, and the `u32::MAX` guard runs after encoding.
 pub(crate) fn encode_message_frame<M>(msg: &M) -> Result<Bytes, Status>
 where
     M: Message,
@@ -154,7 +171,8 @@ fn decode_next_frame<'a>(src: &mut &'a [u8]) -> Result<&'a [u8], FrameError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        check_frame_payload_len, decode_frame, encode_frame, encode_message_frame, try_encode_frame,
+        check_frame_payload_len, decode_frame, encode_frame, encode_message_frame,
+        encode_payload_frame, frame_buffer_len, try_encode_frame,
     };
     use crate::status::Code;
     use ::bumpalo::Bump;
@@ -215,12 +233,19 @@ mod tests {
     }
 
     #[test]
-    fn try_encode_frame_and_length_guard() {
+    fn try_encode_frame_encode_payload_frame_and_length_guard() {
         let mut buf = Vec::new();
         try_encode_frame(b"hello", &mut buf).expect("small payload");
         let mut expected = Vec::new();
         encode_frame(b"hello", &mut expected);
         assert_eq!(buf, expected);
+
+        let framed = encode_payload_frame(b"hello").expect("payload frame");
+        assert_eq!(&framed[..], expected.as_slice());
+        assert_eq!(decode_frame(&framed).expect("decode payload"), b"hello");
+
+        let empty = encode_payload_frame(b"").expect("empty payload frame");
+        assert_eq!(&empty[..], &[0_u8, 0, 0, 0, 0]);
 
         assert_eq!(
             check_frame_payload_len(u32::MAX as usize).expect("u32::MAX allowed"),
@@ -230,6 +255,18 @@ mod tests {
         #[cfg(target_pointer_width = "64")]
         {
             let err = check_frame_payload_len(u32::MAX as usize + 1).expect_err("overflow");
+            assert_eq!(err.code(), Code::ResourceExhausted);
+            assert_eq!(
+                frame_buffer_len(u32::MAX as usize).expect("u32::MAX fits on 64-bit"),
+                (u32::MAX, super::HEADER_LEN + u32::MAX as usize)
+            );
+            let err = frame_buffer_len(u32::MAX as usize + 1).expect_err("overflow");
+            assert_eq!(err.code(), Code::ResourceExhausted);
+        }
+
+        #[cfg(target_pointer_width = "32")]
+        {
+            let err = frame_buffer_len(u32::MAX as usize).expect_err("header + u32::MAX overflow");
             assert_eq!(err.code(), Code::ResourceExhausted);
         }
     }

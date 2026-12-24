@@ -1,7 +1,8 @@
 //! [`ResponseWriter`] adapter over `h2` [`SendResponse`] / [`SendStream`].
 
 use super::flow::send_data_when_capacity;
-use crate::grpc_write::{ResponseWriteFuture, ResponseWriter};
+use crate::frame::encode_payload_frame;
+use crate::grpc_write::{self, ResponseWriteFuture, ResponseWriter};
 use crate::metadata::Metadata;
 use crate::status::{Code, Status};
 use crate::unary::status_trailers;
@@ -77,6 +78,22 @@ impl ResponseWriter for H2GrpcWriter {
         }
         self.ensure_send(metadata)?;
         Ok(())
+    }
+
+    fn send_message_payload<'a>(
+        &'a mut self,
+        protobuf_payload: &'a [u8],
+    ) -> ResponseWriteFuture<'a> {
+        if self.finished {
+            return grpc_write::ready(Err(Status::new(
+                Code::Internal,
+                "response already finished",
+            )));
+        }
+        match encode_payload_frame(protobuf_payload) {
+            Ok(framed) => self.send_framed_bytes(framed),
+            Err(status) => grpc_write::ready(Err(status)),
+        }
     }
 
     fn send_framed_bytes(&mut self, framed: Bytes) -> ResponseWriteFuture<'_> {

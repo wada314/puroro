@@ -18,7 +18,7 @@ use crate::request::Request;
 use crate::response::Response;
 use crate::status::{Code, Status};
 use ::allocator_api2::alloc::Allocator;
-use ::bytes::BytesMut;
+use ::bytes::{Bytes, BytesMut};
 use ::core::future::{Future, poll_fn};
 use ::core::pin::{Pin, pin};
 use ::core::task::{Context, Poll};
@@ -35,7 +35,7 @@ pub struct BufferedStream<M> {
     inner: vec::IntoIter<M>,
 }
 
-// Neither field is structurally pinned; `poll_next` only advances `Vec::IntoIter`.
+// The `inner` field is not structurally pinned; `poll_next` only advances `Vec::IntoIter`.
 impl<M> Unpin for BufferedStream<M> {}
 
 impl<M> BufferedStream<M> {
@@ -66,6 +66,9 @@ where
     M::Alloc: Clone,
 {
     chunks: ByteChunkStream,
+    /// Unscanned tail of the most recently received chunk, kept so each frame's
+    /// 5-byte header and size limit are checked before buffering its payload.
+    pending: Bytes,
     buf: BytesMut,
     alloc: M::Alloc,
     max_decoding_message_size: usize,
@@ -92,6 +95,7 @@ where
         let max_decoding_message_size = chunks.max_decoding_message_size();
         Self {
             chunks,
+            pending: Bytes::new(),
             buf: BytesMut::new(),
             alloc,
             max_decoding_message_size,
@@ -120,26 +124,82 @@ where
         poll_fn(|cx| self.poll_next_inner(cx)).await.transpose()
     }
 
+    /// Checks that no further frame follows on this stream without allocating
+    /// or decoding `M`. Still enforces compression and size limits on a
+    /// subsequent frame and rejects truncated trailing bytes with
+    /// [`Code::Internal`].
+    async fn reject_extra_frame(&mut self, call_kind: &str) -> Result<(), Status> {
+        match poll_fn(|cx| self.poll_next_frame_inner(cx)).await {
+            None => Ok(()),
+            Some(Err(status)) => Err(status),
+            Some(Ok(_frame)) => Err(Status::new(
+                Code::Unimplemented,
+                format!("{call_kind} call received more than one request message"),
+            )),
+        }
+    }
+
     fn poll_next_inner(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<M, Status>>> {
+        match self.poll_next_frame_inner(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Ready(Some(Err(status))) => Poll::Ready(Some(Err(status))),
+            Poll::Ready(Some(Ok(frame))) => match self.decode_frame_payload(&frame[HEADER_LEN..]) {
+                Ok(msg) => Poll::Ready(Some(Ok(msg))),
+                Err(status) => {
+                    self.done = true;
+                    Poll::Ready(Some(Err(status)))
+                }
+            },
+        }
+    }
+
+    fn poll_next_frame_inner(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<BytesMut, Status>>> {
         if self.done {
             return Poll::Ready(None);
         }
         loop {
-            match self.decode_one() {
-                Ok(Some(msg)) => return Poll::Ready(Some(Ok(msg))),
-                Ok(None) => {}
-                Err(status) => {
-                    self.done = true;
-                    return Poll::Ready(Some(Err(status)));
+            if !self.buf.is_empty() {
+                match self.inspect_header() {
+                    Ok(Some(total)) if self.buf.len() >= total => {
+                        return Poll::Ready(Some(Ok(self.buf.split_to(total))));
+                    }
+                    Ok(Some(total)) if !self.pending.is_empty() => {
+                        let need = total - self.buf.len();
+                        let take = self.pending.len().min(need);
+                        self.buf.extend_from_slice(&self.pending.split_to(take));
+                        continue;
+                    }
+                    Ok(None) if !self.pending.is_empty() => {
+                        let take = self.pending.len().min(HEADER_LEN - self.buf.len());
+                        self.buf.extend_from_slice(&self.pending.split_to(take));
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(status) => {
+                        self.done = true;
+                        self.pending.clear();
+                        return Poll::Ready(Some(Err(status)));
+                    }
                 }
+            } else if !self.pending.is_empty() {
+                let take = self.pending.len().min(HEADER_LEN);
+                self.buf.extend_from_slice(&self.pending.split_to(take));
+                continue;
             }
 
             match Pin::new(&mut self.chunks).poll_next(cx) {
                 Poll::Ready(Some(Ok(chunk))) => {
-                    self.buf.extend_from_slice(&chunk);
+                    if !chunk.is_empty() {
+                        self.pending = chunk;
+                    }
                 }
                 Poll::Ready(Some(Err(status))) => {
                     self.done = true;
+                    self.pending.clear();
                     return Poll::Ready(Some(Err(status)));
                 }
                 Poll::Ready(None) => {
@@ -157,13 +217,14 @@ where
         }
     }
 
-    fn decode_one(&mut self) -> Result<Option<M>, Status> {
+    /// Validates the partially or fully buffered 5-byte frame header and
+    /// returns `Ok(Some(HEADER_LEN + len))` once all 5 bytes are present.
+    fn inspect_header(&self) -> Result<Option<usize>, Status> {
+        if self.buf[0] != 0 {
+            return Err(Status::from(FrameError::CompressedNotSupported));
+        }
         if self.buf.len() < HEADER_LEN {
             return Ok(None);
-        }
-        let compressed = self.buf[0];
-        if compressed != 0 {
-            return Err(Status::from(FrameError::CompressedNotSupported));
         }
         let len = u32::from_be_bytes(self.buf[1..5].try_into().expect("4 bytes")) as usize;
         if len > self.max_decoding_message_size {
@@ -175,20 +236,13 @@ where
                 ),
             ));
         }
-        let Some(total) = HEADER_LEN.checked_add(len) else {
-            return Err(Status::new(
-                Code::ResourceExhausted,
-                format!(
-                    "gRPC message length {len} exceeds maximum {}",
-                    self.max_decoding_message_size
-                ),
-            ));
-        };
-        if self.buf.len() < total {
-            return Ok(None);
-        }
-        let frame = self.buf.split_to(total);
-        let payload = &frame[HEADER_LEN..];
+        let total = HEADER_LEN
+            .checked_add(len)
+            .ok_or_else(|| Status::new(Code::ResourceExhausted, "gRPC frame size overflow"))?;
+        Ok(Some(total))
+    }
+
+    fn decode_frame_payload(&self, payload: &[u8]) -> Result<M, Status> {
         let mut msg = M::new_in(self.alloc.clone());
         msg.merge_from(&mut &payload[..])
             .map_err(|e| Status::new(Code::Internal, e.to_string()))?;
@@ -196,7 +250,7 @@ where
             msg.validate()
                 .map_err(|e| Status::new(Code::Internal, e.to_string()))?;
         }
-        Ok(Some(msg))
+        Ok(msg)
     }
 }
 
@@ -228,12 +282,7 @@ where
         Some(msg) => msg,
         None => return Err(Status::new(Code::Internal, "missing request message")),
     };
-    if streaming.message().await?.is_some() {
-        return Err(Status::new(
-            Code::Unimplemented,
-            format!("{call_kind} call received more than one request message"),
-        ));
-    }
+    streaming.reject_extra_frame(call_kind).await?;
     Ok(request_msg)
 }
 
@@ -285,6 +334,8 @@ where
                 };
                 writer.send_framed_bytes(framed).await?;
             }
+            // Application-level stream errors terminate the RPC cleanly with
+            // status trailers rather than surfacing as a transport/driver error.
             Err(status) => {
                 writer.send_status(&status)?;
                 return Ok(());
@@ -439,7 +490,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{BufferedStream, Streaming, drive_server_streaming, drive_unary};
+    use super::{
+        BufferedStream, Streaming, drive_bidi, drive_client_streaming, drive_server_streaming,
+        drive_unary,
+    };
     use crate::byte_chunks::{ByteChunkStream, byte_chunk_channel};
     use crate::frame::{decode_frame, encode_frame};
     use crate::grpc_write::{self, ResponseWriteFuture, ResponseWriter};
@@ -450,6 +504,7 @@ mod tests {
     use crate::unary::CallOutcome;
     use ::allocator_api2::alloc::Global;
     use ::bytes::Bytes;
+    use ::core::cell::Cell;
     use ::core::marker::PhantomPinned;
     use ::futures_executor::block_on;
     use ::futures_util::stream;
@@ -460,34 +515,47 @@ mod tests {
     use ::std::vec;
     use ::std::vec::Vec;
 
-    struct TestWriter(Rc<RefCell<OutcomeWriter>>);
+    #[derive(Debug)]
+    struct TestState {
+        writer: OutcomeWriter,
+        headers_called: bool,
+    }
+
+    struct TestWriter(Rc<RefCell<TestState>>);
 
     impl TestWriter {
-        fn new() -> (Self, Rc<RefCell<OutcomeWriter>>) {
-            let inner = Rc::new(RefCell::new(OutcomeWriter::new()));
+        fn new() -> (Self, Rc<RefCell<TestState>>) {
+            let inner = Rc::new(RefCell::new(TestState {
+                writer: OutcomeWriter::new(),
+                headers_called: false,
+            }));
             (Self(Rc::clone(&inner)), inner)
         }
     }
 
     impl ResponseWriter for TestWriter {
         fn send_headers(&mut self, metadata: &Metadata) -> Result<(), Status> {
-            self.0.borrow_mut().send_headers(metadata)
+            let mut state = self.0.borrow_mut();
+            state.headers_called = true;
+            state.writer.send_headers(metadata)
         }
 
         fn send_framed_bytes(&mut self, framed: Bytes) -> ResponseWriteFuture<'_> {
-            grpc_write::ready(self.0.borrow_mut().push_framed(framed))
+            grpc_write::ready(self.0.borrow_mut().writer.push_framed(framed))
         }
 
         fn send_status(&mut self, status: &Status) -> Result<(), Status> {
-            self.0.borrow_mut().send_status(status)
+            self.0.borrow_mut().writer.send_status(status)
         }
     }
 
-    fn take_outcome(shared: Rc<RefCell<OutcomeWriter>>) -> CallOutcome {
-        Rc::try_unwrap(shared)
-            .expect("single owner")
-            .into_inner()
-            .into_outcome()
+    fn take_state(shared: Rc<RefCell<TestState>>) -> (CallOutcome, bool) {
+        let state = Rc::try_unwrap(shared).expect("single owner").into_inner();
+        (state.writer.into_outcome(), state.headers_called)
+    }
+
+    fn take_outcome(shared: Rc<RefCell<TestState>>) -> CallOutcome {
+        take_state(shared).0
     }
 
     fn assert_unpin<T: Unpin>() {}
@@ -495,6 +563,7 @@ mod tests {
     #[test]
     fn streams_are_unpin_even_for_non_unpin_messages() {
         assert_unpin::<BufferedStream<PhantomPinned>>();
+        // Proves `Streaming<M>: Unpin` with no `Unpin` bound on `M` or `M::Alloc`.
         fn check_streaming<M: Message>()
         where
             M::Alloc: Clone,
@@ -544,6 +613,108 @@ mod tests {
     }
 
     #[test]
+    fn streaming_checks_header_before_buffering_payload_and_handles_split_chunks() {
+        // Oversized single chunk is rejected before copying payload into `buf`.
+        let mut huge = Vec::with_capacity(64);
+        huge.push(0_u8);
+        huge.extend_from_slice(&1024_u32.to_be_bytes());
+        huge.extend_from_slice(&[0xaa; 59]);
+        let mut stream = Streaming::<Point<Global>>::new(chunks_from(&huge), Global)
+            .max_decoding_message_size(64);
+        let err = block_on(stream.message()).expect_err("oversized should fail");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+        assert_eq!(stream.buf.len(), 5);
+        assert!(stream.pending.is_empty());
+
+        // Compressed single chunk is rejected before copying payload into `buf`.
+        let mut compressed = vec![1_u8, 0, 0, 0, 20];
+        compressed.extend_from_slice(&[0xbb; 20]);
+        let mut stream = Streaming::<Point<Global>>::new(chunks_from(&compressed), Global);
+        let err = block_on(stream.message()).expect_err("compressed should fail");
+        assert_eq!(err.code(), Code::Internal);
+        assert_eq!(stream.buf.len(), 5);
+        assert!(stream.pending.is_empty());
+
+        // Split 5-byte header + empty chunks + valid frame followed by compressed frame
+        // in one chunk: frame 1 decodes, frame 2 fails without copying frame 2 payload.
+        let mut p = Point::new();
+        *p.x_mut() = 9;
+        let frame1 = frame_msg(&p);
+        let (tx, chunks) = byte_chunk_channel();
+        tx.send_chunk(Bytes::new()).expect("empty chunk");
+        tx.send_chunk(Bytes::copy_from_slice(&frame1[..2]))
+            .expect("header part 1");
+        let mut tail = frame1[2..].to_vec();
+        tail.extend_from_slice(&[1_u8, 0, 0, 0, 10]);
+        tail.extend_from_slice(&[0xcc; 10]);
+        tx.send_chunk(Bytes::from(tail)).expect("tail + frame 2");
+        tx.close();
+
+        let mut stream = Streaming::<Point<Global>>::new(chunks, Global);
+        let got = block_on(stream.message())
+            .expect("status ok")
+            .expect("frame 1");
+        assert_eq!(got.x(), 9);
+        let err = block_on(stream.message()).expect_err("frame 2 compressed");
+        assert_eq!(err.code(), Code::Internal);
+        assert_eq!(stream.buf.len(), 5);
+        assert!(stream.pending.is_empty());
+    }
+
+    #[test]
+    fn unary_rejects_early_without_half_close_and_skips_extra_frame_decode() {
+        // Missing required field fails before the sender is closed, without calling
+        // the handler or `send_headers`.
+        let mut missing = Task::new();
+        missing.title_mut().set("no owner");
+        let (tx, chunks) = byte_chunk_channel();
+        tx.send_chunk(Bytes::from(frame_msg(&missing)))
+            .expect("send bad frame");
+        let handler_called = Cell::new(false);
+        let (writer, state) = TestWriter::new();
+        let err = block_on(drive_unary::<_, Task<_>, Task<_>, _, _, _>(
+            Global,
+            Metadata::new(),
+            chunks,
+            writer,
+            |req| {
+                handler_called.set(true);
+                async move { Ok(Response::new(req.into_body())) }
+            },
+        ))
+        .expect_err("missing required should fail before half-close");
+        drop(tx);
+        assert_eq!(err.code(), Code::Internal);
+        assert!(!handler_called.get());
+        let (outcome, headers_called) = take_state(state);
+        assert!(!headers_called);
+        assert_eq!(outcome.grpc_status_code(), Code::Internal);
+
+        // Second frame with invalid protobuf bytes is rejected as `Unimplemented`
+        // without decoding it.
+        let mut body = frame_msg(&Point::new());
+        body.extend_from_slice(&[0_u8, 0, 0, 0, 2, 0xff, 0xff]);
+        let handler_called = Cell::new(false);
+        let (writer, state) = TestWriter::new();
+        let err = block_on(drive_unary::<_, Point<_>, Point<_>, _, _, _>(
+            Global,
+            Metadata::new(),
+            chunks_from(&body),
+            writer,
+            |req| {
+                handler_called.set(true);
+                async move { Ok(Response::new(req.into_body())) }
+            },
+        ))
+        .expect_err("invalid 2nd frame should fail as Unimplemented");
+        assert_eq!(err.code(), Code::Unimplemented);
+        assert!(!handler_called.get());
+        let (outcome, headers_called) = take_state(state);
+        assert!(!headers_called);
+        assert_eq!(outcome.grpc_status_code(), Code::Unimplemented);
+    }
+
+    #[test]
     fn unary_and_server_streaming_share_cardinality_and_validation_errors() {
         let one = frame_msg(&Point::new());
         let mut two = one.clone();
@@ -568,8 +739,10 @@ mod tests {
             ))
             .expect_err(label);
             assert_eq!(err.code(), expected_code, "unary {label}");
+            let (outcome, headers_called) = take_state(unary_state);
+            assert!(!headers_called, "unary headers_called {label}");
             assert_eq!(
-                take_outcome(unary_state).grpc_status_code(),
+                outcome.grpc_status_code(),
                 expected_code,
                 "unary writer {label}"
             );
@@ -584,8 +757,10 @@ mod tests {
             ))
             .expect_err(label);
             assert_eq!(err.code(), expected_code, "server-streaming {label}");
+            let (outcome, headers_called) = take_state(ss_state);
+            assert!(!headers_called, "server-streaming headers_called {label}");
             assert_eq!(
-                take_outcome(ss_state).grpc_status_code(),
+                outcome.grpc_status_code(),
                 expected_code,
                 "server-streaming writer {label}"
             );
@@ -606,10 +781,68 @@ mod tests {
         .expect_err("unary missing required");
         assert_eq!(err.code(), Code::Internal);
         assert_eq!(take_outcome(unary_state).grpc_status_code(), Code::Internal);
+
+        let (ss_writer, ss_state) = TestWriter::new();
+        let err = block_on(drive_server_streaming::<_, Task<_>, Task<_>, _, _, _, _>(
+            Global,
+            Metadata::new(),
+            chunks_from(&missing_body),
+            ss_writer,
+            |req| async move { Ok(Response::new(stream::iter(vec![Ok(req.into_body())]))) },
+        ))
+        .expect_err("server-streaming missing required");
+        assert_eq!(err.code(), Code::Internal);
+        assert_eq!(take_outcome(ss_state).grpc_status_code(), Code::Internal);
+
+        let (cs_writer, cs_state) = TestWriter::new();
+        let err = block_on(drive_client_streaming::<_, Task<_>, Task<_>, _, _, _>(
+            Global,
+            Metadata::new(),
+            chunks_from(&missing_body),
+            cs_writer,
+            |req| async move {
+                let mut inbound = req.into_body();
+                let task = inbound.message().await?.expect("one");
+                Ok(Response::new(task))
+            },
+        ))
+        .expect_err("client-streaming missing required");
+        assert_eq!(err.code(), Code::Internal);
+        assert_eq!(take_outcome(cs_state).grpc_status_code(), Code::Internal);
+
+        let (bidi_writer, bidi_state) = TestWriter::new();
+        let err = block_on(drive_bidi::<_, Task<_>, Task<_>, _, _, _, _>(
+            Global,
+            Metadata::new(),
+            chunks_from(&missing_body),
+            bidi_writer,
+            |req| async move {
+                let mut inbound = req.into_body();
+                let task = inbound.message().await?.expect("one");
+                Ok(Response::new(stream::iter(vec![Ok(task)])))
+            },
+        ))
+        .expect_err("bidi missing required");
+        assert_eq!(err.code(), Code::Internal);
+        assert_eq!(take_outcome(bidi_state).grpc_status_code(), Code::Internal);
     }
 
     #[test]
     fn drive_unary_writes_metadata_frame_and_preserves_error_message() {
+        // Empty valid message still emits a 5-byte gRPC frame.
+        let (empty_writer, empty_state) = TestWriter::new();
+        block_on(drive_unary::<_, Point<_>, Point<_>, _, _, _>(
+            Global,
+            Metadata::new(),
+            chunks_from(&frame_msg(&Point::new())),
+            empty_writer,
+            |request| async move { Ok(Response::new(request.into_body())) },
+        ))
+        .expect("empty message ok");
+        let outcome = take_outcome(empty_state);
+        assert_eq!(outcome.grpc_status_code(), Code::Ok);
+        assert_eq!(&outcome.body[..], &[0_u8, 0, 0, 0, 0]);
+
         let mut req = Point::new();
         *req.x_mut() = 7;
         *req.y_mut() = 8;
