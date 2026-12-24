@@ -21,16 +21,30 @@ use ::core::task::Poll;
 use ::futures_util::stream::{FuturesUnordered, StreamExt as _};
 use ::h2::server::{self as h2_server, Connection, SendResponse};
 use ::h2::{Error as H2CrateError, RecvStream};
-use ::http::Request;
+use ::http::{HeaderMap, Method, Request, Response, StatusCode, header};
 use ::std::boxed::Box;
 use ::std::future::poll_fn;
 use ::std::vec::Vec;
 use ::tokio::io::{AsyncRead, AsyncWrite};
 use ::tokio::net::TcpStream;
 
+const GRPC_CONTENT_TYPE: &str = "application/grpc";
+
 struct OpenBody {
     body: RecvStream,
     tx: ByteChunkSender,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnPhase {
+    /// Accepting new inbound streams via `conn.poll_accept(cx)`.
+    Accepting,
+    /// Stopped accepting new streams; driving `conn.poll_closed(cx)` so
+    /// in-flight streams continue receiving DATA / WINDOW_UPDATEs and
+    /// flushing outbound headers/DATA/trailers until the connection closes.
+    Draining,
+    /// `conn.poll_closed(cx)` has completed; do not poll `conn` again.
+    Closed,
 }
 
 /// Handshake and serve one TCP connection with concurrent open-stream calls.
@@ -48,24 +62,43 @@ where
 
 async fn run<'a, AReq, S, T>(
     server: &'a Server<AReq, S>,
-    mut conn: Connection<T, Bytes>,
+    conn: Connection<T, Bytes>,
 ) -> Result<(), Error>
 where
     AReq: Allocator + Clone + 'a,
     S: DynService<AReq> + ?Sized + 'a,
     T: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut open_bodies: Vec<OpenBody> = Vec::new();
-    let mut handlers: FuturesUnordered<Pin<Box<dyn Future<Output = ()> + 'a>>> =
-        FuturesUnordered::new();
-    let mut accepting = true;
+    run_loop(
+        server,
+        conn,
+        Vec::new(),
+        FuturesUnordered::new(),
+        ConnPhase::Accepting,
+    )
+    .await
+}
 
+async fn run_loop<'a, AReq, S, T>(
+    server: &'a Server<AReq, S>,
+    mut conn: Connection<T, Bytes>,
+    mut open_bodies: Vec<OpenBody>,
+    mut handlers: FuturesUnordered<Pin<Box<dyn Future<Output = ()> + 'a>>>,
+    mut phase: ConnPhase,
+) -> Result<(), Error>
+where
+    AReq: Allocator + Clone + 'a,
+    S: DynService<AReq> + ?Sized + 'a,
+    T: AsyncRead + AsyncWrite + Unpin,
+{
     loop {
-        if !accepting && open_bodies.is_empty() && handlers.is_empty() {
+        // Stay alive while `Draining` even if no bodies or handlers remain so
+        // `conn.poll_closed` finishes flushing queued outbound frames.
+        if phase == ConnPhase::Closed && open_bodies.is_empty() && handlers.is_empty() {
             return Ok(());
         }
 
-        match next_event(&mut conn, &mut open_bodies, &mut handlers, accepting).await? {
+        match next_event(&mut conn, &mut open_bodies, &mut handlers, phase).await? {
             ConnEvent::Accepted(accepted) => {
                 let (request, respond) = *accepted;
                 start_open_call(server, request, respond, &mut open_bodies, &mut handlers);
@@ -91,21 +124,88 @@ where
                 open_bodies.swap_remove(index);
             }
             ConnEvent::AcceptClosed => {
-                accepting = false;
-                if !open_bodies.is_empty() {
-                    for stream in open_bodies.drain(..) {
-                        stream
-                            .tx
-                            .send_error(Status::new(Code::Unavailable, "HTTP/2 connection closed"));
-                        stream.tx.close();
-                    }
-                    return Err(Error::message(
-                        "HTTP/2 connection closed with incomplete request streams",
-                    ));
+                phase = ConnPhase::Draining;
+            }
+            ConnEvent::ConnClosed(res) => {
+                phase = ConnPhase::Closed;
+                if let Err(err) = res {
+                    fail_open_bodies(&mut open_bodies);
+                    return Err(err.into());
                 }
+            }
+            ConnEvent::IncompleteBodies => {
+                fail_open_bodies(&mut open_bodies);
+                return Err(Error::message(
+                    "HTTP/2 connection closed with incomplete request streams",
+                ));
             }
             ConnEvent::Closed => return Ok(()),
         }
+    }
+}
+
+fn fail_open_bodies(open_bodies: &mut Vec<OpenBody>) {
+    for stream in open_bodies.drain(..) {
+        stream
+            .tx
+            .send_error(Status::new(Code::Unavailable, "HTTP/2 connection closed"));
+        stream.tx.close();
+    }
+}
+
+fn is_http_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+fn is_grpc_content_type(headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all(header::CONTENT_TYPE).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return false;
+    };
+    let Ok(raw) = value.to_str() else {
+        return false;
+    };
+    let media_type = raw.split(';').next().unwrap_or("").trim();
+    let Some(prefix) = media_type.get(..GRPC_CONTENT_TYPE.len()) else {
+        return false;
+    };
+    if !prefix.eq_ignore_ascii_case(GRPC_CONTENT_TYPE) {
+        return false;
+    }
+    let suffix = &media_type[GRPC_CONTENT_TYPE.len()..];
+    if suffix.is_empty() {
+        return true;
+    }
+    let Some(subtype) = suffix.strip_prefix('+') else {
+        return false;
+    };
+    !subtype.is_empty() && subtype.bytes().all(is_http_token_byte)
+}
+
+fn send_http_error(mut respond: SendResponse<Bytes>, status: StatusCode, allow_post: bool) {
+    let mut builder = Response::builder().status(status);
+    if allow_post {
+        builder = builder.header(header::ALLOW, "POST");
+    }
+    if let Ok(response) = builder.body(()) {
+        let _ = respond.send_response(response, true);
     }
 }
 
@@ -119,9 +219,22 @@ fn start_open_call<'a, AReq, S>(
     AReq: Allocator + Clone + 'a,
     S: DynService<AReq> + ?Sized + 'a,
 {
-    let path = request.uri().path().to_owned();
-    let metadata = Metadata::from(request.headers().clone());
-    let body = request.into_body();
+    let (mut parts, body) = request.into_parts();
+    if parts.method != Method::POST {
+        send_http_error(respond, StatusCode::METHOD_NOT_ALLOWED, true);
+        drop(body);
+        return;
+    }
+    if !is_grpc_content_type(&parts.headers) {
+        send_http_error(respond, StatusCode::UNSUPPORTED_MEDIA_TYPE, false);
+        drop(body);
+        return;
+    }
+
+    let path = parts.uri.path().to_owned();
+    parts.headers.remove(header::CONTENT_TYPE);
+    parts.headers.remove(header::TE);
+    let metadata = Metadata::from(parts.headers);
     let (tx, chunks) = byte_chunk_channel();
     let chunks = chunks.with_max_decoding_message_size(server.max_decoding_message_size());
     open_bodies.push(OpenBody { body, tx });
@@ -140,6 +253,8 @@ enum ConnEvent {
     BodyError { index: usize, error: H2CrateError },
     ReceiverDropped { index: usize },
     AcceptClosed,
+    ConnClosed(Result<(), H2CrateError>),
+    IncompleteBodies,
     Closed,
 }
 
@@ -147,7 +262,7 @@ async fn next_event<'a, T>(
     conn: &mut Connection<T, Bytes>,
     open_bodies: &mut [OpenBody],
     handlers: &mut FuturesUnordered<Pin<Box<dyn Future<Output = ()> + 'a>>>,
-    accepting: bool,
+    phase: ConnPhase,
 ) -> Result<ConnEvent, Error>
 where
     T: AsyncRead + AsyncWrite + Unpin,
@@ -185,22 +300,293 @@ where
             }
         }
 
-        if !accepting && open_bodies.is_empty() && handlers.is_empty() {
-            return Poll::Ready(Ok(ConnEvent::Closed));
-        }
-
-        if accepting {
-            match conn.poll_accept(cx) {
+        match phase {
+            ConnPhase::Accepting => match conn.poll_accept(cx) {
                 Poll::Ready(Some(Ok((request, respond)))) => {
                     return Poll::Ready(Ok(ConnEvent::Accepted(Box::new((request, respond)))));
                 }
-                Poll::Ready(Some(Err(e))) => return Poll::Ready(Err(e.into())),
+                Poll::Ready(Some(Err(e))) => {
+                    return Poll::Ready(Ok(ConnEvent::ConnClosed(Err(e))));
+                }
                 Poll::Ready(None) => return Poll::Ready(Ok(ConnEvent::AcceptClosed)),
                 Poll::Pending => {}
+            },
+            ConnPhase::Draining => {
+                if let Poll::Ready(res) = conn.poll_closed(cx) {
+                    return Poll::Ready(Ok(ConnEvent::ConnClosed(res)));
+                }
+            }
+            ConnPhase::Closed => {
+                if !open_bodies.is_empty() {
+                    return Poll::Ready(Ok(ConnEvent::IncompleteBodies));
+                }
+                if handlers.is_empty() {
+                    return Poll::Ready(Ok(ConnEvent::Closed));
+                }
             }
         }
 
         Poll::Pending
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::byte_chunks::ByteChunkStream;
+    use crate::service::Service;
+    use ::allocator_api2::alloc::Global;
+    use ::core::time::Duration;
+    use ::h2::client as h2_client;
+    use ::http::HeaderValue;
+    use ::std::sync::Mutex;
+    use ::std::vec;
+    use ::tokio::io::duplex;
+    use ::tokio::sync::oneshot;
+    use ::tokio::time::timeout;
+
+    struct LargeGatedService {
+        entered: Mutex<Option<oneshot::Sender<()>>>,
+        release: Mutex<Option<oneshot::Receiver<()>>>,
+        payload: Vec<u8>,
+    }
+
+    impl Service<Global> for LargeGatedService {
+        fn handles_path(&self, _path: &str) -> bool {
+            true
+        }
+
+        async fn call<'a>(
+            &'a self,
+            _path: &'a str,
+            _request_alloc: Global,
+            _metadata: Metadata,
+            mut chunks: ByteChunkStream,
+            mut writer: Box<dyn ResponseWriter + 'a>,
+        ) -> Result<(), Status>
+        where
+            Global: 'a,
+        {
+            while chunks.next().await.is_some() {}
+            let entered = self
+                .entered
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+            if let Some(tx) = entered {
+                let _ = tx.send(());
+            }
+            let release = self
+                .release
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+            if let Some(rx) = release {
+                let _ = rx.await;
+            }
+            writer.send_headers(&Metadata::new())?;
+            writer.send_message_payload(&self.payload).await?;
+            writer.send_status(&Status::ok())
+        }
+    }
+
+    #[test]
+    fn is_grpc_content_type_cases() {
+        let valid = [
+            "application/grpc",
+            "application/grpc+proto",
+            "application/grpc+json",
+            "application/grpc; charset=utf-8",
+            "application/grpc ; charset=utf-8",
+            "application/grpc+proto; charset=utf-8",
+            "APPLICATION/GRPC",
+            " application/grpc ",
+        ];
+        for raw in valid {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(raw).unwrap());
+            assert!(is_grpc_content_type(&headers), "expected valid: {raw:?}");
+        }
+
+        let invalid = [
+            "",
+            "text/plain",
+            "application/grpc-web",
+            "application/grpcfoo",
+            "application/grpc foo",
+            "application/grpc+",
+            "application/grpc+;",
+        ];
+        for raw in invalid {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(raw).unwrap());
+            assert!(!is_grpc_content_type(&headers), "expected invalid: {raw:?}");
+        }
+
+        // Missing content-type
+        assert!(!is_grpc_content_type(&HeaderMap::new()));
+
+        // Duplicate content-type headers
+        let mut dup = HeaderMap::new();
+        dup.append(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/grpc"),
+        );
+        dup.append(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/grpc"),
+        );
+        assert!(!is_grpc_content_type(&dup));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn draining_phase_drives_poll_closed_for_window_update_and_flush() {
+        const PAYLOAD_LEN: usize = 128 * 1024;
+        let payload = vec![0xab; PAYLOAD_LEN];
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let server = Server::builder()
+            .request_allocator(Global)
+            .add_service(LargeGatedService {
+                entered: Mutex::new(Some(entered_tx)),
+                release: Mutex::new(Some(release_rx)),
+                payload: payload.clone(),
+            })
+            .build();
+
+        let (client_io, server_io) = duplex(64 * 1024);
+
+        let server_task = async move {
+            let mut conn = h2_server::handshake(server_io).await.expect("handshake");
+            let (request, respond) = conn.accept().await.expect("some").expect("accepted");
+            let mut open_bodies = Vec::new();
+            let mut handlers = FuturesUnordered::new();
+            start_open_call(&server, request, respond, &mut open_bodies, &mut handlers);
+            run_loop(&server, conn, open_bodies, handlers, ConnPhase::Draining).await
+        };
+
+        let client_task = async move {
+            let (mut send_req, conn) = h2_client::handshake(client_io).await.expect("handshake");
+            let conn_task = ::tokio::spawn(async move {
+                let _ = conn.await;
+            });
+            poll_fn(|cx| send_req.poll_ready(cx)).await.expect("ready");
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/test.Svc/Large")
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .header("te", "trailers")
+                .body(())
+                .expect("req");
+            let (resp_fut, send_stream) = send_req.send_request(req, true).expect("send");
+            timeout(Duration::from_secs(5), entered_rx)
+                .await
+                .expect("entered timeout")
+                .expect("entered");
+            drop(send_stream);
+            drop(send_req);
+            let _ = release_tx.send(());
+
+            let resp = timeout(Duration::from_secs(5), resp_fut)
+                .await
+                .expect("response timeout")
+                .expect("response");
+            assert_eq!(resp.status(), StatusCode::OK);
+            let mut body = resp.into_body();
+            let mut received = Vec::new();
+            while let Some(chunk) = timeout(Duration::from_secs(5), body.data())
+                .await
+                .expect("data timeout")
+            {
+                let chunk = chunk.expect("chunk");
+                let len = chunk.len();
+                received.extend_from_slice(&chunk);
+                body.flow_control().release_capacity(len).unwrap();
+            }
+            let trailers = body.trailers().await.expect("trailers").expect("some");
+            assert_eq!(trailers.get("grpc-status").unwrap(), "0");
+            assert_eq!(received.len(), 5 + PAYLOAD_LEN);
+            assert_eq!(&received[5..], payload.as_slice());
+            drop(body);
+            let _ = conn_task.await;
+        };
+
+        let (server_res, ()) = ::tokio::join!(
+            async {
+                timeout(Duration::from_secs(5), server_task)
+                    .await
+                    .expect("server drain timeout")
+            },
+            client_task
+        );
+        server_res.expect("draining run_loop should exit cleanly");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn closed_phase_fails_remaining_incomplete_open_bodies() {
+        let server = Server::builder()
+            .request_allocator(Global)
+            .add_service(LargeGatedService {
+                entered: Mutex::new(None),
+                release: Mutex::new(None),
+                payload: Vec::new(),
+            })
+            .build();
+        let (client_io, server_io) = duplex(16 * 1024);
+
+        let server_task = async move {
+            let mut conn = h2_server::handshake(server_io).await.expect("handshake");
+            let (request, _respond) = conn.accept().await.expect("some").expect("accepted");
+            let (tx, chunks) = byte_chunk_channel();
+            let open_bodies = vec![OpenBody {
+                body: request.into_body(),
+                tx,
+            }];
+            let res = run_loop(
+                &server,
+                conn,
+                open_bodies,
+                FuturesUnordered::new(),
+                ConnPhase::Closed,
+            )
+            .await;
+            (res, chunks)
+        };
+
+        let client_task = async move {
+            let (mut send_req, conn) = h2_client::handshake(client_io).await.expect("handshake");
+            let _conn_task = ::tokio::spawn(async move {
+                let _ = conn.await;
+            });
+            poll_fn(|cx| send_req.poll_ready(cx)).await.expect("ready");
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/test.Svc/Incomplete")
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .expect("req");
+            let (_resp_fut, send_stream) = send_req.send_request(req, false).expect("send");
+            (send_req, send_stream)
+        };
+
+        let ((server_res, mut chunks), _client_keepalive) =
+            timeout(Duration::from_secs(5), async {
+                ::tokio::join!(server_task, client_task)
+            })
+            .await
+            .expect("timeout");
+
+        assert!(
+            server_res.is_err(),
+            "expected error for incomplete open bodies"
+        );
+        let status = chunks
+            .next()
+            .await
+            .expect("error item")
+            .expect_err("expected Unavailable");
+        assert_eq!(status.code(), Code::Unavailable);
+        assert!(chunks.next().await.is_none(), "stream should be closed");
+    }
 }
