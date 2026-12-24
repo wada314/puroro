@@ -11,9 +11,8 @@ use crate::byte_chunks::{ByteChunkSender, byte_chunk_channel};
 use crate::grpc_write::ResponseWriter;
 use crate::metadata::Metadata;
 use crate::server::Server;
-use crate::service::DynService;
+use crate::service::DispatchService;
 use crate::status::{Code, Status};
-use ::allocator_api2::alloc::Allocator;
 use ::bytes::Bytes;
 use ::core::future::Future;
 use ::core::pin::Pin;
@@ -48,25 +47,21 @@ enum ConnPhase {
 }
 
 /// Handshake and serve one TCP connection with concurrent open-stream calls.
-pub(super) async fn serve_connection<AReq, S>(
-    server: &Server<AReq, S>,
+pub(super) async fn serve_connection<P, S>(
+    server: &Server<P, S>,
     tcp: TcpStream,
 ) -> Result<(), Error>
 where
-    AReq: Allocator + Clone,
-    S: DynService<AReq> + ?Sized,
+    S: DispatchService<P> + ?Sized,
 {
     let conn = h2_server::handshake(tcp).await?;
     run(server, conn).await
 }
 
-async fn run<'a, AReq, S, T>(
-    server: &'a Server<AReq, S>,
-    conn: Connection<T, Bytes>,
-) -> Result<(), Error>
+async fn run<'a, P, S, T>(server: &'a Server<P, S>, conn: Connection<T, Bytes>) -> Result<(), Error>
 where
-    AReq: Allocator + Clone + 'a,
-    S: DynService<AReq> + ?Sized + 'a,
+    P: 'a,
+    S: DispatchService<P> + ?Sized + 'a,
     T: AsyncRead + AsyncWrite + Unpin,
 {
     run_loop(
@@ -79,16 +74,16 @@ where
     .await
 }
 
-async fn run_loop<'a, AReq, S, T>(
-    server: &'a Server<AReq, S>,
+async fn run_loop<'a, P, S, T>(
+    server: &'a Server<P, S>,
     mut conn: Connection<T, Bytes>,
     mut open_bodies: Vec<OpenBody>,
     mut handlers: FuturesUnordered<Pin<Box<dyn Future<Output = ()> + 'a>>>,
     mut phase: ConnPhase,
 ) -> Result<(), Error>
 where
-    AReq: Allocator + Clone + 'a,
-    S: DynService<AReq> + ?Sized + 'a,
+    P: 'a,
+    S: DispatchService<P> + ?Sized + 'a,
     T: AsyncRead + AsyncWrite + Unpin,
 {
     loop {
@@ -212,15 +207,15 @@ fn send_http_error(mut respond: SendResponse<Bytes>, status: StatusCode, allow_p
     }
 }
 
-fn start_open_call<'a, AReq, S>(
-    server: &'a Server<AReq, S>,
+fn start_open_call<'a, P, S>(
+    server: &'a Server<P, S>,
     request: Request<RecvStream>,
     respond: SendResponse<Bytes>,
     open_bodies: &mut Vec<OpenBody>,
     handlers: &mut FuturesUnordered<Pin<Box<dyn Future<Output = ()> + 'a>>>,
 ) where
-    AReq: Allocator + Clone + 'a,
-    S: DynService<AReq> + ?Sized + 'a,
+    P: 'a,
+    S: DispatchService<P> + ?Sized + 'a,
 {
     let (mut parts, body) = request.into_parts();
     if parts.method != Method::POST {

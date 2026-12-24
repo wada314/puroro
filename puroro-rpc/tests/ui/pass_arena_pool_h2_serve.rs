@@ -1,0 +1,41 @@
+//! [`puroro_rpc::ArenaPool`] over `Bump` is `Send + Sync + 'static`, so it
+//! compiles with multi-threaded [`puroro_rpc::h2::serve`].
+
+use ::bumpalo::Bump;
+use ::puroro_rpc::h2::serve;
+use ::puroro_rpc::{ArenaPool, ByteChunkStream, Metadata, ResponseWriter, Server, Service, Status};
+use ::std::boxed::Box;
+use ::std::net::SocketAddr;
+
+struct Echo;
+
+impl<'a> Service<&'a Bump> for Echo {
+    fn handles_path(&self, _path: &str) -> bool {
+        true
+    }
+
+    async fn call<'c>(
+        &'c self,
+        _path: &'c str,
+        _request_alloc: &'a Bump,
+        _metadata: Metadata,
+        _chunks: ByteChunkStream,
+        mut writer: Box<dyn ResponseWriter + 'c>,
+    ) -> Result<(), Status>
+    where
+        &'a Bump: 'c,
+    {
+        writer.send_status(&Status::ok())?;
+        Ok(())
+    }
+}
+
+fn main() {
+    let pool = ArenaPool::new(Bump::new, Bump::reset);
+    let server = Server::builder()
+        .request_allocator_provider(pool)
+        .add_service(Echo)
+        .build();
+    let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let _fut = serve(server, addr);
+}

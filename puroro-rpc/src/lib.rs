@@ -3,7 +3,9 @@
 //! This crate exists because tonic stubs cannot carry a custom message
 //! allocator (`A`). Here request and response allocators (`AReq` / `AResp`) are
 //! independent `Allocator + Clone` parameters — including `!Send` arenas such
-//! as `&Bump`.
+//! as `&Bump`. For long-lived HTTP/2 connections, [`RequestAllocProvider`]
+//! with [`LocalArenaPool`] or [`ArenaPool`] checks out an exclusive arena per
+//! RPC and resets/returns it when the RPC finishes or is dropped.
 //!
 //! Core surface: gRPC framing, [`Request`] / [`Response`] / [`Status`],
 //! multi-service [`Server`] / [`ServerBuilder`] / [`ServerRouter`], and
@@ -22,6 +24,10 @@
 
 #![forbid(unsafe_code)]
 
+pub use crate::alloc_pool::{
+    ArenaLease, ArenaPool, BorrowedAlloc, DEFAULT_MAX_RETAINED_ARENAS, LocalArenaLease,
+    LocalArenaPool, RequestAllocFamily, RequestAllocProvider,
+};
 pub use crate::byte_chunks::{ByteChunkSender, ByteChunkStream, byte_chunk_channel};
 pub use crate::frame::{
     DEFAULT_MAX_DECODING_MESSAGE_SIZE, FrameError, decode_frame, decode_frames, encode_frame,
@@ -33,8 +39,8 @@ pub use crate::request::{Request, RequestBody};
 pub use crate::response::Response;
 pub use crate::server::{Server, ServerBuilder, ServerRouter};
 pub use crate::service::{
-    DynService, Service, invoke_bidi, invoke_client_streaming, invoke_server_streaming,
-    invoke_unary, invoke_unimplemented,
+    DispatchService, DynScopedService, DynService, Service, invoke_bidi, invoke_client_streaming,
+    invoke_server_streaming, invoke_unary, invoke_unimplemented,
 };
 pub use crate::status::{Code, Status};
 pub use crate::streaming::BufferedStream;
@@ -46,6 +52,7 @@ pub use crate::unary::CallOutcome;
 /// Not bounded by `Send` — keep bump-backed streams on one worker.
 pub use ::futures_core::stream::Stream;
 
+mod alloc_pool;
 mod byte_chunks;
 mod frame;
 mod grpc_write;
