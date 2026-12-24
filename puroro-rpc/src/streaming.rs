@@ -20,6 +20,7 @@ use crate::status::{Code, Status};
 use ::allocator_api2::alloc::Allocator;
 use ::bytes::{Bytes, BytesMut};
 use ::core::future::{Future, poll_fn};
+use ::core::mem;
 use ::core::pin::{Pin, pin};
 use ::core::task::{Context, Poll};
 use ::futures_core::Stream;
@@ -139,6 +140,17 @@ where
         }
     }
 
+    fn take_pending_into_buf(&mut self, max: usize) {
+        if max >= self.pending.len() {
+            // Drop the chunk owner immediately (releasing h2 flow-control capacity)
+            // rather than keeping a zero-length slice pinned to its backing allocation.
+            let chunk = mem::take(&mut self.pending);
+            self.buf.extend_from_slice(&chunk);
+        } else {
+            self.buf.extend_from_slice(&self.pending.split_to(max));
+        }
+    }
+
     fn poll_next_inner(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<M, Status>>> {
         match self.poll_next_frame_inner(cx) {
             Poll::Pending => Poll::Pending,
@@ -148,6 +160,7 @@ where
                 Ok(msg) => Poll::Ready(Some(Ok(msg))),
                 Err(status) => {
                     self.done = true;
+                    self.pending = Bytes::new();
                     Poll::Ready(Some(Err(status)))
                 }
             },
@@ -169,25 +182,23 @@ where
                     }
                     Ok(Some(total)) if !self.pending.is_empty() => {
                         let need = total - self.buf.len();
-                        let take = self.pending.len().min(need);
-                        self.buf.extend_from_slice(&self.pending.split_to(take));
+                        self.take_pending_into_buf(need);
                         continue;
                     }
                     Ok(None) if !self.pending.is_empty() => {
-                        let take = self.pending.len().min(HEADER_LEN - self.buf.len());
-                        self.buf.extend_from_slice(&self.pending.split_to(take));
+                        let need = HEADER_LEN - self.buf.len();
+                        self.take_pending_into_buf(need);
                         continue;
                     }
                     Ok(_) => {}
                     Err(status) => {
                         self.done = true;
-                        self.pending.clear();
+                        self.pending = Bytes::new();
                         return Poll::Ready(Some(Err(status)));
                     }
                 }
             } else if !self.pending.is_empty() {
-                let take = self.pending.len().min(HEADER_LEN);
-                self.buf.extend_from_slice(&self.pending.split_to(take));
+                self.take_pending_into_buf(HEADER_LEN);
                 continue;
             }
 
@@ -199,7 +210,7 @@ where
                 }
                 Poll::Ready(Some(Err(status))) => {
                     self.done = true;
-                    self.pending.clear();
+                    self.pending = Bytes::new();
                     return Poll::Ready(Some(Err(status)));
                 }
                 Poll::Ready(None) => {
@@ -893,5 +904,88 @@ mod tests {
         let outcome = take_outcome(err_state);
         assert_eq!(outcome.grpc_status().code(), Code::InvalidArgument);
         assert_eq!(outcome.grpc_status().message(), err_msg);
+    }
+
+    #[test]
+    fn pending_chunk_owner_dropped_on_drain_and_error() {
+        use ::core::sync::atomic::{AtomicBool, Ordering};
+        use ::std::sync::Arc;
+
+        struct DropTracked {
+            data: Vec<u8>,
+            dropped: Arc<AtomicBool>,
+        }
+        impl AsRef<[u8]> for DropTracked {
+            fn as_ref(&self) -> &[u8] {
+                &self.data
+            }
+        }
+        impl Drop for DropTracked {
+            fn drop(&mut self) {
+                self.dropped.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let tracked = |data: Vec<u8>| {
+            let dropped = Arc::new(AtomicBool::new(false));
+            let bytes = Bytes::from_owner(DropTracked {
+                data,
+                dropped: Arc::clone(&dropped),
+            });
+            (bytes, dropped)
+        };
+
+        // 1. Drained chunk owner is released immediately while `Streaming` stays alive.
+        let mut p = Point::new();
+        *p.x_mut() = 3;
+        let (chunk, dropped) = tracked(frame_msg(&p));
+        let (tx, chunks) = byte_chunk_channel();
+        tx.send_chunk(chunk).expect("send");
+        let mut stream = Streaming::<Point<Global>>::new(chunks, Global);
+        let msg = block_on(stream.message()).expect("ok").expect("one msg");
+        assert_eq!(msg.x(), 3);
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "drained chunk owner must be dropped immediately"
+        );
+        drop(tx);
+        drop(stream);
+
+        // 2. Compressed header error releases owner immediately while `Streaming` stays alive.
+        let (bad_chunk, bad_dropped) = tracked(vec![1_u8, 0, 0, 0, 20, 0, 0]);
+        let (tx, chunks) = byte_chunk_channel();
+        tx.send_chunk(bad_chunk).expect("send");
+        let mut stream = Streaming::<Point<Global>>::new(chunks, Global);
+        assert_eq!(
+            block_on(stream.message()).expect_err("compressed").code(),
+            Code::Internal
+        );
+        assert!(
+            bad_dropped.load(Ordering::SeqCst),
+            "errored header chunk owner must be dropped immediately"
+        );
+        drop(tx);
+        drop(stream);
+
+        // 3. Invalid payload decode error (with trailing bytes still in `pending`) releases
+        // owner immediately while `Streaming` stays alive.
+        let mut invalid_with_tail = vec![0_u8, 0, 0, 0, 2, 0xff, 0xff];
+        invalid_with_tail.extend_from_slice(&frame_msg(&Point::new()));
+        let (inv_chunk, inv_dropped) = tracked(invalid_with_tail);
+        let (tx, chunks) = byte_chunk_channel();
+        tx.send_chunk(inv_chunk).expect("send");
+        let mut stream = Streaming::<Point<Global>>::new(chunks, Global);
+        assert_eq!(
+            block_on(stream.message())
+                .expect_err("invalid payload")
+                .code(),
+            Code::Internal
+        );
+        assert!(
+            inv_dropped.load(Ordering::SeqCst),
+            "invalid payload chunk owner must be dropped immediately"
+        );
+        drop(tx);
+        drop(stream);
     }
 }
