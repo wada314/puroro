@@ -173,6 +173,10 @@ mod tests {
     use super::{Code, Status};
     use ::std::string::String;
 
+    // Canonical `google.rpc.Code` spans contiguous discriminants `0..=16`.
+    const MAX_CANONICAL_CODE: i32 = 16;
+    const CANONICAL_CODE_COUNT: usize = (MAX_CANONICAL_CODE + 1) as usize;
+
     #[test]
     fn ok_and_is_ok() {
         let ok = Status::ok();
@@ -193,57 +197,66 @@ mod tests {
 
     #[test]
     fn convenience_constructors_str_and_empty_messages() {
-        type StatusCtor = fn(&'static str) -> Status;
-        let cases: [(Code, StatusCtor, &'static str); 16] = [
-            (Code::Cancelled, Status::cancelled, "cancelled"),
-            (Code::Unknown, Status::unknown, "unknown"),
+        type StatusCtor = fn(&str) -> Status;
+        // Wrap constructors in closures so they coerce to `for<'a> fn(&'a str) -> Status`.
+        let cases: [(Code, StatusCtor, &str); CANONICAL_CODE_COUNT - 1] = [
+            (Code::Cancelled, |m| Status::cancelled(m), "cancelled"),
+            (Code::Unknown, |m| Status::unknown(m), "unknown"),
             (
                 Code::InvalidArgument,
-                Status::invalid_argument,
+                |m| Status::invalid_argument(m),
                 "invalid argument",
             ),
             (
                 Code::DeadlineExceeded,
-                Status::deadline_exceeded,
+                |m| Status::deadline_exceeded(m),
                 "deadline exceeded",
             ),
-            (Code::NotFound, Status::not_found, "not found"),
+            (Code::NotFound, |m| Status::not_found(m), "not found"),
             (
                 Code::AlreadyExists,
-                Status::already_exists,
+                |m| Status::already_exists(m),
                 "already exists",
             ),
             (
                 Code::PermissionDenied,
-                Status::permission_denied,
+                |m| Status::permission_denied(m),
                 "permission denied",
             ),
             (
                 Code::ResourceExhausted,
-                Status::resource_exhausted,
+                |m| Status::resource_exhausted(m),
                 "resource exhausted",
             ),
             (
                 Code::FailedPrecondition,
-                Status::failed_precondition,
+                |m| Status::failed_precondition(m),
                 "failed precondition",
             ),
-            (Code::Aborted, Status::aborted, "aborted"),
-            (Code::OutOfRange, Status::out_of_range, "out of range"),
-            (Code::Unimplemented, Status::unimplemented, "unimplemented"),
-            (Code::Internal, Status::internal, "internal"),
-            (Code::Unavailable, Status::unavailable, "unavailable"),
-            (Code::DataLoss, Status::data_loss, "data loss"),
+            (Code::Aborted, |m| Status::aborted(m), "aborted"),
+            (
+                Code::OutOfRange,
+                |m| Status::out_of_range(m),
+                "out of range",
+            ),
+            (
+                Code::Unimplemented,
+                |m| Status::unimplemented(m),
+                "unimplemented",
+            ),
+            (Code::Internal, |m| Status::internal(m), "internal"),
+            (Code::Unavailable, |m| Status::unavailable(m), "unavailable"),
+            (Code::DataLoss, |m| Status::data_loss(m), "data loss"),
             (
                 Code::Unauthenticated,
-                Status::unauthenticated,
+                |m| Status::unauthenticated(m),
                 "unauthenticated",
             ),
         ];
 
-        let mut seen = [false; 17];
+        let mut seen = [false; CANONICAL_CODE_COUNT];
         for (expected_code, ctor, msg) in cases {
-            let idx = expected_code.to_i32() as usize;
+            let idx = usize::try_from(expected_code.to_i32()).expect("non-negative code");
             assert!(!seen[idx], "duplicate code entry: {expected_code:?}");
             seen[idx] = true;
 
@@ -251,6 +264,12 @@ mod tests {
             assert_eq!(status.code(), expected_code);
             assert_eq!(status.message(), msg);
             assert!(!status.is_ok());
+
+            let owned = String::from(msg);
+            let borrowed = ctor(owned.as_str());
+            assert_eq!(borrowed.code(), expected_code);
+            assert_eq!(borrowed.message(), msg);
+            assert!(!borrowed.is_ok());
 
             let empty = ctor("");
             assert_eq!(empty.code(), expected_code);
@@ -264,17 +283,17 @@ mod tests {
 
     #[test]
     fn convenience_constructors_accept_owned_string_exhaustively() {
-        for raw in 0..=16_i32 {
+        assert!(
+            Code::try_from(MAX_CANONICAL_CODE + 1).is_err(),
+            "update MAX_CANONICAL_CODE for new Code variants"
+        );
+
+        for raw in 0..=MAX_CANONICAL_CODE {
             let code = Code::try_from(raw).expect("canonical gRPC code");
             let msg = || String::from("owned message");
             let status = match code {
-                Code::Ok => {
-                    let ok = Status::ok();
-                    assert_eq!(ok.code(), Code::Ok);
-                    assert_eq!(ok.message(), "");
-                    assert!(ok.is_ok());
-                    continue;
-                }
+                // `Status::ok()` assertions live in `ok_and_is_ok`.
+                Code::Ok => continue,
                 Code::Cancelled => Status::cancelled(msg()),
                 Code::Unknown => Status::unknown(msg()),
                 Code::InvalidArgument => Status::invalid_argument(msg()),
