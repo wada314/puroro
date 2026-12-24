@@ -340,10 +340,8 @@ fn push_method(
                 where
                     ReqStream: ::puroro_rpc::Stream<
                             Item = ::core::result::Result<#req_path <AReq>, ::puroro_rpc::Status>,
-                        > + ::std::marker::Send
-                        + 'static,
+                        >,
                     AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
-                    #req_path <AReq>: ::std::marker::Send + 'static,
                     AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
                 {
                     self.channel
@@ -382,6 +380,8 @@ fn push_method(
                 .await,
             });
             client_methods.push(quote! {
+                /// For `!Send` or non-`'static` outbound requests (such as
+                /// `&Bump`), call `self.get_ref().open_bidi(...)` directly.
                 pub async fn #fn_name <ReqStream, AReq, AResp>(
                     &self,
                     request: ::puroro_rpc::Request<ReqStream>,
@@ -455,5 +455,93 @@ fn grpc_path(package: &str, service: &str, method: &str) -> String {
         format!("/{service}/{method}")
     } else {
         format!("/{package}.{service}/{method}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::descriptor::test_helpers as desc;
+    use crate::descriptor::{MethodDesc, ProtoFile, ProtoFqn};
+    use crate::resolved::{Arena, resolve};
+
+    #[test]
+    fn client_streaming_omits_send_static_while_bidi_keeps_them() {
+        let req_fqn = ProtoFqn::parse(".example.Req");
+        let resp_fqn = ProtoFqn::parse(".example.Resp");
+        let file = ProtoFile {
+            messages: vec![desc::message("Req"), desc::message("Resp")],
+            services: vec![desc::service(
+                "Echo",
+                vec![
+                    MethodDesc {
+                        client_streaming: true,
+                        ..desc::method("Upload", req_fqn.clone(), resp_fqn.clone())
+                    },
+                    MethodDesc {
+                        client_streaming: true,
+                        server_streaming: true,
+                        ..desc::method("Chat", req_fqn, resp_fqn)
+                    },
+                ],
+            )],
+            ..desc::proto_file("echo.proto", "example")
+        };
+        let arena = Arena::new();
+        let set = resolve(&arena, &[file]).unwrap();
+        let svc = set.files().next().unwrap().services().next().unwrap();
+        let (items, _) = render_rpc_service_items(svc, "example").unwrap();
+        let client_mod = match &items[1] {
+            Item::Mod(m) => m,
+            other => panic!("expected client module, got {other:?}"),
+        };
+        let impl_block = client_mod
+            .content
+            .as_ref()
+            .unwrap()
+            .1
+            .iter()
+            .find_map(|item| match item {
+                Item::Impl(i) => Some(i),
+                _ => None,
+            })
+            .expect("client impl block");
+
+        let find_method = |name: &str| {
+            impl_block
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    ::syn::ImplItem::Fn(f) if f.sig.ident == name => Some(f),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing method {name}"))
+        };
+
+        let upload = find_method("upload");
+        let upload_where = upload.sig.generics.where_clause.as_ref().unwrap();
+        let upload_where_str = quote!(#upload_where).to_string();
+        assert!(
+            !upload_where_str.contains("Send"),
+            "client-streaming should not require Send: {upload_where_str}"
+        );
+        assert!(
+            !upload_where_str.contains("'static"),
+            "client-streaming should not require 'static: {upload_where_str}"
+        );
+
+        let chat = find_method("chat");
+        let chat_where = chat.sig.generics.where_clause.as_ref().unwrap();
+        let send_static_predicates: Vec<String> = chat_where
+            .predicates
+            .iter()
+            .map(|p| quote!(#p).to_string())
+            .filter(|s| s.contains("Send") && s.contains("'static"))
+            .collect();
+        assert_eq!(
+            send_static_predicates.len(),
+            2,
+            "bidi client method should retain Send + 'static on both ReqStream and Req<AReq>: {send_static_predicates:?}"
+        );
     }
 }
