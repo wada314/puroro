@@ -5,20 +5,98 @@ use super::error::Error;
 use crate::server::Server;
 use crate::service::DynService;
 use ::allocator_api2::alloc::Allocator;
-use ::std::net::SocketAddr;
+use ::futures_channel::mpsc::{self, UnboundedSender};
+use ::std::net::{SocketAddr, TcpStream as StdTcpStream};
+use ::std::num::NonZeroUsize;
 use ::std::sync::Arc;
 use ::std::thread;
+use ::std::vec::Vec;
 use ::tokio::net::{TcpListener, TcpStream};
 use ::tokio::runtime;
+use ::tokio::task::{self, LocalSet};
 
-/// Bind `addr` and serve over HTTP/2, one OS thread + current-thread runtime per
-/// TCP connection.
+struct WorkerPool {
+    senders: Vec<UnboundedSender<StdTcpStream>>,
+    next: usize,
+}
+
+impl WorkerPool {
+    fn new<AReq, S>(server: Arc<Server<AReq, S>>) -> Result<Self, Error>
+    where
+        AReq: Allocator + Clone + Send + Sync + 'static,
+        S: DynService<AReq> + Send + Sync + ?Sized + 'static,
+    {
+        let worker_count = thread::available_parallelism()
+            .map(NonZeroUsize::get)
+            .unwrap_or(1);
+        let mut senders = Vec::with_capacity(worker_count);
+        for index in 0..worker_count {
+            let rt = runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let (tx, mut rx) = mpsc::unbounded::<StdTcpStream>();
+            let worker_server = Arc::clone(&server);
+            thread::Builder::new()
+                .name(format!("puroro-rpc-h2-{index}"))
+                .spawn(move || {
+                    rt.block_on(async move {
+                        let local = LocalSet::new();
+                        local
+                            .run_until(async move {
+                                while let Ok(std_tcp) = rx.recv().await {
+                                    let Ok(tcp) = TcpStream::from_std(std_tcp) else {
+                                        continue;
+                                    };
+                                    let server = Arc::clone(&worker_server);
+                                    task::spawn_local(async move {
+                                        let _ = serve_connection(&server, tcp).await;
+                                    });
+                                }
+                            })
+                            .await;
+                    });
+                })?;
+            senders.push(tx);
+        }
+        Ok(Self { senders, next: 0 })
+    }
+
+    fn dispatch(&mut self, mut stream: StdTcpStream) -> Result<(), Error> {
+        while !self.senders.is_empty() {
+            let idx = self.next % self.senders.len();
+            match self.senders[idx].unbounded_send(stream) {
+                Ok(()) => {
+                    self.next = (idx + 1) % self.senders.len();
+                    return Ok(());
+                }
+                Err(err) => {
+                    stream = err.into_inner();
+                    self.senders.swap_remove(idx);
+                    if !self.senders.is_empty() {
+                        self.next = idx % self.senders.len();
+                    }
+                }
+            }
+        }
+        Err(Error::message("all h2 worker threads have exited"))
+    }
+}
+
+/// Bind `addr` and serve over HTTP/2 using a bounded pool of
+/// `available_parallelism()` worker threads.
 ///
-/// Each connection multiplexes its HTTP/2 streams in-task so a long-lived bidi
-/// does not block accept or sibling streams on that connection. A dedicated
-/// thread is used because open-stream handler futures are not required to be
-/// `Send` (bump / current-thread friendly). Requires `Send` + `Sync` types so
-/// the `Server` can be shared across worker threads via `Arc`.
+/// Each worker thread owns one current-thread Tokio runtime and [`LocalSet`],
+/// multiplexing assigned connections via [`task::spawn_local`]. Within each
+/// connection, HTTP/2 streams are multiplexed in-task so a long-lived bidi does
+/// not block accept or sibling streams on that connection. Accepted sockets are
+/// detached via `TcpStream::into_std` (nonblocking) before crossing threads and
+/// re-registered inside the target worker runtime. Requires `Send` + `Sync`
+/// types so the `Server` can be shared across worker threads via `Arc`.
+///
+/// Dropping or aborting the future returned by `serve` stops accepting new
+/// connections, closes the worker queues, and detaches the worker threads so
+/// in-flight connections on each [`LocalSet`] are cancelled without blocking
+/// the caller.
 ///
 /// For `!Send` allocators or local services, accept TCP yourself on a
 /// current-thread runtime and call [`serve_connection`].
@@ -28,24 +106,16 @@ where
     S: DynService<AReq> + Send + Sync + ?Sized + 'static,
 {
     let listener = TcpListener::bind(addr).await?;
-    let server = Arc::new(server);
+    let mut pool = WorkerPool::new(Arc::new(server))?;
     loop {
         let (tcp, _) = listener.accept().await?;
-        let server = Arc::clone(&server);
-        thread::spawn(move || {
-            let rt = match runtime::Builder::new_current_thread().enable_all().build() {
-                Ok(rt) => rt,
-                Err(e) => {
-                    ::std::eprintln!("puroro-rpc h2 runtime error: {e}");
-                    return;
-                }
-            };
-            rt.block_on(async move {
-                if let Err(e) = serve_connection(&server, tcp).await {
-                    ::std::eprintln!("puroro-rpc h2 connection error: {e}");
-                }
-            });
-        });
+        let Ok(std_tcp) = tcp.into_std() else {
+            continue;
+        };
+        if std_tcp.set_nonblocking(true).is_err() {
+            continue;
+        }
+        pool.dispatch(std_tcp)?;
     }
 }
 
