@@ -260,9 +260,12 @@ Generated `Cargo.toml` feature layout:
 
 Until `puroro-rpc` is published on crates.io, the generated `Cargo.toml` pulls
 `puroro-rpc` from the puroro git repo (without forcing `features = ["h2"]`).
-Add a `[patch.crates-io]` table in your workspace root pointing `puroro` and
-`puroro-rt` at the same git repo or a local checkout so both resolve to one
-crate copy. Unary, server-streaming, client-streaming, and bidi are emitted.
+For git unification, add a `[patch.crates-io]` table in your workspace root
+pointing `puroro` and `puroro-rt` at the same git repo (pinning a `rev` or
+`tag` matching your `protoc-gen-puroro` version). For a local checkout, also
+add `[patch."https://github.com/wada314/puroro"]` for `puroro-rpc` so it does
+not pull a second copy of `puroro`. Unary, server-streaming, client-streaming,
+and bidi are emitted.
 Design notes:
 [`.cursor/plans/puroro-rpc.md`](.cursor/plans/puroro-rpc.md).
 

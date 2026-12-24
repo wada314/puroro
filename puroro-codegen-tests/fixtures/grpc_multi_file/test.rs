@@ -1,4 +1,5 @@
-//! Multi-file same-package gRPC stubs under both `--features tonic` and `--features rpc`.
+//! Multi-file same-package gRPC stubs under `--features tonic`, `--features rpc`
+//! (server stubs, no `h2`/`tokio`), and `--features rpc-h2` (client + loopback).
 
 use crate::grpc_multi_file::multifile::{AlphaRequest, BetaRequest};
 use ::allocator_api2::alloc::Global;
@@ -138,9 +139,21 @@ mod tonic_multi_file {
 
         fn poll_ready(
             &mut self,
-            _cx: &mut ::core::task::Context<'_>,
+            cx: &mut ::core::task::Context<'_>,
         ) -> ::core::task::Poll<Result<(), Self::Error>> {
-            ::core::task::Poll::Ready(Ok(()))
+            type Req = ::tonic::codegen::http::Request<::tonic::body::Body>;
+            match <AlphaServer<TestAlpha> as ::tonic::codegen::Service<Req>>::poll_ready(
+                &mut self.alpha,
+                cx,
+            ) {
+                ::core::task::Poll::Ready(Ok(())) => {
+                    <BetaServer<TestBeta> as ::tonic::codegen::Service<Req>>::poll_ready(
+                        &mut self.beta,
+                        cx,
+                    )
+                }
+                other => other,
+            }
         }
 
         fn call(

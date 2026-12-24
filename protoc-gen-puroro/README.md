@@ -50,7 +50,7 @@ Generated `Cargo.toml` feature layout for `puroro-rpc`:
 - Both client and server (`rpc=true`): `rpc = ["dep:puroro-rpc"]` gates server traits and `{Service}Server` without `h2` / `tokio`; `rpc-h2 = ["rpc", "puroro-rpc/h2"]` gates `{service}_client`.
 - Server only (`rpc=true,rpc_client=false` or `rpc_server=true`): only `rpc = ["dep:puroro-rpc"]` is emitted (no `rpc-h2`).
 - Client only (`rpc=true,rpc_server=false` or `rpc_client=true`): only `rpc-h2 = ["dep:puroro-rpc", "puroro-rpc/h2"]` is emitted, and `pub mod rpc` / its globs are gated on `rpc-h2`.
-- Until `puroro-rpc` is published on crates.io, `puroro-rpc` is pulled from git (`https://github.com/wada314/puroro`); add `[patch.crates-io]` for `puroro` and `puroro-rt` in your workspace root (see the comment in the generated `Cargo.toml`).
+- Until `puroro-rpc` is published on crates.io, `puroro-rpc` is pulled from git (`https://github.com/wada314/puroro`); add `[patch.crates-io]` for `puroro` and `puroro-rt` (matching `rev`/`tag`) — and `[patch."https://github.com/wada314/puroro"]` for `puroro-rpc` when using a local checkout (see the comment in the generated `Cargo.toml`).
 
 The generate → depend → implement → call walkthrough for those stubs lives in the
 [puroro README — gRPC stubs (tonic)](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic)

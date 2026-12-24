@@ -105,8 +105,9 @@ mod rpc_server_only {
             "unexpected puroro-rpc dependency:\n{manifest}"
         );
         assert!(
-            manifest.contains("[patch.crates-io]"),
-            "missing [patch.crates-io] comment:\n{manifest}"
+            manifest.contains("[patch.crates-io]")
+                && manifest.contains("[patch.\"https://github.com/wada314/puroro\"]"),
+            "missing patch guidance:\n{manifest}"
         );
         assert!(
             !manifest.contains("rpc-h2"),
@@ -128,16 +129,25 @@ mod rpc_server_only {
         assert!(!lib.contains("rpc-h2"), "{lib}");
         assert!(!lib.contains("h2::Channel"), "{lib}");
 
+        // Match rendered `/// ` doc lines so the check cannot be satisfied by raw
+        // descriptor bytes inside `descriptors::FILE_DESCRIPTOR_SET`. Exact AST-level
+        // attachment is verified in `protoc-gen-puroro::emit::service_rpc::tests`.
+        let svc_doc = "/// Calculator service exposed without h2/tokio.";
+        assert_eq!(
+            lib.matches(svc_doc).count(),
+            2,
+            "expected service doc on trait and server struct:\n{lib}"
+        );
         for comment in [
-            "Calculator service exposed without h2/tokio.",
             "Double the input value.",
             "Stream values up to input.",
             "Sum all streamed inputs.",
             "Echo streamed inputs back.",
         ] {
+            let doc_line = format!("/// {comment}");
             assert!(
-                lib.contains(comment),
-                "missing proto doc comment `{comment}`:\n{lib}"
+                lib.contains(&doc_line),
+                "missing proto doc comment `{doc_line}`:\n{lib}"
             );
         }
     }

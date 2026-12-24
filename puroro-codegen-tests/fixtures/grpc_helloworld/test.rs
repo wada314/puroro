@@ -1,5 +1,6 @@
-//! Compile checks, optional tonic loopback (`--features tonic`), and optional
-//! puroro-rpc companion stubs (`--features rpc`; fixture passes `rpc=true`).
+//! Compile checks, optional tonic loopback (`--features tonic`), optional
+//! puroro-rpc server stubs (`--features rpc`, no `h2`/`tokio`), and optional
+//! client + HTTP/2 loopback (`--features rpc-h2`; fixture passes `rpc=true`).
 
 use crate::grpc_helloworld::helloworld::{HelloReply, HelloRequest};
 use puroro::{Message, StringMut};

@@ -38,8 +38,9 @@ mod rpc_client_only_inspect {
             "unexpected puroro-rpc dependency:\n{manifest}"
         );
         assert!(
-            manifest.contains("[patch.crates-io]"),
-            "missing [patch.crates-io] comment:\n{manifest}"
+            manifest.contains("[patch.crates-io]")
+                && manifest.contains("[patch.\"https://github.com/wada314/puroro\"]"),
+            "missing patch guidance:\n{manifest}"
         );
         assert!(
             !manifest.contains("\nrpc ="),
@@ -62,6 +63,9 @@ mod rpc_client_only_inspect {
             "{lib}"
         );
 
+        // Match rendered `/// ` doc lines so the check cannot be satisfied by raw
+        // descriptor bytes inside `descriptors::FILE_DESCRIPTOR_SET`. Exact AST-level
+        // attachment is verified in `protoc-gen-puroro::emit::service_rpc::tests`.
         for comment in [
             "Notifier client-only service.",
             "Send a single notification.",
@@ -69,9 +73,10 @@ mod rpc_client_only_inspect {
             "Push a batch of notifications.",
             "Bidirectional notification stream.",
         ] {
+            let doc_line = format!("/// {comment}");
             assert!(
-                lib.contains(comment),
-                "missing proto doc comment `{comment}`:\n{lib}"
+                lib.contains(&doc_line),
+                "missing proto doc comment `{doc_line}`:\n{lib}"
             );
         }
     }

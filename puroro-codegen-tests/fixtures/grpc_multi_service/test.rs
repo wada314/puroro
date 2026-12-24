@@ -1,4 +1,5 @@
-//! Multi-service routing over generated `puroro-rpc` stubs (`--features rpc`).
+//! Multi-service routing over generated `puroro-rpc` stubs
+//! (`--features rpc` for server stubs, `--features rpc-h2` for client + loopback).
 
 #[cfg(feature = "rpc")]
 mod rpc_multi_service {

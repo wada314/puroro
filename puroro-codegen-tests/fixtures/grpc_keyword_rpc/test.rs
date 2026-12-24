@@ -1,4 +1,5 @@
-//! Rust keyword escaping in generated `puroro-rpc` services and methods (`--features rpc`).
+//! Rust keyword escaping in generated `puroro-rpc` services and methods
+//! (`--features rpc` for server stubs, `--features rpc-h2` for client + loopback).
 
 #[cfg(feature = "rpc")]
 mod rpc_keyword {

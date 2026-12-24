@@ -469,7 +469,12 @@ impl ModuleNode {
                 )));
             }
             check_origin_conflict(mod_name, existing.origins(), &origin)?;
-            if !existing.outer_attrs().contains(&expected_cfg) {
+            let existing_cfgs: Vec<_> = existing
+                .outer_attrs()
+                .iter()
+                .filter(|attr| attr.path().is_ident("cfg"))
+                .collect();
+            if existing_cfgs.as_slice() != [&expected_cfg] {
                 return Err(Error::internal(format!(
                     "service stub container `{mod_name}` for package `{package}` already exists \
                      with a different `#[cfg(feature = ...)]` than `{feature}`"

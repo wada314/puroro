@@ -327,58 +327,52 @@ tonic = [\"dep:tonic\", \"puroro/tonic\"]
     let tonic_feature = "";
     #[cfg(feature = "puroro-rpc")]
     let rpc_feature = match emitted_rpc {
-        Some(opts) if opts.build_server && opts.build_client => {
-            "\
-# Enable `pub mod rpc` server traits and `{Service}Server` stubs without `h2` / `tokio`.
-#
+        Some(opts) => {
+            const RPC_PATCH_COMMENT: &str = "\
 # `puroro-rpc` is pulled from the puroro git repo (not yet on crates.io).
 # Because git `puroro-rpc` depends on the workspace `puroro` while this manifest
-# lists registry `puroro` / `puroro-rt`, add a `[patch.crates-io]` table in your
-# workspace root until `puroro-rpc` is published (or point to a local checkout):
+# lists registry `puroro` / `puroro-rt`, add a workspace patch until `puroro-rpc`
+# is published (pin `rev`/`tag` matching your `protoc-gen-puroro` version):
 #
 #   [patch.crates-io]
-#   puroro = { git = \"https://github.com/wada314/puroro\" }
-#   puroro-rt = { git = \"https://github.com/wada314/puroro\" }
+#   puroro = { git = \"https://github.com/wada314/puroro\", rev = \"<commit>\" }
+#   puroro-rt = { git = \"https://github.com/wada314/puroro\", rev = \"<commit>\" }
 #
-# Streaming handlers typically also need `futures` (or another Stream provider).
-rpc = [\"dep:puroro-rpc\"]
-# Enable `{service}_client` stubs over `::puroro_rpc::h2::Channel` (pulls in `h2` + `tokio`).
-rpc-h2 = [\"rpc\", \"puroro-rpc/h2\"]
-"
-        }
-        Some(opts) if opts.build_server => {
-            "\
-# Enable `pub mod rpc` server traits and `{Service}Server` stubs without `h2` / `tokio`.
-#
-# `puroro-rpc` is pulled from the puroro git repo (not yet on crates.io).
-# Because git `puroro-rpc` depends on the workspace `puroro` while this manifest
-# lists registry `puroro` / `puroro-rt`, add a `[patch.crates-io]` table in your
-# workspace root until `puroro-rpc` is published (or point to a local checkout):
+# For a local checkout, patch both crates-io and the git source so `puroro-rpc`
+# does not pull a second copy of `puroro`:
 #
 #   [patch.crates-io]
-#   puroro = { git = \"https://github.com/wada314/puroro\" }
-#   puroro-rt = { git = \"https://github.com/wada314/puroro\" }
-#
-# Streaming handlers typically also need `futures` (or another Stream provider).
-rpc = [\"dep:puroro-rpc\"]
-"
+#   puroro = { path = \"/path/to/puroro\" }
+#   puroro-rt = { path = \"/path/to/puroro/puroro-rt\" }
+#   [patch.\"https://github.com/wada314/puroro\"]
+#   puroro-rpc = { path = \"/path/to/puroro/puroro-rpc\" }
+";
+            let mut section = String::new();
+            if opts.build_server {
+                section.push_str(
+                    "# Enable `pub mod rpc` server traits and `{Service}Server` stubs without `h2` / `tokio`.\n#\n",
+                );
+                section.push_str(RPC_PATCH_COMMENT);
+                section.push_str(
+                    "#\n# Streaming handlers typically also need `futures` (or another Stream provider).\n",
+                );
+                section.push_str("rpc = [\"dep:puroro-rpc\"]\n");
+                if opts.build_client {
+                    section.push_str(
+                        "# Enable `{service}_client` stubs over `::puroro_rpc::h2::Channel` (pulls in `h2` + `tokio`).\n",
+                    );
+                    section.push_str("rpc-h2 = [\"rpc\", \"puroro-rpc/h2\"]\n");
+                }
+            } else {
+                section.push_str(
+                    "# Enable `pub mod rpc` client stubs over `::puroro_rpc::h2::Channel` (pulls in `h2` + `tokio`).\n#\n",
+                );
+                section.push_str(RPC_PATCH_COMMENT);
+                section.push_str("rpc-h2 = [\"dep:puroro-rpc\", \"puroro-rpc/h2\"]\n");
+            }
+            section
         }
-        Some(_) => {
-            "\
-# Enable `pub mod rpc` client stubs over `::puroro_rpc::h2::Channel` (pulls in `h2` + `tokio`).
-#
-# `puroro-rpc` is pulled from the puroro git repo (not yet on crates.io).
-# Because git `puroro-rpc` depends on the workspace `puroro` while this manifest
-# lists registry `puroro` / `puroro-rt`, add a `[patch.crates-io]` table in your
-# workspace root until `puroro-rpc` is published (or point to a local checkout):
-#
-#   [patch.crates-io]
-#   puroro = { git = \"https://github.com/wada314/puroro\" }
-#   puroro-rt = { git = \"https://github.com/wada314/puroro\" }
-rpc-h2 = [\"dep:puroro-rpc\", \"puroro-rpc/h2\"]
-"
-        }
-        None => "",
+        None => String::new(),
     };
     #[cfg(not(feature = "puroro-rpc"))]
     let rpc_feature = "";
@@ -2540,8 +2534,12 @@ mod tests {
             manifest.content
         );
         assert!(
-            manifest.content.contains("[patch.crates-io]"),
-            "manifest should document [patch.crates-io] override for git puroro-rpc: {}",
+            manifest.content.contains("[patch.crates-io]")
+                && manifest
+                    .content
+                    .contains("[patch.\"https://github.com/wada314/puroro\"]")
+                && manifest.content.contains("rev = \"<commit>\""),
+            "manifest should document git rev pinning and local checkout patching: {}",
             manifest.content
         );
         assert!(
@@ -2592,7 +2590,10 @@ mod tests {
                 manifest.content
             );
             assert!(
-                manifest.content.contains("[patch.crates-io]"),
+                manifest.content.contains("[patch.crates-io]")
+                    && manifest
+                        .content
+                        .contains("[patch.\"https://github.com/wada314/puroro\"]"),
                 "{param}: {}",
                 manifest.content
             );
@@ -2638,7 +2639,10 @@ mod tests {
                 manifest.content
             );
             assert!(
-                manifest.content.contains("[patch.crates-io]"),
+                manifest.content.contains("[patch.crates-io]")
+                    && manifest
+                        .content
+                        .contains("[patch.\"https://github.com/wada314/puroro\"]"),
                 "{param}: {}",
                 manifest.content
             );
