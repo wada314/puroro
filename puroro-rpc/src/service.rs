@@ -1,5 +1,6 @@
 //! Multi-method service routing for [`crate::Server`].
 
+use crate::alloc_pool::{RequestAllocFamily, RequestAllocProvider};
 use crate::byte_chunks::ByteChunkStream;
 use crate::grpc_write::ResponseWriter;
 use crate::metadata::Metadata;
@@ -121,6 +122,195 @@ where
             chunks,
             writer,
         ))
+    }
+}
+
+/// Object-safe dynamic dispatch bridge for [`Service`] with a per-RPC
+/// [`RequestAllocFamily`].
+///
+/// Implemented automatically for every `T` satisfying
+/// `for<'rpc> T: Service<F::Alloc<'rpc>>` (including generated `{Service}Server`
+/// wrappers for handlers generic over `AReq`). Used as the unsized service
+/// parameter on [`Server<P, S>`](crate::Server) when configured via
+/// [`ServerBuilder::request_allocator_provider`](crate::ServerBuilder::request_allocator_provider).
+///
+/// [`handles_path`](Self::handles_path) invokes
+/// `<T as Service<F::Alloc<'static>>>::handles_path` so routing never acquires
+/// an allocator lease.
+pub trait DynScopedService<F>
+where
+    F: RequestAllocFamily,
+{
+    /// Returns `true` if this service handles the gRPC `:path`.
+    fn handles_path(&self, path: &str) -> bool;
+
+    /// Dispatch one open RPC using a per-RPC allocator borrowed for `'a`.
+    fn call<'a>(
+        &'a self,
+        path: &'a str,
+        request_alloc: F::Alloc<'a>,
+        metadata: Metadata,
+        chunks: ByteChunkStream,
+        writer: Box<dyn ResponseWriter + 'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>>;
+}
+
+impl<F, T> DynScopedService<F> for T
+where
+    F: RequestAllocFamily,
+    for<'rpc> T: Service<F::Alloc<'rpc>>,
+{
+    fn handles_path(&self, path: &str) -> bool {
+        <T as Service<F::Alloc<'static>>>::handles_path(self, path)
+    }
+
+    fn call<'a>(
+        &'a self,
+        path: &'a str,
+        request_alloc: F::Alloc<'a>,
+        metadata: Metadata,
+        chunks: ByteChunkStream,
+        writer: Box<dyn ResponseWriter + 'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Status>> + 'a>> {
+        Box::pin(<T as Service<F::Alloc<'a>>>::call(
+            self,
+            path,
+            request_alloc,
+            metadata,
+            chunks,
+            writer,
+        ))
+    }
+}
+
+mod sealed {
+    pub trait Sealed<P> {}
+}
+
+/// Sealed dispatch abstraction unifying direct `AReq: Allocator + Clone`
+/// services ([`DynService`]) and per-RPC scoped/pooled providers
+/// ([`DynScopedService`]) inside [`Server`](crate::Server).
+pub trait DispatchService<P>: sealed::Sealed<P> {
+    /// Returns `true` if this service handles the gRPC `:path`.
+    fn handles_path(&self, path: &str) -> bool;
+
+    /// Acquires an allocator (or clones a direct allocator), invokes the
+    /// underlying service, and releases any lease strictly after the RPC future
+    /// completes or is dropped.
+    #[allow(async_fn_in_trait)]
+    async fn dispatch<'a>(
+        &'a self,
+        provider: &'a P,
+        path: &'a str,
+        metadata: Metadata,
+        chunks: ByteChunkStream,
+        writer: Box<dyn ResponseWriter + 'a>,
+    ) -> Result<(), Status>;
+}
+
+impl<'s, AReq> sealed::Sealed<AReq> for dyn DynService<AReq> + 's where AReq: Allocator + Clone {}
+
+impl<'s, AReq> DispatchService<AReq> for dyn DynService<AReq> + 's
+where
+    AReq: Allocator + Clone,
+{
+    fn handles_path(&self, path: &str) -> bool {
+        DynService::handles_path(self, path)
+    }
+
+    async fn dispatch<'a>(
+        &'a self,
+        provider: &'a AReq,
+        path: &'a str,
+        metadata: Metadata,
+        chunks: ByteChunkStream,
+        writer: Box<dyn ResponseWriter + 'a>,
+    ) -> Result<(), Status> {
+        DynService::call(self, path, provider.clone(), metadata, chunks, writer).await
+    }
+}
+
+impl<'s, AReq> sealed::Sealed<AReq> for dyn DynService<AReq> + Send + Sync + 's where
+    AReq: Allocator + Clone
+{
+}
+
+impl<'s, AReq> DispatchService<AReq> for dyn DynService<AReq> + Send + Sync + 's
+where
+    AReq: Allocator + Clone,
+{
+    fn handles_path(&self, path: &str) -> bool {
+        DynService::handles_path(self, path)
+    }
+
+    async fn dispatch<'a>(
+        &'a self,
+        provider: &'a AReq,
+        path: &'a str,
+        metadata: Metadata,
+        chunks: ByteChunkStream,
+        writer: Box<dyn ResponseWriter + 'a>,
+    ) -> Result<(), Status> {
+        DynService::call(self, path, provider.clone(), metadata, chunks, writer).await
+    }
+}
+
+impl<'s, P> sealed::Sealed<P> for dyn DynScopedService<P::Family> + 's where P: RequestAllocProvider {}
+
+impl<'s, P> DispatchService<P> for dyn DynScopedService<P::Family> + 's
+where
+    P: RequestAllocProvider,
+{
+    fn handles_path(&self, path: &str) -> bool {
+        DynScopedService::handles_path(self, path)
+    }
+
+    async fn dispatch<'a>(
+        &'a self,
+        provider: &'a P,
+        path: &'a str,
+        metadata: Metadata,
+        chunks: ByteChunkStream,
+        writer: Box<dyn ResponseWriter + 'a>,
+    ) -> Result<(), Status> {
+        let lease = provider.acquire();
+        let result = {
+            let alloc = P::allocator(&lease);
+            DynScopedService::call(self, path, alloc, metadata, chunks, writer).await
+        };
+        drop(lease);
+        result
+    }
+}
+
+impl<'s, P> sealed::Sealed<P> for dyn DynScopedService<P::Family> + Send + Sync + 's where
+    P: RequestAllocProvider
+{
+}
+
+impl<'s, P> DispatchService<P> for dyn DynScopedService<P::Family> + Send + Sync + 's
+where
+    P: RequestAllocProvider,
+{
+    fn handles_path(&self, path: &str) -> bool {
+        DynScopedService::handles_path(self, path)
+    }
+
+    async fn dispatch<'a>(
+        &'a self,
+        provider: &'a P,
+        path: &'a str,
+        metadata: Metadata,
+        chunks: ByteChunkStream,
+        writer: Box<dyn ResponseWriter + 'a>,
+    ) -> Result<(), Status> {
+        let lease = provider.acquire();
+        let result = {
+            let alloc = P::allocator(&lease);
+            DynScopedService::call(self, path, alloc, metadata, chunks, writer).await
+        };
+        drop(lease);
+        result
     }
 }
 

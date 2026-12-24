@@ -1,11 +1,14 @@
-//! Multi-service server builder, router, and buffered test helpers over [`DynService`].
+//! Multi-service server builder, router, and buffered test helpers over [`DispatchService`].
 
+use crate::alloc_pool::{RequestAllocFamily, RequestAllocProvider};
 use crate::byte_chunks::{ByteChunkStream, byte_chunk_channel};
 use crate::frame::DEFAULT_MAX_DECODING_MESSAGE_SIZE;
 use crate::grpc_write::{self, ResponseWriteFuture, ResponseWriter};
 use crate::metadata::Metadata;
 use crate::outcome_write::OutcomeWriter;
-use crate::service::{DynService, Service, invoke_unimplemented};
+use crate::service::{
+    DispatchService, DynScopedService, DynService, Service, invoke_unimplemented,
+};
 use crate::status::Status;
 use crate::transport::BufferedIncoming;
 use crate::unary::CallOutcome;
@@ -26,24 +29,28 @@ use ::std::vec::Vec;
 /// [`Server::builder`] → [`add_service`](ServerBuilder::add_service) →
 /// [`build`](ServerRouter::build) (or use [`Server::new`] directly).
 ///
-/// Call [`request_allocator`](ServerBuilder::request_allocator) to use a custom
-/// allocator such as `&Bump`, and call [`local`](ServerBuilder::local) when
-/// registering `!Send` or `!Sync` services.
+/// Call [`request_allocator`](ServerBuilder::request_allocator) to clone a
+/// single allocator value (such as `Global` or `&Bump`) for every request, or
+/// [`request_allocator_provider`](ServerBuilder::request_allocator_provider) to
+/// acquire a per-RPC scoped/pooled allocator lease (such as
+/// [`LocalArenaPool`](crate::LocalArenaPool) or [`ArenaPool`](crate::ArenaPool)).
+/// Call [`local`](ServerBuilder::local) when registering `!Send` or `!Sync`
+/// services.
 ///
 /// Calling [`add_service`](ServerBuilder::add_service),
 /// [`add_optional_service`](ServerBuilder::add_optional_service), or
 /// [`into_router`](ServerBuilder::into_router) transitions into a [`ServerRouter`], whose
 /// static type does not change as more services are added (so `if` branches and
 /// `for` loops work directly).
-pub struct ServerBuilder<AReq = Global, S: ?Sized = dyn DynService<Global> + Send + Sync> {
-    request_alloc: AReq,
+pub struct ServerBuilder<P = Global, S: ?Sized = dyn DynService<Global> + Send + Sync> {
+    request_alloc: P,
     max_decoding_message_size: usize,
     _service: PhantomData<fn() -> Box<S>>,
 }
 
-impl<AReq, S: ?Sized> fmt::Debug for ServerBuilder<AReq, S>
+impl<P, S: ?Sized> fmt::Debug for ServerBuilder<P, S>
 where
-    AReq: fmt::Debug,
+    P: fmt::Debug,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerBuilder")
@@ -53,9 +60,9 @@ where
     }
 }
 
-impl<AReq, S: ?Sized> Clone for ServerBuilder<AReq, S>
+impl<P, S: ?Sized> Clone for ServerBuilder<P, S>
 where
-    AReq: Clone,
+    P: Clone,
 {
     fn clone(&self) -> Self {
         Self {
@@ -110,6 +117,22 @@ where
         }
     }
 
+    /// Sets a per-RPC request allocator provider (`P`), preserving `Send + Sync`
+    /// service storage.
+    pub fn request_allocator_provider<'b, P>(
+        self,
+        provider: P,
+    ) -> ServerBuilder<P, dyn DynScopedService<P::Family> + Send + Sync + 'b>
+    where
+        P: RequestAllocProvider,
+    {
+        ServerBuilder {
+            request_alloc: provider,
+            max_decoding_message_size: self.max_decoding_message_size,
+            _service: PhantomData,
+        }
+    }
+
     /// Attaches the first `Send + Sync` routed service and returns a [`ServerRouter`].
     pub fn add_service<T>(
         self,
@@ -155,6 +178,22 @@ where
         }
     }
 
+    /// Sets a per-RPC request allocator provider (`P`), preserving `!Send`
+    /// (`local`) service storage.
+    pub fn request_allocator_provider<'b, P>(
+        self,
+        provider: P,
+    ) -> ServerBuilder<P, dyn DynScopedService<P::Family> + 'b>
+    where
+        P: RequestAllocProvider,
+    {
+        ServerBuilder {
+            request_alloc: provider,
+            max_decoding_message_size: self.max_decoding_message_size,
+            _service: PhantomData,
+        }
+    }
+
     /// Attaches the first local (`!Send` / `!Sync` allowed) routed service and
     /// returns a [`ServerRouter`].
     pub fn add_service<T>(self, service: T) -> ServerRouter<AReq, dyn DynService<AReq> + 'a>
@@ -179,7 +218,143 @@ where
     }
 }
 
-impl<AReq, S: ?Sized> ServerBuilder<AReq, S> {
+impl<'a, P> ServerBuilder<P, dyn DynScopedService<P::Family> + Send + Sync + 'a>
+where
+    P: RequestAllocProvider,
+{
+    /// Switches this builder to `!Send` / `!Sync` service storage
+    /// (`dyn DynScopedService<P::Family> + 'b`), allowing services that hold
+    /// `!Send` state such as `&Bump` or `Cell`.
+    pub fn local<'b>(self) -> ServerBuilder<P, dyn DynScopedService<P::Family> + 'b> {
+        ServerBuilder {
+            request_alloc: self.request_alloc,
+            max_decoding_message_size: self.max_decoding_message_size,
+            _service: PhantomData,
+        }
+    }
+
+    /// Switches back to cloning a single allocator value (`A`) for each request
+    /// decode, preserving `Send + Sync` service storage.
+    pub fn request_allocator<'b, A>(
+        self,
+        request_alloc: A,
+    ) -> ServerBuilder<A, dyn DynService<A> + Send + Sync + 'b>
+    where
+        A: Allocator + Clone + 'b,
+    {
+        ServerBuilder {
+            request_alloc,
+            max_decoding_message_size: self.max_decoding_message_size,
+            _service: PhantomData,
+        }
+    }
+
+    /// Replaces the per-RPC request allocator provider, preserving `Send + Sync`
+    /// service storage.
+    pub fn request_allocator_provider<'b, P2>(
+        self,
+        provider: P2,
+    ) -> ServerBuilder<P2, dyn DynScopedService<P2::Family> + Send + Sync + 'b>
+    where
+        P2: RequestAllocProvider,
+    {
+        ServerBuilder {
+            request_alloc: provider,
+            max_decoding_message_size: self.max_decoding_message_size,
+            _service: PhantomData,
+        }
+    }
+
+    /// Attaches the first `Send + Sync` routed service and returns a [`ServerRouter`].
+    pub fn add_service<T>(
+        self,
+        service: T,
+    ) -> ServerRouter<P, dyn DynScopedService<P::Family> + Send + Sync + 'a>
+    where
+        for<'rpc> T: Service<<P::Family as RequestAllocFamily>::Alloc<'rpc>>,
+        T: Send + Sync + 'a,
+    {
+        self.into_router().add_service(service)
+    }
+
+    /// Attaches an optional first `Send + Sync` routed service.
+    ///
+    /// When `None`, no service entry is added.
+    pub fn add_optional_service<T>(
+        self,
+        service: Option<T>,
+    ) -> ServerRouter<P, dyn DynScopedService<P::Family> + Send + Sync + 'a>
+    where
+        for<'rpc> T: Service<<P::Family as RequestAllocFamily>::Alloc<'rpc>>,
+        T: Send + Sync + 'a,
+    {
+        self.into_router().add_optional_service(service)
+    }
+}
+
+impl<'a, P> ServerBuilder<P, dyn DynScopedService<P::Family> + 'a>
+where
+    P: RequestAllocProvider,
+{
+    /// Switches back to cloning a single allocator value (`A`) for each request
+    /// decode, preserving `!Send` (`local`) service storage.
+    pub fn request_allocator<'b, A>(
+        self,
+        request_alloc: A,
+    ) -> ServerBuilder<A, dyn DynService<A> + 'b>
+    where
+        A: Allocator + Clone + 'b,
+    {
+        ServerBuilder {
+            request_alloc,
+            max_decoding_message_size: self.max_decoding_message_size,
+            _service: PhantomData,
+        }
+    }
+
+    /// Replaces the per-RPC request allocator provider, preserving `!Send`
+    /// (`local`) service storage.
+    pub fn request_allocator_provider<'b, P2>(
+        self,
+        provider: P2,
+    ) -> ServerBuilder<P2, dyn DynScopedService<P2::Family> + 'b>
+    where
+        P2: RequestAllocProvider,
+    {
+        ServerBuilder {
+            request_alloc: provider,
+            max_decoding_message_size: self.max_decoding_message_size,
+            _service: PhantomData,
+        }
+    }
+
+    /// Attaches the first local (`!Send` / `!Sync` allowed) routed service and
+    /// returns a [`ServerRouter`].
+    pub fn add_service<T>(self, service: T) -> ServerRouter<P, dyn DynScopedService<P::Family> + 'a>
+    where
+        for<'rpc> T: Service<<P::Family as RequestAllocFamily>::Alloc<'rpc>>,
+        T: 'a,
+    {
+        self.into_router().add_service(service)
+    }
+
+    /// Attaches an optional first local (`!Send` / `!Sync` allowed) routed
+    /// service.
+    ///
+    /// When `None`, no service entry is added.
+    pub fn add_optional_service<T>(
+        self,
+        service: Option<T>,
+    ) -> ServerRouter<P, dyn DynScopedService<P::Family> + 'a>
+    where
+        for<'rpc> T: Service<<P::Family as RequestAllocFamily>::Alloc<'rpc>>,
+        T: 'a,
+    {
+        self.into_router().add_optional_service(service)
+    }
+}
+
+impl<P, S: ?Sized> ServerBuilder<P, S> {
     /// Sets the maximum inbound gRPC message payload size accepted by the
     /// server (defaults to [`DEFAULT_MAX_DECODING_MESSAGE_SIZE`]).
     pub fn max_decoding_message_size(mut self, limit: usize) -> Self {
@@ -190,7 +365,7 @@ impl<AReq, S: ?Sized> ServerBuilder<AReq, S> {
     /// Transitions into an empty [`ServerRouter`] without registering a service yet.
     ///
     /// Useful when registering a dynamic number of services in a loop.
-    pub fn into_router(self) -> ServerRouter<AReq, S> {
+    pub fn into_router(self) -> ServerRouter<P, S> {
         ServerRouter {
             request_alloc: self.request_alloc,
             services: Vec::new(),
@@ -199,20 +374,21 @@ impl<AReq, S: ?Sized> ServerBuilder<AReq, S> {
     }
 }
 
-/// Multi-service server builder storing boxed [`DynService`] entries.
+/// Multi-service server builder storing boxed [`DynService`] or
+/// [`DynScopedService`] entries.
 ///
 /// Returned by [`ServerBuilder::add_service`], [`ServerBuilder::add_optional_service`], or
-/// [`ServerBuilder::into_router`]. Adding services keeps the same `ServerRouter<AReq, S>`
+/// [`ServerBuilder::into_router`]. Adding services keeps the same `ServerRouter<P, S>`
 /// type, so conditional registration and loops work directly.
-pub struct ServerRouter<AReq = Global, S: ?Sized = dyn DynService<Global> + Send + Sync> {
-    request_alloc: AReq,
+pub struct ServerRouter<P = Global, S: ?Sized = dyn DynService<Global> + Send + Sync> {
+    request_alloc: P,
     services: Vec<Box<S>>,
     max_decoding_message_size: usize,
 }
 
-impl<AReq, S: ?Sized> fmt::Debug for ServerRouter<AReq, S>
+impl<P, S: ?Sized> fmt::Debug for ServerRouter<P, S>
 where
-    AReq: fmt::Debug,
+    P: fmt::Debug,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerRouter")
@@ -223,7 +399,7 @@ where
     }
 }
 
-impl<AReq, S: ?Sized> ServerRouter<AReq, S> {
+impl<P, S: ?Sized> ServerRouter<P, S> {
     /// Sets the maximum inbound gRPC message payload size accepted by the
     /// server (defaults to [`DEFAULT_MAX_DECODING_MESSAGE_SIZE`]).
     pub fn max_decoding_message_size(mut self, limit: usize) -> Self {
@@ -289,13 +465,73 @@ where
     }
 }
 
-impl<AReq, S: ?Sized> ServerRouter<AReq, S>
+impl<'a, P> ServerRouter<P, dyn DynScopedService<P::Family> + Send + Sync + 'a>
 where
-    AReq: Allocator + Clone,
-    S: DynService<AReq>,
+    P: RequestAllocProvider,
+{
+    /// Registers an additional `Send + Sync` routed service in registration
+    /// order.
+    ///
+    /// If two services match the same `:path`, the earlier registration wins.
+    pub fn add_service<T>(mut self, service: T) -> Self
+    where
+        for<'rpc> T: Service<<P::Family as RequestAllocFamily>::Alloc<'rpc>>,
+        T: Send + Sync + 'a,
+    {
+        self.services.push(Box::new(service));
+        self
+    }
+
+    /// Registers an optional `Send + Sync` routed service if `Some`.
+    pub fn add_optional_service<T>(mut self, service: Option<T>) -> Self
+    where
+        for<'rpc> T: Service<<P::Family as RequestAllocFamily>::Alloc<'rpc>>,
+        T: Send + Sync + 'a,
+    {
+        if let Some(service) = service {
+            self.services.push(Box::new(service));
+        }
+        self
+    }
+}
+
+impl<'a, P> ServerRouter<P, dyn DynScopedService<P::Family> + 'a>
+where
+    P: RequestAllocProvider,
+{
+    /// Registers an additional local (`!Send` / `!Sync` allowed) routed service
+    /// in registration order.
+    ///
+    /// If two services match the same `:path`, the earlier registration wins.
+    pub fn add_service<T>(mut self, service: T) -> Self
+    where
+        for<'rpc> T: Service<<P::Family as RequestAllocFamily>::Alloc<'rpc>>,
+        T: 'a,
+    {
+        self.services.push(Box::new(service));
+        self
+    }
+
+    /// Registers an optional local (`!Send` / `!Sync` allowed) routed service
+    /// if `Some`.
+    pub fn add_optional_service<T>(mut self, service: Option<T>) -> Self
+    where
+        for<'rpc> T: Service<<P::Family as RequestAllocFamily>::Alloc<'rpc>>,
+        T: 'a,
+    {
+        if let Some(service) = service {
+            self.services.push(Box::new(service));
+        }
+        self
+    }
+}
+
+impl<P, S: ?Sized> ServerRouter<P, S>
+where
+    S: DispatchService<P>,
 {
     /// Finishes the router into a [`Server`].
-    pub fn build(self) -> Server<AReq, S> {
+    pub fn build(self) -> Server<P, S> {
         Server {
             request_alloc: self.request_alloc,
             services: self.services,
@@ -304,26 +540,30 @@ where
     }
 }
 
-/// gRPC server value: shared request allocator + registered services (`Vec<Box<S>>`).
+/// gRPC server value: request allocator (or [`RequestAllocProvider`]) +
+/// registered services (`Vec<Box<S>>`).
 ///
-/// The unsized parameter `S` defaults to `dyn DynService<AReq> + Send + Sync`,
+/// The unsized parameter `S` defaults to `dyn DynService<Global> + Send + Sync`,
 /// making `Server<Global>` automatically `Send + Sync + 'static`. Servers built
-/// with [`ServerBuilder::local`] use `S = dyn DynService<AReq> + 'a` to host `!Send`
-/// services and bump allocators without `Arc` or `Rc` overhead.
+/// with [`ServerBuilder::request_allocator_provider`] use
+/// `dyn DynScopedService<P::Family> + Send + Sync` (or
+/// `dyn DynScopedService<P::Family> + 'a` after [`ServerBuilder::local`]).
+/// Servers built with [`ServerBuilder::local`] host `!Send` services and bump
+/// allocators without `Arc` or `Rc` overhead.
 ///
 /// Live HTTP/2 dispatches through `h2::serve` or `h2::serve_connection`.
 /// [`serve`](Self::serve) / [`handle`](Self::handle) are buffered helpers for
 /// in-memory tests: they feed a complete request body into that same
 /// open-stream dispatch path.
-pub struct Server<AReq = Global, S: ?Sized = dyn DynService<Global> + Send + Sync> {
-    request_alloc: AReq,
+pub struct Server<P = Global, S: ?Sized = dyn DynService<Global> + Send + Sync> {
+    request_alloc: P,
     services: Vec<Box<S>>,
     max_decoding_message_size: usize,
 }
 
-impl<AReq, S: ?Sized> fmt::Debug for Server<AReq, S>
+impl<P, S: ?Sized> fmt::Debug for Server<P, S>
 where
-    AReq: fmt::Debug,
+    P: fmt::Debug,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Server")
@@ -350,7 +590,7 @@ impl Server<Global> {
     }
 }
 
-impl<AReq, S: ?Sized> Server<AReq, S> {
+impl<P, S: ?Sized> Server<P, S> {
     /// Returns the number of registered services.
     pub fn service_count(&self) -> usize {
         self.services.len()
@@ -372,27 +612,33 @@ where
     }
 }
 
-impl<AReq, S: ?Sized> Server<AReq, S>
+impl<P, S: ?Sized> Server<P, S>
 where
-    AReq: Allocator + Clone,
-    S: DynService<AReq>,
+    P: RequestAllocProvider,
+{
+    /// Borrow of the per-RPC request allocator provider configured on the builder.
+    pub fn request_allocator_provider(&self) -> &P {
+        &self.request_alloc
+    }
+}
+
+impl<P, S: ?Sized> Server<P, S>
+where
+    S: DispatchService<P>,
 {
     /// Dispatch one open RPC to the first registered service whose
-    /// [`DynService::handles_path`] returns `true`, or reply `Unimplemented`.
+    /// [`DispatchService::handles_path`] returns `true`, or reply `Unimplemented`.
     pub(crate) async fn dispatch<'a>(
         &'a self,
         path: &'a str,
         metadata: Metadata,
         chunks: ByteChunkStream,
         writer: Box<dyn ResponseWriter + 'a>,
-    ) -> Result<(), Status>
-    where
-        AReq: 'a,
-    {
+    ) -> Result<(), Status> {
         for service in &self.services {
             if service.handles_path(path) {
                 return service
-                    .call(path, self.request_alloc.clone(), metadata, chunks, writer)
+                    .dispatch(&self.request_alloc, path, metadata, chunks, writer)
                     .await;
             }
         }

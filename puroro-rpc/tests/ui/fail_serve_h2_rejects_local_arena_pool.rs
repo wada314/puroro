@@ -1,0 +1,43 @@
+//! [`puroro_rpc::LocalArenaPool`] uses `RefCell` and is `!Sync`, so it must be
+//! rejected by multi-threaded [`puroro_rpc::h2::serve`].
+
+use ::bumpalo::Bump;
+use ::puroro_rpc::h2::serve;
+use ::puroro_rpc::{
+    ByteChunkStream, LocalArenaPool, Metadata, ResponseWriter, Server, Service, Status,
+};
+use ::std::boxed::Box;
+use ::std::net::SocketAddr;
+
+struct Echo;
+
+impl<'a> Service<&'a Bump> for Echo {
+    fn handles_path(&self, _path: &str) -> bool {
+        true
+    }
+
+    async fn call<'c>(
+        &'c self,
+        _path: &'c str,
+        _request_alloc: &'a Bump,
+        _metadata: Metadata,
+        _chunks: ByteChunkStream,
+        mut writer: Box<dyn ResponseWriter + 'c>,
+    ) -> Result<(), Status>
+    where
+        &'a Bump: 'c,
+    {
+        writer.send_status(&Status::ok())?;
+        Ok(())
+    }
+}
+
+fn main() {
+    let pool = LocalArenaPool::new(Bump::new, Bump::reset);
+    let server = Server::builder()
+        .request_allocator_provider(pool)
+        .add_service(Echo)
+        .build();
+    let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let _fut = serve(server, addr);
+}

@@ -3,8 +3,7 @@
 use super::conn_mux;
 use super::error::Error;
 use crate::server::Server;
-use crate::service::DynService;
-use ::allocator_api2::alloc::Allocator;
+use crate::service::DispatchService;
 use ::futures_channel::mpsc::{self, UnboundedSender};
 use ::std::net::{SocketAddr, TcpStream as StdTcpStream};
 use ::std::num::NonZeroUsize;
@@ -21,10 +20,10 @@ struct WorkerPool {
 }
 
 impl WorkerPool {
-    fn new<AReq, S>(server: Arc<Server<AReq, S>>) -> Result<Self, Error>
+    fn new<P, S>(server: Arc<Server<P, S>>) -> Result<Self, Error>
     where
-        AReq: Allocator + Clone + Send + Sync + 'static,
-        S: DynService<AReq> + Send + Sync + ?Sized + 'static,
+        P: Send + Sync + 'static,
+        S: DispatchService<P> + Send + Sync + ?Sized + 'static,
     {
         let worker_count = thread::available_parallelism()
             .map(NonZeroUsize::get)
@@ -91,19 +90,22 @@ impl WorkerPool {
 /// not block accept or sibling streams on that connection. Accepted sockets are
 /// detached via `TcpStream::into_std` (nonblocking) before crossing threads and
 /// re-registered inside the target worker runtime. Requires `Send` + `Sync`
-/// types so the `Server` can be shared across worker threads via `Arc`.
+/// types so the `Server` can be shared across worker threads via `Arc` —
+/// [`crate::ArenaPool`] (with `Send` arenas and `Send + Sync` callbacks) works
+/// directly here.
 ///
 /// Dropping or aborting the future returned by `serve` stops accepting new
 /// connections, closes the worker queues, and detaches the worker threads so
 /// in-flight connections on each [`LocalSet`] are cancelled without blocking
 /// the caller.
 ///
-/// For `!Send` allocators or local services, accept TCP yourself on a
+/// For `!Send` / `!Sync` allocators or providers (such as `&Bump` or
+/// [`crate::LocalArenaPool`]) or local services, accept TCP yourself on a
 /// current-thread runtime and call [`serve_connection`].
-pub async fn serve<AReq, S>(server: Server<AReq, S>, addr: SocketAddr) -> Result<(), Error>
+pub async fn serve<P, S>(server: Server<P, S>, addr: SocketAddr) -> Result<(), Error>
 where
-    AReq: Allocator + Clone + Send + Sync + 'static,
-    S: DynService<AReq> + Send + Sync + ?Sized + 'static,
+    P: Send + Sync + 'static,
+    S: DispatchService<P> + Send + Sync + ?Sized + 'static,
 {
     let listener = TcpListener::bind(addr).await?;
     let mut pool = WorkerPool::new(Arc::new(server))?;
@@ -121,17 +123,13 @@ where
 
 /// Drive one TCP connection's HTTP/2 streams into [`Server`].
 ///
-/// `AReq` and `S` need not be `Send`: keep the allocator and local services on
-/// this task. Concurrent streams are multiplexed in-process — request DATA is
-/// fed while handler futures run, so one open bidi does not freeze the accept
-/// loop.
-pub async fn serve_connection<AReq, S>(
-    server: &Server<AReq, S>,
-    tcp: TcpStream,
-) -> Result<(), Error>
+/// `P` and `S` need not be `Send` or `Sync`: keep `&Bump`,
+/// [`crate::LocalArenaPool`], and local services on this task. Concurrent
+/// streams are multiplexed in-process — request DATA is fed while handler
+/// futures run, so one open bidi does not freeze the accept loop.
+pub async fn serve_connection<P, S>(server: &Server<P, S>, tcp: TcpStream) -> Result<(), Error>
 where
-    AReq: Allocator + Clone,
-    S: DynService<AReq> + ?Sized,
+    S: DispatchService<P> + ?Sized,
 {
     conn_mux::serve_connection(server, tcp).await
 }

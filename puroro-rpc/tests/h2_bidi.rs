@@ -1103,6 +1103,7 @@ async fn open_bidi_bump_heap_payload_resets_arena() {
                             match item {
                                 Ok(msg) => {
                                     let mut reply = Task::new();
+                                    reply.owner_id_mut().set(msg.owner_id().get());
                                     reply
                                         .title_mut()
                                         .set(&format!("echo:{}", msg.title().get()));
@@ -1159,6 +1160,7 @@ async fn open_bidi_bump_heap_payload_resets_arena() {
             // Long enough to exceed SSO inline capacity and allocate in `req_bump`.
             let title = format!("task-{i}-{}", "a".repeat(64));
             let mut task = Task::new_in(&req_bump);
+            task.owner_id_mut().set("bidi");
             task.title_mut().set(&title);
             assert!(
                 req_bump.allocated_bytes() > 0,
