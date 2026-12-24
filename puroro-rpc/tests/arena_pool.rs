@@ -17,7 +17,6 @@ use ::puroro_sample_generated::Task;
 use ::std::boxed::Box;
 use ::std::sync::Arc;
 use ::std::sync::atomic::{AtomicUsize, Ordering};
-use ::std::vec;
 use ::std::vec::Vec;
 
 const ECHO_GLOBAL_PATH: &str = "/sample.TaskPool/EchoGlobal";
@@ -524,7 +523,6 @@ fn router_optional_service_streaming_and_generated_wrapper_shapes() {
         .build();
     let direct_out = direct_server.handle(SECOND_PATH, Metadata::new(), &framed);
     assert_eq!(direct_out.grpc_status_code(), Code::Ok);
-    assert_eq!(vec![direct_out.grpc_status_code()], vec![Code::Ok]);
 }
 
 #[test]

@@ -13,10 +13,11 @@
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::core::fmt;
 use ::core::marker::PhantomData;
+use ::core::mem;
 use ::std::boxed::Box;
 use ::std::cell::RefCell;
 use ::std::rc::Rc;
-use ::std::sync::{Arc, Mutex};
+use ::std::sync::{Arc, Mutex, TryLockError};
 use ::std::vec::Vec;
 
 /// Default maximum number of idle arenas retained by [`LocalArenaPool`] and
@@ -27,7 +28,10 @@ pub const DEFAULT_MAX_RETAINED_ARENAS: usize = 64;
 ///
 /// Decoupled from [`RequestAllocProvider`] so non-`'static` providers (such as
 /// `&LocalArenaPool<Bump>` or pools with local closures) still allow
-/// `for<'rpc> T: Service<F::Alloc<'rpc>>`.
+/// `for<'rpc> T: Service<F::Alloc<'rpc>>`. Because this trait requires
+/// `'static`, pooled arena types used with [`BorrowedAlloc<T>`] must also be
+/// `'static`. Note that [`crate::DynScopedService::handles_path`] invokes
+/// `<T as Service<F::Alloc<'static>>>::handles_path` without acquiring a lease.
 pub trait RequestAllocFamily: 'static {
     /// Request allocator type for one RPC lifetime `'rpc`.
     type Alloc<'rpc>: Allocator + Clone + 'rpc;
@@ -202,7 +206,20 @@ where
 /// Each RPC checks out an exclusive arena via [`LocalArenaLease`]. When the
 /// lease drops, the `reset` callback runs and the arena is returned to the idle
 /// list (up to `max_retained`; set to `0` to drop every arena without resetting
-/// or pooling).
+/// or pooling). When `max_retained > 0`, `reset` also runs if the idle list is
+/// already full before the excess arena is dropped.
+///
+/// # Memory retention and panic contract
+///
+/// - **High-water mark:** Allocators such as `bumpalo::Bump::reset()` retain
+///   their largest allocated chunk. A single oversized RPC can leave that chunk
+///   cached inside up to `max_retained` idle arenas. To cap retained bytes,
+///   replace oversized arenas inside `reset` (e.g., check
+///   `allocated_bytes_including_metadata()` and assign a fresh `Bump::new()`
+///   when above a threshold).
+/// - **No panics in `reset`:** `reset` runs inside `Drop`. If an RPC handler
+///   is already unwinding from a panic and `reset` panics too, Rust aborts the
+///   process.
 pub struct LocalArenaPool<T, Init = fn() -> T, Reset = fn(&mut T)> {
     idle: RefCell<Vec<T>>,
     init: Init,
@@ -216,6 +233,9 @@ where
     Reset: Fn(&mut T),
 {
     /// Creates a new pool with [`DEFAULT_MAX_RETAINED_ARENAS`].
+    ///
+    /// `reset` runs inside [`LocalArenaLease`]'s `Drop` implementation and
+    /// must not panic (panicking while already unwinding aborts the process).
     pub fn new(init: Init, reset: Reset) -> Self {
         Self {
             idle: RefCell::new(Vec::new()),
@@ -246,8 +266,12 @@ impl<T, Init, Reset> LocalArenaPool<T, Init, Reset> {
     }
 
     /// Drops all idle arenas currently cached in this pool.
+    ///
+    /// Takes ownership of the idle buffer before dropping its elements so
+    /// arena destructors never run while the `RefCell` borrow is active.
     pub fn clear_idle(&self) {
-        self.idle.borrow_mut().clear();
+        let dropped = mem::take(&mut *self.idle.borrow_mut());
+        drop(dropped);
     }
 }
 
@@ -366,7 +390,23 @@ where
 /// Each RPC checks out an exclusive arena via [`ArenaLease`]. When the lease
 /// drops, the `reset` callback runs outside the lock and the arena is returned
 /// to the idle list (up to `max_retained`; set to `0` to drop every arena
-/// without resetting or pooling).
+/// without resetting or pooling). When `max_retained > 0`, `reset` also runs
+/// if the idle list is already full before the excess arena is dropped.
+///
+/// # Memory retention, poison recovery, and panic contract
+///
+/// - **High-water mark:** Allocators such as `bumpalo::Bump::reset()` retain
+///   their largest allocated chunk. A single oversized RPC can leave that chunk
+///   cached inside up to `max_retained` idle arenas. To cap retained bytes,
+///   replace oversized arenas inside `reset` (e.g., check
+///   `allocated_bytes_including_metadata()` and assign a fresh `Bump::new()`
+///   when above a threshold).
+/// - **No panics in `reset`:** `reset` runs inside `Drop`. If an RPC handler
+///   is already unwinding from a panic and `reset` panics too, Rust aborts the
+///   process.
+/// - **Mutex poison handling:** The idle vector only stores already-reset
+///   arenas, so all operations consistently recover from a poisoned mutex via
+///   `into_inner()`.
 pub struct ArenaPool<T, Init = fn() -> T, Reset = fn(&mut T)> {
     idle: Mutex<Vec<T>>,
     init: Init,
@@ -380,6 +420,9 @@ where
     Reset: Fn(&mut T),
 {
     /// Creates a new pool with [`DEFAULT_MAX_RETAINED_ARENAS`].
+    ///
+    /// `reset` runs inside [`ArenaLease`]'s `Drop` implementation and must not
+    /// panic (panicking while already unwinding aborts the process).
     pub fn new(init: Init, reset: Reset) -> Self {
         Self {
             idle: Mutex::new(Vec::new()),
@@ -416,11 +459,18 @@ impl<T, Init, Reset> ArenaPool<T, Init, Reset> {
     }
 
     /// Drops all idle arenas currently cached in this pool.
+    ///
+    /// Takes ownership of the idle buffer before releasing the lock so arena
+    /// destructors never run while the mutex is held.
     pub fn clear_idle(&self) {
-        self.idle
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clear();
+        let dropped = {
+            let mut idle = self
+                .idle
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            mem::take(&mut *idle)
+        };
+        drop(dropped);
     }
 }
 
@@ -431,8 +481,11 @@ impl<T, Init, Reset> fmt::Debug for ArenaPool<T, Init, Reset> {
             Ok(idle) => {
                 s.field("idle_len", &idle.len());
             }
-            Err(_) => {
+            Err(TryLockError::WouldBlock) => {
                 s.field("idle_len", &"<locked>");
+            }
+            Err(TryLockError::Poisoned(_)) => {
+                s.field("idle_len", &"<poisoned>");
             }
         }
         s.field("max_retained", &self.max_retained).finish()
@@ -486,9 +539,12 @@ where
         // Reset outside the mutex so a slow or panicking `reset` neither blocks
         // other workers nor poisons the idle list.
         (self.pool.reset)(&mut arena);
-        if let Ok(mut idle) = self.pool.idle.lock()
-            && idle.len() < self.pool.max_retained
-        {
+        let mut idle = self
+            .pool
+            .idle
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if idle.len() < self.pool.max_retained {
             idle.push(arena);
         }
     }
@@ -511,7 +567,10 @@ where
         let maybe_arena = if self.max_retained == 0 {
             None
         } else {
-            self.idle.lock().ok().and_then(|mut idle| idle.pop())
+            self.idle
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .pop()
         };
         let arena = maybe_arena.unwrap_or_else(&self.init);
         ArenaLease {
@@ -800,5 +859,119 @@ mod tests {
         assert_send_sync_static(&sync_pool);
         let arc_pool = Arc::new(sync_pool);
         assert_send_sync_static(&arc_pool);
+    }
+
+    #[test]
+    fn clear_idle_drops_outside_borrow_and_lock() {
+        struct DropObserver {
+            on_drop: Option<Box<dyn FnOnce()>>,
+        }
+
+        impl Drop for DropObserver {
+            fn drop(&mut self) {
+                if let Some(f) = self.on_drop.take() {
+                    f();
+                }
+            }
+        }
+
+        let local_pool = Rc::new(LocalArenaPool::new(
+            || DropObserver { on_drop: None },
+            |_| {},
+        ));
+        let local_check = Rc::clone(&local_pool);
+        let saw_zero_local = Rc::new(Cell::new(false));
+        let saw_zero_local_c = Rc::clone(&saw_zero_local);
+        local_pool.idle.borrow_mut().push(DropObserver {
+            on_drop: Some(Box::new(move || {
+                // Must not panic with BorrowMutError and must observe an empty idle list.
+                saw_zero_local_c.set(local_check.idle_len() == 0);
+            })),
+        });
+        assert_eq!(local_pool.idle_len(), 1);
+        local_pool.clear_idle();
+        assert!(saw_zero_local.get());
+        assert_eq!(local_pool.idle_len(), 0);
+
+        struct SyncDropObserver {
+            on_drop: Option<Box<dyn FnOnce() + Send>>,
+        }
+
+        impl Drop for SyncDropObserver {
+            fn drop(&mut self) {
+                if let Some(f) = self.on_drop.take() {
+                    f();
+                }
+            }
+        }
+
+        let sync_pool = Arc::new(ArenaPool::new(
+            || SyncDropObserver { on_drop: None },
+            |_| {},
+        ));
+        let sync_check = Arc::clone(&sync_pool);
+        let saw_zero_sync = Arc::new(AtomicUsize::new(0));
+        let saw_zero_sync_c = Arc::clone(&saw_zero_sync);
+        sync_pool.idle.lock().unwrap().push(SyncDropObserver {
+            on_drop: Some(Box::new(move || {
+                // Must not deadlock on `sync_pool.idle` and must observe an empty idle list.
+                if sync_check.idle_len() == 0 {
+                    saw_zero_sync_c.store(1, Ordering::Release);
+                }
+            })),
+        });
+        assert_eq!(sync_pool.idle_len(), 1);
+        sync_pool.clear_idle();
+        assert_eq!(saw_zero_sync.load(Ordering::Acquire), 1);
+        assert_eq!(sync_pool.idle_len(), 0);
+    }
+
+    #[test]
+    fn arena_pool_recovers_from_poisoned_mutex_and_reports_debug() {
+        let pool = ArenaPool::new(Bump::new, Bump::reset);
+        {
+            let _lease = pool.acquire();
+        }
+        assert_eq!(pool.idle_len(), 1);
+
+        // Poison the internal mutex by panicking while holding the guard.
+        let res = panic::catch_unwind(AssertUnwindSafe(|| {
+            let _guard = pool.idle.lock().unwrap();
+            panic!("poison idle mutex");
+        }));
+        assert!(res.is_err());
+        assert!(format!("{pool:?}").contains("<poisoned>"));
+        assert_eq!(pool.idle_len(), 1);
+
+        // Both acquire and drop must recover consistently rather than discarding arenas.
+        let lease = pool.acquire();
+        assert_eq!(pool.idle_len(), 0);
+        drop(lease);
+        assert_eq!(pool.idle_len(), 1);
+    }
+
+    #[test]
+    fn spike_arena_can_be_capped_via_reset_callback() {
+        const CAP_BYTES: usize = 64 * 1024;
+        let pool = LocalArenaPool::new(Bump::new, |b: &mut Bump| {
+            if b.allocated_bytes_including_metadata() > CAP_BYTES {
+                *b = Bump::new();
+            } else {
+                b.reset();
+            }
+        });
+
+        let spike_bytes = {
+            let lease = pool.acquire();
+            let _ = lease.allocator().alloc_slice_fill_default::<u8>(256 * 1024);
+            lease.allocator().allocated_bytes_including_metadata()
+        };
+        assert!(spike_bytes > CAP_BYTES);
+
+        let after_bytes = {
+            let lease = pool.acquire();
+            lease.allocator().allocated_bytes_including_metadata()
+        };
+        assert!(after_bytes <= CAP_BYTES);
     }
 }
