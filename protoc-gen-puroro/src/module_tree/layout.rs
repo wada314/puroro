@@ -7,8 +7,7 @@
 //! name peers as `self::_root::…` regardless of nesting depth or whether the
 //! forest is the crate root or an embedded submodule.
 
-use super::ModuleForest;
-use super::ModuleNode;
+use super::{ModuleForest, ModuleNode, ServiceStubKind, validate_subtree};
 use crate::error::{Error, Result};
 use crate::plugin_io::ResponseFile;
 use ::proc_macro2::Span;
@@ -36,6 +35,7 @@ pub fn render(
     file_descriptor_set: &[u8],
 ) -> Result<Vec<ResponseFile>> {
     reject_reserved_root_names(forest.root())?;
+    validate_subtree(forest.root())?;
     match layout {
         ModuleLayout::SingleFile { path } => {
             Ok(vec![render_single_file(forest, path, file_descriptor_set)])
@@ -75,11 +75,15 @@ fn render_node_items(
         items.push(descriptors_module(file_descriptor_set));
         items.extend(node.items().iter().cloned());
         items.push(root_alias_item(true));
-        items.extend(node.children().iter().map(render_child_mod));
     } else {
         items.push(nested_root_alias());
         items.extend(node.items().iter().cloned());
-        items.extend(node.children().iter().map(render_child_mod));
+    }
+    for child in node.children() {
+        items.push(render_child_mod(child));
+        if let Some(kind) = child.service_stub_container_kind() {
+            items.extend(service_stub_glob_reexports(child, kind));
+        }
     }
     items
 }
@@ -89,15 +93,36 @@ fn render_child_mod(child: &ModuleNode) -> Item {
         .name()
         .expect("layout-eligible child modules must be named")
         .clone();
+    let outer_attrs = child.outer_attrs();
     let inner_attrs = child.inner_attrs();
     // Nested packages never own the crate-wide descriptor set.
     let items = render_node_items(child, /* is_forest_root */ false, &[]);
     parse_quote! {
+        #(#outer_attrs)*
         pub mod #name {
             #(#inner_attrs)*
             #(#items)*
         }
     }
+}
+
+fn service_stub_glob_reexports(container: &ModuleNode, kind: ServiceStubKind) -> Vec<Item> {
+    let parent_ident = container
+        .name()
+        .expect("service stub container must be named");
+    let feature_lit = kind.feature_name();
+    container
+        .children()
+        .iter()
+        .map(|leaf| {
+            let nested = leaf.name().expect("service stub leaf must be named");
+            parse_quote! {
+                #[cfg(feature = #feature_lit)]
+                #[allow(ambiguous_glob_reexports)]
+                pub use self::#parent_ident::#nested::*;
+            }
+        })
+        .collect()
 }
 
 /// Re-export the runtime crate at the generated crate root (`generated::puroro`).
@@ -341,5 +366,134 @@ mod tests {
         let file = render_single_file(&forest, "lib.rs", &[]);
         assert!(file.content.contains("self::_root::example::Address"));
         let _ = file;
+    }
+
+    #[test]
+    fn renders_service_stub_container_with_cfg_and_allow_ambiguous_globs() {
+        use crate::descriptor::ProtoFqn;
+        use crate::module_tree::ModuleOrigin;
+        use ::quote::format_ident;
+        use ::syn::{AttrStyle, Attribute, ItemMod, parse_file};
+
+        let mut forest = ModuleForest::new();
+        let pkg = forest.ensure_package("example").unwrap();
+        for (kind, svc_a, svc_b) in [
+            (ServiceStubKind::Tonic, "Alpha", "Beta"),
+            (ServiceStubKind::Rpc, "Alpha", "Beta"),
+        ] {
+            let container = pkg.ensure_service_stub_container(kind, "example").unwrap();
+            for (mod_name, svc_name, file) in [
+                ("alpha_server", svc_a, "alpha.proto"),
+                ("beta_server", svc_b, "beta.proto"),
+            ] {
+                let mod_ident = format_ident!("{mod_name}");
+                let dummy_mod: ItemMod = parse_quote! {
+                    /// Generated stub doc.
+                    pub mod #mod_ident {
+                        #![allow(dead_code)]
+                        pub const SERVICE_NAME: &str = #svc_name;
+                    }
+                };
+                let (outer_attrs, inner_attrs): (Vec<Attribute>, Vec<Attribute>) = dummy_mod
+                    .attrs
+                    .into_iter()
+                    .partition(|attr| matches!(attr.style, AttrStyle::Outer));
+                container
+                    .install_service_stub(
+                        mod_ident,
+                        ModuleOrigin::ServiceStub {
+                            kind,
+                            service_fqn: ProtoFqn::from_package_path("example", &[svc_name]),
+                            proto_file: file.into(),
+                        },
+                        outer_attrs,
+                        inner_attrs,
+                        [parse_quote! {
+                            pub const SERVICE_NAME: &str = #svc_name;
+                        }],
+                    )
+                    .unwrap();
+            }
+        }
+
+        let rendered = render(
+            &forest,
+            &ModuleLayout::SingleFile {
+                path: "lib.rs".into(),
+            },
+            &[],
+        )
+        .unwrap();
+        let content = &rendered[0].content;
+        parse_file(content).expect("rendered output must be valid Rust");
+
+        assert_eq!(content.matches("pub mod tonic {").count(), 1, "{content}");
+        assert_eq!(content.matches("pub mod rpc {").count(), 1, "{content}");
+        assert_eq!(
+            content
+                .matches("#[allow(ambiguous_glob_reexports)]")
+                .count(),
+            4,
+            "{content}"
+        );
+        assert!(
+            content.contains("#[cfg(feature = \"tonic\")]\npub mod tonic")
+                || content.contains("#[cfg(feature = \"tonic\")]\n    pub mod tonic"),
+            "{content}"
+        );
+        assert!(
+            content.contains("#[cfg(feature = \"rpc\")]\npub mod rpc")
+                || content.contains("#[cfg(feature = \"rpc\")]\n    pub mod rpc"),
+            "{content}"
+        );
+        assert!(content.contains("/// Generated stub doc."), "{content}");
+        assert!(content.contains("#![allow(dead_code)]"), "{content}");
+        assert!(
+            content.contains("pub use self::tonic::alpha_server::*;"),
+            "{content}"
+        );
+        assert!(
+            content.contains("pub use self::tonic::beta_server::*;"),
+            "{content}"
+        );
+        assert!(
+            content.contains("pub use self::rpc::alpha_server::*;"),
+            "{content}"
+        );
+        assert!(
+            content.contains("pub use self::rpc::beta_server::*;"),
+            "{content}"
+        );
+    }
+
+    #[test]
+    fn render_rejects_manually_merged_incompatible_origins() {
+        use crate::descriptor::ProtoFqn;
+        use crate::module_tree::ModuleOrigin;
+        use ::quote::format_ident;
+
+        let mut forest = ModuleForest::new();
+        let pkg = forest.ensure_package("example").unwrap();
+        let node = pkg.get_or_insert_child(format_ident!("tonic"));
+        node.add_origin(ModuleOrigin::Message {
+            proto_fqn: ProtoFqn::parse(".example.Tonic"),
+        });
+        node.add_origin(ModuleOrigin::ServiceStubContainer {
+            kind: ServiceStubKind::Tonic,
+            package: "example".into(),
+        });
+
+        let err = render(
+            &forest,
+            &ModuleLayout::SingleFile {
+                path: "lib.rs".into(),
+            },
+            &[],
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("tonic"), "{msg}");
+        assert!(msg.contains(".example.Tonic"), "{msg}");
+        assert!(msg.contains("tonic stub container"), "{msg}");
     }
 }

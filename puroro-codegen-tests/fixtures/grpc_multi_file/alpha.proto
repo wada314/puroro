@@ -1,0 +1,15 @@
+syntax = "proto3";
+
+package multifile;
+
+message AlphaRequest {
+  string text = 1;
+}
+
+message AlphaReply {
+  string text = 1;
+}
+
+service Alpha {
+  rpc Ping(AlphaRequest) returns (AlphaReply);
+}
