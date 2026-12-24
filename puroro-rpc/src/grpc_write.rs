@@ -3,8 +3,10 @@
 //! Concrete adapters (feature `h2`) write HTTP/2 DATA / trailers. Core invoke
 //! helpers use this trait so they do not depend on the `h2` crate.
 
+use crate::frame::encode_payload_frame;
 use crate::metadata::Metadata;
 use crate::status::Status;
+use ::bytes::Bytes;
 use ::core::future::Future;
 use ::core::pin::Pin;
 use ::std::boxed::Box;
@@ -27,11 +29,16 @@ pub trait ResponseWriter {
     fn send_message_payload<'a>(
         &'a mut self,
         protobuf_payload: &'a [u8],
-    ) -> ResponseWriteFuture<'a>;
+    ) -> ResponseWriteFuture<'a> {
+        match encode_payload_frame(protobuf_payload) {
+            Ok(framed) => self.send_framed_bytes(framed),
+            Err(status) => ready(Err(status)),
+        }
+    }
 
-    /// Send already length-prefixed gRPC frame bytes (e.g. a buffered
-    /// [`crate::CallOutcome`] body).
-    fn send_framed_bytes<'a>(&'a mut self, framed: &'a [u8]) -> ResponseWriteFuture<'a>;
+    /// Send already length-prefixed gRPC frame bytes (e.g. from
+    /// `encode_message_frame` or a buffered [`crate::CallOutcome`] body).
+    fn send_framed_bytes(&mut self, framed: Bytes) -> ResponseWriteFuture<'_>;
 
     /// Send `grpc-status` / `grpc-message` trailers and end the stream.
     fn send_status(&mut self, status: &Status) -> Result<(), Status>;
@@ -53,7 +60,7 @@ impl ResponseWriter for Box<dyn ResponseWriter + '_> {
         (**self).send_message_payload(protobuf_payload)
     }
 
-    fn send_framed_bytes<'a>(&'a mut self, framed: &'a [u8]) -> ResponseWriteFuture<'a> {
+    fn send_framed_bytes(&mut self, framed: Bytes) -> ResponseWriteFuture<'_> {
         (**self).send_framed_bytes(framed)
     }
 

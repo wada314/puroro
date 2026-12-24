@@ -4,9 +4,9 @@ use ::bytes::{BufMut, Bytes, BytesMut};
 use ::core::pin::Pin;
 use ::core::task::{Context, Poll};
 use ::http_body::{Body, Frame};
-use ::puroro::Message;
 use ::puroro::tonic::PuroroDecoder;
-use ::puroro_sample_generated::Point;
+use ::puroro::{Message, StringMut};
+use ::puroro_sample_generated::{Point, Task};
 use ::tonic::Status;
 use ::tonic::codec::{HEADER_SIZE, Streaming};
 
@@ -59,6 +59,58 @@ async fn streaming_decode_bad_payload_is_internal() {
 
     let err = stream.message().await.expect_err("decode should fail");
     assert_eq!(err.code(), ::tonic::Code::Internal);
+}
+
+#[tokio::test]
+async fn streaming_decode_missing_required_field_is_internal() {
+    // `Task` has `MAY_HAVE_REQUIRED = true` (`owner_id` is required).
+    let mut task = Task::new();
+    task.title_mut().set("missing owner");
+    let payload = Message::encode_to_vec(&task);
+
+    let mut buf = BytesMut::new();
+    buf.reserve(payload.len() + HEADER_SIZE);
+    buf.put_u8(0);
+    buf.put_u32(payload.len() as u32);
+    buf.put_slice(&payload);
+
+    let body = MockBody::new(&buf);
+    let decoder = PuroroDecoder::<Task>::default();
+    let mut stream = Streaming::new_request(decoder, body, None, None);
+
+    let err = stream
+        .message()
+        .await
+        .expect_err("missing required field should fail");
+    assert_eq!(err.code(), ::tonic::Code::Internal);
+    assert!(err.message().contains("required field"));
+}
+
+#[tokio::test]
+async fn streaming_decode_with_required_field_succeeds() {
+    let mut task = Task::new();
+    task.owner_id_mut().set("alice");
+    task.title_mut().set("valid task");
+    let payload = Message::encode_to_vec(&task);
+
+    let mut buf = BytesMut::new();
+    buf.reserve(payload.len() + HEADER_SIZE);
+    buf.put_u8(0);
+    buf.put_u32(payload.len() as u32);
+    buf.put_slice(&payload);
+
+    let body = MockBody::new(&buf);
+    let decoder = PuroroDecoder::<Task>::default();
+    let mut stream = Streaming::new_request(decoder, body, None, None);
+
+    let got = stream
+        .message()
+        .await
+        .expect("status")
+        .expect("one message");
+    assert_eq!(got.owner_id().get(), "alice");
+    assert_eq!(got.title().get(), "valid task");
+    assert!(stream.message().await.expect("eof status").is_none());
 }
 
 #[derive(Debug)]

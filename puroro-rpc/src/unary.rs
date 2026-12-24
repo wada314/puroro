@@ -1,15 +1,9 @@
-//! Async unary invoke over a complete gRPC request body.
+//! Wire call outcome and gRPC status trailer helpers.
 
-use crate::frame::{self, decode_frame, encode_frame};
 use crate::metadata::Metadata;
-use crate::request::Request;
-use crate::response::Response;
 use crate::status::{Code, Status};
-use ::allocator_api2::alloc::Allocator;
 use ::bytes::Bytes;
-use ::core::future::Future;
 use ::http::{HeaderMap, HeaderName, HeaderValue};
-use ::puroro::Message;
 use ::std::string::String;
 use ::std::vec::Vec;
 
@@ -129,56 +123,6 @@ pub(crate) fn status_trailers(status: &Status) -> Metadata {
         );
     }
     trailers
-}
-
-/// Runs one unary RPC against an async handler.
-///
-/// Used by [`invoke_unary`](crate::invoke_unary); not a public entry point.
-/// The handler future is not `Send`-bounded. Awaiting it is what lets the
-/// connection task poll sibling streams.
-pub(crate) async fn call_unary<AReq, Req, Resp, Fut, H>(
-    request_alloc: AReq,
-    metadata: Metadata,
-    framed_request: &[u8],
-    handler: H,
-) -> CallOutcome
-where
-    AReq: Allocator + Clone,
-    Req: Message<Alloc = AReq>,
-    Resp: Message,
-    Resp::Alloc: Clone,
-    Fut: Future<Output = Result<Response<Resp>, Status>>,
-    H: FnOnce(Request<Req>) -> Fut,
-{
-    let payload = match decode_frame(framed_request) {
-        Ok(p) => p,
-        Err(e) => {
-            return CallOutcome::from_status(Status::from(e));
-        }
-    };
-
-    let mut msg = Req::new_in(request_alloc);
-    if let Err(e) = msg.merge_from(&mut &payload[..]) {
-        return CallOutcome::from_status(Status::new(Code::Internal, e.to_string()));
-    }
-
-    let request = Request::from_parts(metadata, msg);
-    match handler(request).await {
-        Ok(response) => {
-            let headers = response.metadata().clone();
-            let body = response.into_body();
-            let mut payload = Vec::new();
-            Message::encode(&body, &mut payload);
-            let mut body = Vec::with_capacity(frame::HEADER_LEN + payload.len());
-            encode_frame(&payload, &mut body);
-            CallOutcome {
-                headers,
-                body: Bytes::from(body),
-                trailers: status_trailers(&Status::ok()),
-            }
-        }
-        Err(status) => CallOutcome::from_status(status),
-    }
 }
 
 #[cfg(test)]

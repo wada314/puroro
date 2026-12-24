@@ -233,6 +233,9 @@ where
     fn decode(&mut self, buf: &mut DecodeBuf<'_>) -> Result<Option<Self::Item>, Self::Error> {
         let mut msg = U::new_in(self.alloc.clone());
         msg.merge_from(buf).map_err(from_decode_error)?;
+        if U::MAY_HAVE_REQUIRED {
+            msg.validate().map_err(from_decode_error)?;
+        }
         Ok(Some(msg))
     }
 

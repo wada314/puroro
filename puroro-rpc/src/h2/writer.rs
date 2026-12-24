@@ -1,7 +1,6 @@
 //! [`ResponseWriter`] adapter over `h2` [`SendResponse`] / [`SendStream`].
 
 use super::flow::send_data_when_capacity;
-use crate::frame::encode_frame;
 use crate::grpc_write::{ResponseWriteFuture, ResponseWriter};
 use crate::metadata::Metadata;
 use crate::status::{Code, Status};
@@ -11,7 +10,6 @@ use ::h2::SendStream;
 use ::h2::server::SendResponse;
 use ::http::{Response, header};
 use ::std::boxed::Box;
-use ::std::vec::Vec;
 
 const GRPC_CONTENT_TYPE: &str = "application/grpc";
 
@@ -81,18 +79,7 @@ impl ResponseWriter for H2GrpcWriter {
         Ok(())
     }
 
-    fn send_message_payload<'a>(
-        &'a mut self,
-        protobuf_payload: &'a [u8],
-    ) -> ResponseWriteFuture<'a> {
-        let mut framed = Vec::new();
-        encode_frame(protobuf_payload, &mut framed);
-        let framed = Bytes::from(framed);
-        Box::pin(async move { self.write_framed(framed).await })
-    }
-
-    fn send_framed_bytes<'a>(&'a mut self, framed: &'a [u8]) -> ResponseWriteFuture<'a> {
-        let framed = Bytes::copy_from_slice(framed);
+    fn send_framed_bytes(&mut self, framed: Bytes) -> ResponseWriteFuture<'_> {
         Box::pin(async move { self.write_framed(framed).await })
     }
 

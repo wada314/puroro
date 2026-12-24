@@ -457,7 +457,7 @@ impl ResponseWriter for SharedOutcomeWriter {
         grpc_write::ready(self.inner.borrow_mut().push_message(protobuf_payload))
     }
 
-    fn send_framed_bytes<'a>(&'a mut self, framed: &'a [u8]) -> ResponseWriteFuture<'a> {
+    fn send_framed_bytes(&mut self, framed: Bytes) -> ResponseWriteFuture<'_> {
         grpc_write::ready(self.inner.borrow_mut().push_framed(framed))
     }
 

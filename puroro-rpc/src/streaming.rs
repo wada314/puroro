@@ -11,18 +11,16 @@
 //! [`crate::Service::call`].
 
 use crate::byte_chunks::ByteChunkStream;
-use crate::frame::{FrameError, HEADER_LEN};
+use crate::frame::{FrameError, HEADER_LEN, encode_message_frame};
 use crate::grpc_write::ResponseWriter;
 use crate::metadata::Metadata;
 use crate::request::Request;
 use crate::response::Response;
 use crate::status::{Code, Status};
-use crate::unary::CallOutcome;
 use ::allocator_api2::alloc::Allocator;
-use ::bytes::{Bytes, BytesMut};
+use ::bytes::BytesMut;
 use ::core::future::{Future, poll_fn};
-use ::core::pin::Pin;
-use ::core::pin::pin;
+use ::core::pin::{Pin, pin};
 use ::core::task::{Context, Poll};
 use ::futures_core::Stream;
 use ::futures_util::StreamExt as _;
@@ -37,6 +35,9 @@ pub struct BufferedStream<M> {
     inner: vec::IntoIter<M>,
 }
 
+// Neither field is structurally pinned; `poll_next` only advances `Vec::IntoIter`.
+impl<M> Unpin for BufferedStream<M> {}
+
 impl<M> BufferedStream<M> {
     pub fn from_vec(messages: Vec<M>) -> Self {
         Self {
@@ -49,9 +50,7 @@ impl<M> Stream for BufferedStream<M> {
     type Item = Result<M, Status>;
 
     fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        // SAFETY: `BufferedStream` does not pin-project `inner`; we only move
-        // values out of the `IntoIter`.
-        let this = unsafe { self.get_unchecked_mut() };
+        let this = self.get_mut();
         Poll::Ready(this.inner.next().map(Ok))
     }
 }
@@ -71,6 +70,16 @@ where
     alloc: M::Alloc,
     max_decoding_message_size: usize,
     done: bool,
+}
+
+// No field of `Streaming` is structurally pinned (it never exposes a pinned
+// projection of `alloc` or `chunks` outside `Pin::new(&mut self.chunks)` where
+// `ByteChunkStream: Unpin`), so `Streaming<M>` is unconditionally `Unpin`.
+impl<M> Unpin for Streaming<M>
+where
+    M: Message,
+    M::Alloc: Clone,
+{
 }
 
 impl<M> Streaming<M>
@@ -183,6 +192,10 @@ where
         let mut msg = M::new_in(self.alloc.clone());
         msg.merge_from(&mut &payload[..])
             .map_err(|e| Status::new(Code::Internal, e.to_string()))?;
+        if M::MAY_HAVE_REQUIRED {
+            msg.validate()
+                .map_err(|e| Status::new(Code::Internal, e.to_string()))?;
+        }
         Ok(Some(msg))
     }
 }
@@ -195,9 +208,130 @@ where
     type Item = Result<M, Status>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = unsafe { self.get_unchecked_mut() };
-        this.poll_next_inner(cx)
+        self.get_mut().poll_next_inner(cx)
     }
+}
+
+/// Reads exactly one request message from `chunks`, rejecting empty streams
+/// (`Code::Internal`) and extra frames (`Code::Unimplemented`).
+async fn read_single_request<AReq, Req>(
+    request_alloc: AReq,
+    chunks: ByteChunkStream,
+    call_kind: &str,
+) -> Result<Req, Status>
+where
+    AReq: Allocator + Clone,
+    Req: Message<Alloc = AReq>,
+{
+    let mut streaming = Streaming::<Req>::new(chunks, request_alloc);
+    let request_msg = match streaming.message().await? {
+        Some(msg) => msg,
+        None => return Err(Status::new(Code::Internal, "missing request message")),
+    };
+    if streaming.message().await?.is_some() {
+        return Err(Status::new(
+            Code::Unimplemented,
+            format!("{call_kind} call received more than one request message"),
+        ));
+    }
+    Ok(request_msg)
+}
+
+async fn write_single_response<Resp, W>(
+    response: Response<Resp>,
+    writer: &mut W,
+) -> Result<(), Status>
+where
+    Resp: Message,
+    Resp::Alloc: Clone,
+    W: ResponseWriter,
+{
+    let (response_metadata, message) = response.into_parts();
+    let framed = match encode_message_frame(&message) {
+        Ok(framed) => framed,
+        Err(status) => {
+            let _ = writer.send_status(&status);
+            return Err(status);
+        }
+    };
+    writer.send_headers(&response_metadata)?;
+    writer.send_framed_bytes(framed).await?;
+    writer.send_status(&Status::ok())?;
+    Ok(())
+}
+
+async fn write_response_stream<Resp, S, W>(
+    response: Response<S>,
+    writer: &mut W,
+) -> Result<(), Status>
+where
+    Resp: Message,
+    Resp::Alloc: Clone,
+    S: Stream<Item = Result<Resp, Status>>,
+    W: ResponseWriter,
+{
+    let (response_metadata, body) = response.into_parts();
+    writer.send_headers(&response_metadata)?;
+    let mut stream = pin!(body);
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(message) => {
+                let framed = match encode_message_frame(&message) {
+                    Ok(framed) => framed,
+                    Err(status) => {
+                        let _ = writer.send_status(&status);
+                        return Err(status);
+                    }
+                };
+                writer.send_framed_bytes(framed).await?;
+            }
+            Err(status) => {
+                writer.send_status(&status)?;
+                return Ok(());
+            }
+        }
+    }
+    writer.send_status(&Status::ok())?;
+    Ok(())
+}
+
+/// Open-stream unary: read exactly one request message through [`Streaming`],
+/// run the handler, and write response headers, single framed body, and status
+/// directly through [`ResponseWriter`].
+pub(crate) async fn drive_unary<AReq, Req, Resp, Fut, H, W>(
+    request_alloc: AReq,
+    metadata: Metadata,
+    chunks: ByteChunkStream,
+    mut writer: W,
+    handler: H,
+) -> Result<(), Status>
+where
+    AReq: Allocator + Clone,
+    Req: Message<Alloc = AReq>,
+    Resp: Message,
+    Resp::Alloc: Clone,
+    Fut: Future<Output = Result<Response<Resp>, Status>>,
+    H: FnOnce(Request<Req>) -> Fut,
+    W: ResponseWriter,
+{
+    let request_msg = match read_single_request(request_alloc, chunks, "unary").await {
+        Ok(msg) => msg,
+        Err(status) => {
+            let _ = writer.send_status(&status);
+            return Err(status);
+        }
+    };
+
+    let request = Request::from_parts(metadata, request_msg);
+    let response = match handler(request).await {
+        Ok(response) => response,
+        Err(status) => {
+            let _ = writer.send_status(&status);
+            return Err(status);
+        }
+    };
+
+    write_single_response(response, &mut writer).await
 }
 
 /// Open-stream server-streaming: one request message, then flush each response
@@ -219,31 +353,13 @@ where
     H: FnOnce(Request<Req>) -> Fut,
     W: ResponseWriter,
 {
-    let mut streaming = pin!(Streaming::<Req>::new(chunks, request_alloc));
-    let request_msg = match streaming.next().await {
-        Some(Ok(msg)) => msg,
-        Some(Err(status)) => {
-            let _ = writer.send_status(&status);
-            return Err(status);
-        }
-        None => {
-            let status = Status::new(Code::Internal, "missing request message");
+    let request_msg = match read_single_request(request_alloc, chunks, "server-streaming").await {
+        Ok(msg) => msg,
+        Err(status) => {
             let _ = writer.send_status(&status);
             return Err(status);
         }
     };
-    // Reject extra request frames on a server-streaming call.
-    if let Some(extra) = streaming.next().await {
-        let status = match extra {
-            Ok(_) => Status::new(
-                Code::Unimplemented,
-                "server-streaming call received more than one request message",
-            ),
-            Err(status) => status,
-        };
-        let _ = writer.send_status(&status);
-        return Err(status);
-    }
 
     let request = Request::from_parts(metadata, request_msg);
     let response = match handler(request).await {
@@ -254,23 +370,7 @@ where
         }
     };
 
-    writer.send_headers(response.metadata())?;
-    let mut stream = pin!(response.into_body());
-    while let Some(item) = stream.next().await {
-        match item {
-            Ok(message) => {
-                let mut payload = Vec::new();
-                Message::encode(&message, &mut payload);
-                writer.send_message_payload(&payload).await?;
-            }
-            Err(status) => {
-                writer.send_status(&status)?;
-                return Ok(());
-            }
-        }
-    }
-    writer.send_status(&Status::ok())?;
-    Ok(())
+    write_response_stream(response, &mut writer).await
 }
 
 /// Open-stream client-streaming: request [`Streaming`] in, one response message
@@ -302,13 +402,7 @@ where
         }
     };
 
-    writer.send_headers(response.metadata())?;
-    let message = response.into_body();
-    let mut payload = Vec::new();
-    Message::encode(&message, &mut payload);
-    writer.send_message_payload(&payload).await?;
-    writer.send_status(&Status::ok())?;
-    Ok(())
+    write_single_response(response, &mut writer).await
 }
 
 /// Open-stream bidi: request [`Streaming`] + response message stream, flushed
@@ -340,100 +434,231 @@ where
         }
     };
 
-    writer.send_headers(response.metadata())?;
-    let mut stream = pin!(response.into_body());
-    while let Some(item) = stream.next().await {
-        match item {
-            Ok(message) => {
-                let mut payload = Vec::new();
-                Message::encode(&message, &mut payload);
-                writer.send_message_payload(&payload).await?;
-            }
-            Err(status) => {
-                writer.send_status(&status)?;
-                return Ok(());
-            }
-        }
-    }
-    writer.send_status(&Status::ok())?;
-    Ok(())
+    write_response_stream(response, &mut writer).await
 }
 
-/// Read every chunk into one unary frame buffer while enforcing
-/// [`ByteChunkStream::max_decoding_message_size`] before buffering oversized payloads.
-pub(crate) async fn collect_chunks(mut chunks: ByteChunkStream) -> Result<Bytes, Status> {
-    let limit = chunks.max_decoding_message_size();
-    let mut buf = BytesMut::new();
-    let mut expected_total: Option<usize> = None;
+#[cfg(test)]
+mod tests {
+    use super::{BufferedStream, Streaming, drive_server_streaming, drive_unary};
+    use crate::byte_chunks::{ByteChunkStream, byte_chunk_channel};
+    use crate::frame::{decode_frame, encode_frame};
+    use crate::grpc_write::{self, ResponseWriteFuture, ResponseWriter};
+    use crate::metadata::Metadata;
+    use crate::outcome_write::OutcomeWriter;
+    use crate::response::Response;
+    use crate::status::{Code, Status};
+    use crate::unary::CallOutcome;
+    use ::allocator_api2::alloc::Global;
+    use ::bytes::Bytes;
+    use ::core::marker::PhantomPinned;
+    use ::futures_executor::block_on;
+    use ::futures_util::stream;
+    use ::puroro::{Message, StringMut};
+    use ::puroro_sample_generated::{Point, Task};
+    use ::std::cell::RefCell;
+    use ::std::rc::Rc;
+    use ::std::vec;
+    use ::std::vec::Vec;
 
-    while let Some(chunk) = chunks.next().await {
-        let chunk = chunk?;
-        if chunk.is_empty() {
-            continue;
-        }
-        if let Some(total) = expected_total {
-            let remaining_in_frame = total - buf.len();
-            if chunk.len() > remaining_in_frame {
-                return Err(Status::from(FrameError::TrailingBytes {
-                    remaining: chunk.len() - remaining_in_frame,
-                }));
-            }
-            buf.extend_from_slice(&chunk);
-            continue;
-        }
+    struct TestWriter(Rc<RefCell<OutcomeWriter>>);
 
-        // Copy only up to the 5-byte frame header first so an oversized length
-        // prefix is rejected before buffering payload bytes.
-        let needed = HEADER_LEN - buf.len();
-        let head_take = chunk.len().min(needed);
-        buf.extend_from_slice(&chunk[..head_take]);
-        if buf[0] != 0 {
-            return Err(Status::from(FrameError::CompressedNotSupported));
+    impl TestWriter {
+        fn new() -> (Self, Rc<RefCell<OutcomeWriter>>) {
+            let inner = Rc::new(RefCell::new(OutcomeWriter::new()));
+            (Self(Rc::clone(&inner)), inner)
         }
-        if buf.len() < HEADER_LEN {
-            continue;
-        }
-
-        let len = u32::from_be_bytes(buf[1..5].try_into().expect("4 bytes")) as usize;
-        if len > limit {
-            return Err(Status::new(
-                Code::ResourceExhausted,
-                format!("gRPC message length {len} exceeds maximum {limit}"),
-            ));
-        }
-        let total = HEADER_LEN
-            .checked_add(len)
-            .ok_or_else(|| Status::new(Code::ResourceExhausted, "gRPC frame size overflow"))?;
-        expected_total = Some(total);
-
-        let rest = &chunk[head_take..];
-        let remaining_in_frame = total - buf.len();
-        if rest.len() > remaining_in_frame {
-            return Err(Status::from(FrameError::TrailingBytes {
-                remaining: rest.len() - remaining_in_frame,
-            }));
-        }
-        buf.extend_from_slice(rest);
     }
 
-    Ok(buf.freeze())
-}
+    impl ResponseWriter for TestWriter {
+        fn send_headers(&mut self, metadata: &Metadata) -> Result<(), Status> {
+            self.0.borrow_mut().send_headers(metadata)
+        }
 
-/// Drive a buffered unary (or drained server-streaming) via [`ResponseWriter`].
-pub(crate) async fn drive_buffered_outcome<W>(
-    outcome: CallOutcome,
-    mut writer: W,
-) -> Result<(), Status>
-where
-    W: ResponseWriter,
-{
-    if !outcome.body.is_empty() || !outcome.headers.as_header_map().is_empty() {
-        writer.send_headers(&outcome.headers)?;
+        fn send_framed_bytes(&mut self, framed: Bytes) -> ResponseWriteFuture<'_> {
+            grpc_write::ready(self.0.borrow_mut().push_framed(framed))
+        }
+
+        fn send_status(&mut self, status: &Status) -> Result<(), Status> {
+            self.0.borrow_mut().send_status(status)
+        }
     }
-    if !outcome.body.is_empty() {
-        writer.send_framed_bytes(&outcome.body).await?;
+
+    fn take_outcome(shared: Rc<RefCell<OutcomeWriter>>) -> CallOutcome {
+        Rc::try_unwrap(shared)
+            .expect("single owner")
+            .into_inner()
+            .into_outcome()
     }
-    let status = outcome.grpc_status();
-    writer.send_status(&status)?;
-    Ok(())
+
+    fn assert_unpin<T: Unpin>() {}
+
+    #[test]
+    fn streams_are_unpin_even_for_non_unpin_messages() {
+        assert_unpin::<BufferedStream<PhantomPinned>>();
+        fn check_streaming<M: Message>()
+        where
+            M::Alloc: Clone,
+        {
+            assert_unpin::<Streaming<M>>();
+        }
+        check_streaming::<Task<Global>>();
+    }
+
+    fn chunks_from(bytes: &[u8]) -> ByteChunkStream {
+        let (tx, chunks) = byte_chunk_channel();
+        if !bytes.is_empty() {
+            tx.send_chunk(Bytes::copy_from_slice(bytes)).expect("send");
+        }
+        tx.close();
+        chunks
+    }
+
+    fn frame_msg<M: Message>(msg: &M) -> Vec<u8> {
+        let payload = Message::encode_to_vec(msg);
+        let mut framed = Vec::new();
+        encode_frame(&payload, &mut framed);
+        framed
+    }
+
+    #[test]
+    fn streaming_decode_validates_may_have_required() {
+        // `Task` has `MAY_HAVE_REQUIRED = true` (`owner_id` is required).
+        let mut missing = Task::new();
+        missing.title_mut().set("no owner");
+        let mut stream = Streaming::<Task<Global>>::new(chunks_from(&frame_msg(&missing)), Global);
+        let err = block_on(stream.message()).expect_err("missing owner_id should fail");
+        assert_eq!(err.code(), Code::Internal);
+        assert!(err.message().contains("required field"));
+        assert!(block_on(stream.message()).expect("after error").is_none());
+
+        let mut valid = Task::new();
+        valid.owner_id_mut().set("alice");
+        valid.title_mut().set("with owner");
+        let mut stream = Streaming::<Task<Global>>::new(chunks_from(&frame_msg(&valid)), Global);
+        let decoded = block_on(stream.message())
+            .expect("status ok")
+            .expect("one task");
+        assert_eq!(decoded.owner_id().get(), "alice");
+        assert_eq!(decoded.title().get(), "with owner");
+        assert!(block_on(stream.message()).expect("eof").is_none());
+    }
+
+    #[test]
+    fn unary_and_server_streaming_share_cardinality_and_validation_errors() {
+        let one = frame_msg(&Point::new());
+        let mut two = one.clone();
+        two.extend_from_slice(&one);
+        let mut truncated = one.clone();
+        truncated.extend_from_slice(&[0_u8, 0, 0, 0, 5]);
+
+        let cases = [
+            ("empty", Vec::new(), Code::Internal),
+            ("two frames", two, Code::Unimplemented),
+            ("truncated trailing frame", truncated, Code::Internal),
+        ];
+
+        for (label, body, expected_code) in cases {
+            let (unary_writer, unary_state) = TestWriter::new();
+            let err = block_on(drive_unary::<_, Point<_>, Point<_>, _, _, _>(
+                Global,
+                Metadata::new(),
+                chunks_from(&body),
+                unary_writer,
+                |req| async move { Ok(Response::new(req.into_body())) },
+            ))
+            .expect_err(label);
+            assert_eq!(err.code(), expected_code, "unary {label}");
+            assert_eq!(
+                take_outcome(unary_state).grpc_status_code(),
+                expected_code,
+                "unary writer {label}"
+            );
+
+            let (ss_writer, ss_state) = TestWriter::new();
+            let err = block_on(drive_server_streaming::<_, Point<_>, Point<_>, _, _, _, _>(
+                Global,
+                Metadata::new(),
+                chunks_from(&body),
+                ss_writer,
+                |req| async move { Ok(Response::new(stream::iter(vec![Ok(req.into_body())]))) },
+            ))
+            .expect_err(label);
+            assert_eq!(err.code(), expected_code, "server-streaming {label}");
+            assert_eq!(
+                take_outcome(ss_state).grpc_status_code(),
+                expected_code,
+                "server-streaming writer {label}"
+            );
+        }
+
+        let mut missing_task = Task::new();
+        missing_task.title_mut().set("incomplete");
+        let missing_body = frame_msg(&missing_task);
+
+        let (unary_writer, unary_state) = TestWriter::new();
+        let err = block_on(drive_unary::<_, Task<_>, Task<_>, _, _, _>(
+            Global,
+            Metadata::new(),
+            chunks_from(&missing_body),
+            unary_writer,
+            |req| async move { Ok(Response::new(req.into_body())) },
+        ))
+        .expect_err("unary missing required");
+        assert_eq!(err.code(), Code::Internal);
+        assert_eq!(take_outcome(unary_state).grpc_status_code(), Code::Internal);
+    }
+
+    #[test]
+    fn drive_unary_writes_metadata_frame_and_preserves_error_message() {
+        let mut req = Point::new();
+        *req.x_mut() = 7;
+        *req.y_mut() = 8;
+
+        let (writer, state) = TestWriter::new();
+        block_on(drive_unary::<_, Point<_>, Point<_>, _, _, _>(
+            Global,
+            Metadata::new(),
+            chunks_from(&frame_msg(&req)),
+            writer,
+            |request| async move {
+                let mut reply = request.into_body();
+                *reply.x_mut() += 1;
+                let mut resp = Response::new(reply);
+                resp.metadata_mut()
+                    .insert_str("x-unary-header", "present")
+                    .expect("metadata");
+                Ok(resp)
+            },
+        ))
+        .expect("unary ok");
+
+        let outcome = take_outcome(state);
+        assert_eq!(outcome.grpc_status_code(), Code::Ok);
+        assert_eq!(
+            outcome
+                .headers
+                .get("x-unary-header")
+                .and_then(|v| v.to_str().ok()),
+            Some("present")
+        );
+        let decoded = Point::<Global>::decode(decode_frame(&outcome.body).expect("frame"))
+            .expect("decode point");
+        assert_eq!((decoded.x(), decoded.y()), (8, 8));
+
+        let err_msg = "100% 失敗\n詳細\t%ZZ";
+        let (err_writer, err_state) = TestWriter::new();
+        let err = block_on(drive_unary::<_, Point<_>, Point<Global>, _, _, _>(
+            Global,
+            Metadata::new(),
+            chunks_from(&frame_msg(&req)),
+            err_writer,
+            |_request| async move { Err(Status::new(Code::InvalidArgument, err_msg)) },
+        ))
+        .expect_err("unary error");
+        assert_eq!(err.code(), Code::InvalidArgument);
+        assert_eq!(err.message(), err_msg);
+        let outcome = take_outcome(err_state);
+        assert_eq!(outcome.grpc_status().code(), Code::InvalidArgument);
+        assert_eq!(outcome.grpc_status().message(), err_msg);
+    }
 }
