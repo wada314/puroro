@@ -44,6 +44,9 @@ pub fn render(
 }
 
 /// Expand `forest` into one source file with nested `pub mod` blocks.
+///
+/// Unlike [`render`], this skips reserved-root-name and origin/stub-nesting
+/// validation; prefer [`render`] for codegen output.
 pub fn render_single_file(
     forest: &ModuleForest,
     path: &str,
@@ -495,5 +498,58 @@ mod tests {
         assert!(msg.contains("tonic"), "{msg}");
         assert!(msg.contains(".example.Tonic"), "{msg}");
         assert!(msg.contains("tonic stub container"), "{msg}");
+    }
+
+    #[test]
+    fn render_rejects_invalid_service_stub_nesting() {
+        use crate::descriptor::ProtoFqn;
+        use crate::module_tree::ModuleOrigin;
+        use ::quote::format_ident;
+
+        let layout = ModuleLayout::SingleFile {
+            path: "lib.rs".into(),
+        };
+
+        // Container with the wrong module name.
+        let mut forest = ModuleForest::new();
+        let pkg = forest.ensure_package("example").unwrap();
+        let bad_name = pkg.get_or_insert_child(format_ident!("wrong"));
+        bad_name.add_origin(ModuleOrigin::ServiceStubContainer {
+            kind: ServiceStubKind::Tonic,
+            package: "example".into(),
+        });
+        let err = render(&forest, &layout, &[]).unwrap_err().to_string();
+        assert!(err.contains("must be named `tonic`"), "{err}");
+
+        // ServiceStub leaf placed directly under a package node.
+        let mut forest = ModuleForest::new();
+        let pkg = forest.ensure_package("example").unwrap();
+        let stray = pkg.get_or_insert_child(format_ident!("alpha_server"));
+        stray.add_origin(ModuleOrigin::ServiceStub {
+            kind: ServiceStubKind::Tonic,
+            service_fqn: ProtoFqn::parse(".example.Alpha"),
+            proto_file: "alpha.proto".into(),
+        });
+        let err = render(&forest, &layout, &[]).unwrap_err().to_string();
+        assert!(
+            err.contains("matching service stub container") && err.contains(".example.Alpha"),
+            "{err}"
+        );
+
+        // Non-ServiceStub child placed inside a ServiceStubContainer.
+        let mut forest = ModuleForest::new();
+        let pkg = forest.ensure_package("example").unwrap();
+        let container = pkg
+            .ensure_service_stub_container(ServiceStubKind::Tonic, "example")
+            .unwrap();
+        let bad_child = container.get_or_insert_child(format_ident!("helper"));
+        bad_child.add_origin(ModuleOrigin::Message {
+            proto_fqn: ProtoFqn::parse(".example.Helper"),
+        });
+        let err = render(&forest, &layout, &[]).unwrap_err().to_string();
+        assert!(
+            err.contains("child `helper`") && err.contains("must be a tonic service stub"),
+            "{err}"
+        );
     }
 }
