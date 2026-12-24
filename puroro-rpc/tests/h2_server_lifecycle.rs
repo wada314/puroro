@@ -8,9 +8,11 @@ use ::core::future::poll_fn;
 use ::core::num::NonZeroUsize;
 use ::core::time::Duration;
 use ::futures::stream::StreamExt as _;
-use ::h2::Ping;
 use ::h2::client as h2_client;
-use ::http::{HeaderValue, Method, Request as HttpRequest, StatusCode, header};
+use ::h2::{Ping, RecvStream};
+use ::http::{
+    HeaderValue, Method, Request as HttpRequest, Response as HttpResponse, StatusCode, header,
+};
 use ::puroro::{Message, StringMut as _};
 use ::puroro_rpc::h2::{self, Channel};
 use ::puroro_rpc::{
@@ -159,7 +161,7 @@ async fn spawn_goaway_proxy(
         let mut trigger_open = true;
         let mut goaway_sent = Some(goaway_sent);
 
-        loop {
+        'relay: loop {
             if goaway_pending && framing.at_boundary() {
                 if upstream_write
                     .write_all(&GOAWAY_NO_ERROR_FRAME)
@@ -167,7 +169,7 @@ async fn spawn_goaway_proxy(
                     .is_err()
                     || upstream_write.flush().await.is_err()
                 {
-                    break;
+                    break 'relay;
                 }
                 goaway_pending = false;
                 if let Some(tx) = goaway_sent.take() {
@@ -192,24 +194,25 @@ async fn spawn_goaway_proxy(
             };
 
             let n = match read_res {
-                Ok(0) | Err(_) => break,
+                Ok(0) | Err(_) => break 'relay,
                 Ok(n) => n,
             };
             let mut slice = &buf[..n];
             while !slice.is_empty() {
                 let step = framing.consume_until_boundary(slice);
                 if upstream_write.write_all(&slice[..step]).await.is_err() {
-                    break;
+                    break 'relay;
                 }
                 slice = &slice[step..];
-                if goaway_pending
-                    && framing.at_boundary()
-                    && upstream_write
+                if goaway_pending && framing.at_boundary() {
+                    if upstream_write
                         .write_all(&GOAWAY_NO_ERROR_FRAME)
                         .await
-                        .is_ok()
-                    && upstream_write.flush().await.is_ok()
-                {
+                        .is_err()
+                        || upstream_write.flush().await.is_err()
+                    {
+                        break 'relay;
+                    }
                     goaway_pending = false;
                     if let Some(tx) = goaway_sent.take() {
                         let _ = tx.send(());
@@ -217,7 +220,7 @@ async fn spawn_goaway_proxy(
                 }
             }
             if upstream_write.flush().await.is_err() {
-                break;
+                break 'relay;
             }
         }
         let _ = upstream_write.shutdown().await;
@@ -397,6 +400,39 @@ impl Service<Global> for LifecycleService {
     }
 }
 
+async fn read_grpc_response_task(resp: HttpResponse<RecvStream>, label: &str) -> Task<Global> {
+    assert_eq!(resp.status(), StatusCode::OK, "{label}");
+    let mut body = resp.into_body();
+    let mut received = Vec::new();
+    while let Some(chunk) = timeout(Duration::from_secs(5), body.data())
+        .await
+        .unwrap_or_else(|_| panic!("{label}: data timeout"))
+    {
+        let chunk = chunk.unwrap_or_else(|e| panic!("{label}: chunk error: {e}"));
+        let len = chunk.len();
+        received.extend_from_slice(&chunk);
+        body.flow_control().release_capacity(len).unwrap();
+    }
+    let trailers = timeout(Duration::from_secs(5), body.trailers())
+        .await
+        .unwrap_or_else(|_| panic!("{label}: trailers timeout"))
+        .unwrap_or_else(|e| panic!("{label}: trailers error: {e}"))
+        .unwrap_or_else(|| panic!("{label}: missing trailers"));
+    assert_eq!(
+        trailers.get("grpc-status").unwrap(),
+        "0",
+        "{label}: unexpected grpc-status"
+    );
+    drop(body);
+    let payload = decode_frame(&received).unwrap_or_else(|e| panic!("{label}: decode_frame: {e}"));
+    Task::<Global>::decode(payload).unwrap_or_else(|e| panic!("{label}: decode Task: {e}"))
+}
+
+/// Verifies end-to-end unary `GOAWAY` survival on `h2` 0.4.21 (where
+/// `poll_accept` couples to `poll_closed`, so `conn_mux` stays in `Accepting`
+/// until the active stream finishes; `ConnPhase::Draining` with an active
+/// stream is exercised directly by
+/// `conn_mux::tests::draining_phase_drives_poll_closed_for_window_update_and_flush`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goaway_while_unary_handler_gated_flushes_large_response_intact() {
     let (listener, server_addr) = bind_loopback().await;
@@ -463,31 +499,10 @@ async fn goaway_while_unary_handler_gated_flushes_large_response_intact() {
             .await
             .expect("resp timeout")
             .expect("resp");
-        assert_eq!(resp.status(), StatusCode::OK);
-        let mut body = resp.into_body();
-        let mut received = Vec::new();
-        while let Some(chunk) = timeout(Duration::from_secs(5), body.data())
-            .await
-            .expect("data timeout")
-        {
-            let chunk = chunk.expect("chunk");
-            let len = chunk.len();
-            received.extend_from_slice(&chunk);
-            body.flow_control().release_capacity(len).unwrap();
-        }
-        let trailers = timeout(Duration::from_secs(5), body.trailers())
-            .await
-            .expect("trailers timeout")
-            .expect("trailers")
-            .expect("some trailers");
-        assert_eq!(trailers.get("grpc-status").unwrap(), "0");
-
-        let payload = decode_frame(&received).expect("decode_frame");
-        let reply = Task::<Global>::decode(payload).expect("decode Task");
+        let reply = read_grpc_response_task(resp, "goaway unary").await;
         assert_eq!(reply.title().get().len(), LARGE_PAYLOAD_LEN);
         assert!(reply.title().get().bytes().all(|b| b == b'x'));
 
-        drop(body);
         drop(send_stream);
         drop(ping_pong);
         drop(send_req);
@@ -505,6 +520,9 @@ async fn goaway_while_unary_handler_gated_flushes_large_response_intact() {
     server_res.expect("serve_connection should exit cleanly after GOAWAY drain");
 }
 
+/// Verifies end-to-end streaming `GOAWAY` survival on `h2` 0.4.21 while an
+/// inbound request body remains half-open (see note on the unary test above
+/// regarding `ConnPhase::Draining`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goaway_while_streaming_request_in_flight_completes_intact() {
     let (listener, server_addr) = bind_loopback().await;
@@ -571,30 +589,9 @@ async fn goaway_while_streaming_request_in_flight_completes_intact() {
             .await
             .expect("resp timeout")
             .expect("resp");
-        assert_eq!(resp.status(), StatusCode::OK);
-        let mut body = resp.into_body();
-        let mut received = Vec::new();
-        while let Some(chunk) = timeout(Duration::from_secs(5), body.data())
-            .await
-            .expect("data timeout")
-        {
-            let chunk = chunk.expect("chunk");
-            let len = chunk.len();
-            received.extend_from_slice(&chunk);
-            body.flow_control().release_capacity(len).unwrap();
-        }
-        let trailers = timeout(Duration::from_secs(5), body.trailers())
-            .await
-            .expect("trailers timeout")
-            .expect("trailers")
-            .expect("some trailers");
-        assert_eq!(trailers.get("grpc-status").unwrap(), "0");
-
-        let payload = decode_frame(&received).expect("decode_frame");
-        let reply = Task::<Global>::decode(payload).expect("decode Task");
+        let reply = read_grpc_response_task(resp, "goaway streaming").await;
         assert_eq!(reply.title().get(), "count=2");
 
-        drop(body);
         drop(send_stream);
         drop(ping_pong);
         drop(send_req);
@@ -633,11 +630,12 @@ async fn http_validation_rejects_non_post_and_invalid_content_type_preserving_si
         let (mut send_req, conn) = h2_client::handshake(tcp).await.expect("handshake");
         let conn_task = ::tokio::spawn(conn);
 
-        // Open sibling stream 1 (valid gated unary request).
+        // Open sibling stream 1 as a half-open client-streaming request so both
+        // `handlers` and `open_bodies` remain active across the rejected calls.
         poll_fn(|cx| send_req.poll_ready(cx)).await.expect("ready");
         let sibling_req = HttpRequest::builder()
             .method(Method::POST)
-            .uri(GATED_LARGE_PATH)
+            .uri(GATED_CS_PATH)
             .header(header::CONTENT_TYPE, "application/grpc")
             .header("te", "trailers")
             .body(())
@@ -645,8 +643,8 @@ async fn http_validation_rejects_non_post_and_invalid_content_type_preserving_si
         let (sibling_resp_fut, mut sibling_send) =
             send_req.send_request(sibling_req, false).expect("sibling");
         sibling_send
-            .send_data(frame_task("sibling-ok"), true)
-            .expect("sibling data");
+            .send_data(frame_task("sibling-1"), false)
+            .expect("sibling data 1");
         timeout(Duration::from_secs(5), entered_rx)
             .await
             .expect("entered timeout")
@@ -716,8 +714,11 @@ async fn http_validation_rejects_non_post_and_invalid_content_type_preserving_si
             assert!(resp.body().is_end_stream());
         }
 
-        // POST with text/plain and half-open DATA -> 415
-        {
+        // 3 POST requests with text/plain and 32 KiB half-open DATA each
+        // (96 KiB total > 65,535-byte default connection window) -> 415 and
+        // connection window reclaimed for subsequent valid streams.
+        let bad_chunk = Bytes::from(vec![b'z'; 32 * 1024]);
+        for _ in 0..3 {
             poll_fn(|cx| send_req.poll_ready(cx)).await.expect("ready");
             let req = HttpRequest::builder()
                 .method(Method::POST)
@@ -728,7 +729,7 @@ async fn http_validation_rejects_non_post_and_invalid_content_type_preserving_si
             let (resp_fut, mut send_stream) =
                 send_req.send_request(req, false).expect("text/plain");
             send_stream
-                .send_data(Bytes::from_static(b"not-grpc"), false)
+                .send_data(bad_chunk.clone(), false)
                 .expect("send bad data");
             let resp = timeout(Duration::from_secs(5), resp_fut)
                 .await
@@ -753,6 +754,7 @@ async fn http_validation_rejects_non_post_and_invalid_content_type_preserving_si
                 .expect("grpc-web timeout")
                 .expect("grpc-web resp");
             assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+            assert!(resp.body().is_end_stream());
         }
 
         // POST with duplicate content-type -> 415
@@ -775,6 +777,7 @@ async fn http_validation_rejects_non_post_and_invalid_content_type_preserving_si
                 .expect("dup ct timeout")
                 .expect("dup ct resp");
             assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+            assert!(resp.body().is_end_stream());
         }
 
         // Valid POST with application/grpc+proto, te: trailers, x-custom: hello
@@ -796,48 +799,22 @@ async fn http_validation_rejects_non_post_and_invalid_content_type_preserving_si
                 .await
                 .expect("valid timeout")
                 .expect("valid resp");
-            assert_eq!(resp.status(), StatusCode::OK, "content-type: {ct}");
-            let mut body = resp.into_body();
-            let mut received = Vec::new();
-            while let Some(chunk) = body.data().await {
-                let chunk = chunk.expect("chunk");
-                let len = chunk.len();
-                received.extend_from_slice(&chunk);
-                body.flow_control().release_capacity(len).unwrap();
-            }
-            let trailers = body.trailers().await.expect("trailers").expect("some");
-            assert_eq!(
-                trailers.get("grpc-status").unwrap(),
-                "0",
-                "content-type: {ct} (metadata leak?)"
-            );
-            let reply =
-                Task::<Global>::decode(decode_frame(&received).expect("frame")).expect("decode");
+            let reply = read_grpc_response_task(resp, ct).await;
             assert_eq!(reply.title().get(), "hello");
         }
 
-        // Release gated sibling stream 1 and verify it finishes intact.
+        // Finish half-open sibling stream 1 and verify it receives both messages intact.
+        sibling_send
+            .send_data(frame_task("sibling-2"), true)
+            .expect("sibling data 2");
         release_tx.send(()).expect("release sibling");
         let resp = timeout(Duration::from_secs(5), sibling_resp_fut)
             .await
             .expect("sibling timeout")
             .expect("sibling resp");
-        assert_eq!(resp.status(), StatusCode::OK);
-        let mut body = resp.into_body();
-        let mut received = Vec::new();
-        while let Some(chunk) = body.data().await {
-            let chunk = chunk.expect("chunk");
-            let len = chunk.len();
-            received.extend_from_slice(&chunk);
-            body.flow_control().release_capacity(len).unwrap();
-        }
-        let trailers = body.trailers().await.expect("trailers").expect("some");
-        assert_eq!(trailers.get("grpc-status").unwrap(), "0");
-        let reply =
-            Task::<Global>::decode(decode_frame(&received).expect("frame")).expect("decode");
-        assert_eq!(reply.title().get(), "sibling-ok");
+        let reply = read_grpc_response_task(resp, "sibling").await;
+        assert_eq!(reply.title().get(), "count=2");
 
-        drop(body);
         drop(sibling_send);
         drop(send_req);
         let _ = conn_task.await;

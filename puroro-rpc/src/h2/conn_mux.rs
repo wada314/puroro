@@ -98,7 +98,7 @@ where
             return Ok(());
         }
 
-        match next_event(&mut conn, &mut open_bodies, &mut handlers, phase).await? {
+        match next_event(&mut conn, &mut open_bodies, &mut handlers, phase).await {
             ConnEvent::Accepted(accepted) => {
                 let (request, respond) = *accepted;
                 start_open_call(server, request, respond, &mut open_bodies, &mut handlers);
@@ -126,12 +126,12 @@ where
             ConnEvent::AcceptClosed => {
                 phase = ConnPhase::Draining;
             }
-            ConnEvent::ConnClosed(res) => {
+            ConnEvent::ConnClosed(Ok(())) => {
                 phase = ConnPhase::Closed;
-                if let Err(err) = res {
-                    fail_open_bodies(&mut open_bodies);
-                    return Err(err.into());
-                }
+            }
+            ConnEvent::ConnClosed(Err(err)) => {
+                fail_open_bodies(&mut open_bodies);
+                return Err(err.into());
             }
             ConnEvent::IncompleteBodies => {
                 fail_open_bodies(&mut open_bodies);
@@ -174,6 +174,9 @@ fn is_http_token_byte(byte: u8) -> bool {
         )
 }
 
+/// Accept a single `content-type` header matching `application/grpc` or
+/// `application/grpc+<tchar+>` (RFC 9110 token). Parameters after `;` are
+/// ignored, matching standard gRPC over HTTP/2 server behavior.
 fn is_grpc_content_type(headers: &HeaderMap) -> bool {
     let mut values = headers.get_all(header::CONTENT_TYPE).iter();
     let (Some(value), None) = (values.next(), values.next()) else {
@@ -248,12 +251,25 @@ fn start_open_call<'a, AReq, S>(
 
 enum ConnEvent {
     Accepted(Box<(Request<RecvStream>, SendResponse<Bytes>)>),
-    BodyChunk { index: usize, chunk: Bytes },
-    BodyEnd { index: usize },
-    BodyError { index: usize, error: H2CrateError },
-    ReceiverDropped { index: usize },
+    BodyChunk {
+        index: usize,
+        chunk: Bytes,
+    },
+    BodyEnd {
+        index: usize,
+    },
+    BodyError {
+        index: usize,
+        error: H2CrateError,
+    },
+    ReceiverDropped {
+        index: usize,
+    },
     AcceptClosed,
     ConnClosed(Result<(), H2CrateError>),
+    /// Defensive fallback if `poll_closed` resolves `Ok(())` while an
+    /// `OpenBody` still yields `Pending` (on real `h2` EOF, `poll_data` yields
+    /// `Some(Err(BrokenPipe))` -> `BodyError` first).
     IncompleteBodies,
     Closed,
 }
@@ -263,7 +279,7 @@ async fn next_event<'a, T>(
     open_bodies: &mut [OpenBody],
     handlers: &mut FuturesUnordered<Pin<Box<dyn Future<Output = ()> + 'a>>>,
     phase: ConnPhase,
-) -> Result<ConnEvent, Error>
+) -> ConnEvent
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
@@ -273,16 +289,16 @@ where
         // consumer finishes with it or drops `ByteChunkStream`.
         for (index, stream) in open_bodies.iter_mut().enumerate() {
             if stream.tx.poll_receiver_dropped(cx).is_ready() {
-                return Poll::Ready(Ok(ConnEvent::ReceiverDropped { index }));
+                return Poll::Ready(ConnEvent::ReceiverDropped { index });
             }
             if let Poll::Ready(ready) = stream.body.poll_data(cx) {
                 return match ready {
-                    Some(Ok(chunk)) => Poll::Ready(Ok(ConnEvent::BodyChunk {
+                    Some(Ok(chunk)) => Poll::Ready(ConnEvent::BodyChunk {
                         index,
                         chunk: into_flow_controlled_bytes(chunk, stream.body.flow_control()),
-                    })),
-                    Some(Err(e)) => Poll::Ready(Ok(ConnEvent::BodyError { index, error: e })),
-                    None => Poll::Ready(Ok(ConnEvent::BodyEnd { index })),
+                    }),
+                    Some(Err(e)) => Poll::Ready(ConnEvent::BodyError { index, error: e }),
+                    None => Poll::Ready(ConnEvent::BodyEnd { index }),
                 };
             }
         }
@@ -296,32 +312,32 @@ where
         // alongside the response trailers rather than on a later tick.
         for (index, stream) in open_bodies.iter().enumerate() {
             if stream.tx.poll_receiver_dropped(cx).is_ready() {
-                return Poll::Ready(Ok(ConnEvent::ReceiverDropped { index }));
+                return Poll::Ready(ConnEvent::ReceiverDropped { index });
             }
         }
 
         match phase {
             ConnPhase::Accepting => match conn.poll_accept(cx) {
                 Poll::Ready(Some(Ok((request, respond)))) => {
-                    return Poll::Ready(Ok(ConnEvent::Accepted(Box::new((request, respond)))));
+                    return Poll::Ready(ConnEvent::Accepted(Box::new((request, respond))));
                 }
                 Poll::Ready(Some(Err(e))) => {
-                    return Poll::Ready(Ok(ConnEvent::ConnClosed(Err(e))));
+                    return Poll::Ready(ConnEvent::ConnClosed(Err(e)));
                 }
-                Poll::Ready(None) => return Poll::Ready(Ok(ConnEvent::AcceptClosed)),
+                Poll::Ready(None) => return Poll::Ready(ConnEvent::AcceptClosed),
                 Poll::Pending => {}
             },
             ConnPhase::Draining => {
                 if let Poll::Ready(res) = conn.poll_closed(cx) {
-                    return Poll::Ready(Ok(ConnEvent::ConnClosed(res)));
+                    return Poll::Ready(ConnEvent::ConnClosed(res));
                 }
             }
             ConnPhase::Closed => {
                 if !open_bodies.is_empty() {
-                    return Poll::Ready(Ok(ConnEvent::IncompleteBodies));
+                    return Poll::Ready(ConnEvent::IncompleteBodies);
                 }
                 if handlers.is_empty() {
-                    return Poll::Ready(Ok(ConnEvent::Closed));
+                    return Poll::Ready(ConnEvent::Closed);
                 }
             }
         }
@@ -396,12 +412,15 @@ mod tests {
         let valid = [
             "application/grpc",
             "application/grpc+proto",
+            "application/grpc+PROTO",
             "application/grpc+json",
             "application/grpc; charset=utf-8",
             "application/grpc ; charset=utf-8",
+            "application/grpc+proto;charset=utf-8",
             "application/grpc+proto; charset=utf-8",
             "APPLICATION/GRPC",
             " application/grpc ",
+            "application/grpc\t",
         ];
         for raw in valid {
             let mut headers = HeaderMap::new();
@@ -424,6 +443,14 @@ mod tests {
             assert!(!is_grpc_content_type(&headers), "expected invalid: {raw:?}");
         }
 
+        // Non-UTF-8 content-type
+        let mut non_utf8 = HeaderMap::new();
+        non_utf8.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_bytes(b"application/grpc\xff").unwrap(),
+        );
+        assert!(!is_grpc_content_type(&non_utf8));
+
         // Missing content-type
         assert!(!is_grpc_content_type(&HeaderMap::new()));
 
@@ -440,6 +467,11 @@ mod tests {
         assert!(!is_grpc_content_type(&dup));
     }
 
+    /// Directly enters `ConnPhase::Draining` because `h2` 0.4.21 couples
+    /// `poll_accept` to `poll_closed` (returning `None` only once closed).
+    /// Dropping `send_req` leaves `conn_task` alive while `body` holds the
+    /// open stream reference, so the server must drive `conn.poll_closed` to
+    /// process `WINDOW_UPDATE`s and flush the 128 KiB response + trailers.
     #[tokio::test(flavor = "current_thread")]
     async fn draining_phase_drives_poll_closed_for_window_update_and_flush() {
         const PAYLOAD_LEN: usize = 128 * 1024;
@@ -580,6 +612,114 @@ mod tests {
         assert!(
             server_res.is_err(),
             "expected error for incomplete open bodies"
+        );
+        let status = chunks
+            .next()
+            .await
+            .expect("error item")
+            .expect_err("expected Unavailable");
+        assert_eq!(status.code(), Code::Unavailable);
+        assert!(chunks.next().await.is_none(), "stream should be closed");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn draining_phase_error_fails_active_open_bodies() {
+        use ::tokio::io::AsyncWriteExt as _;
+
+        let server = Server::builder()
+            .request_allocator(Global)
+            .add_service(LargeGatedService {
+                entered: Mutex::new(None),
+                release: Mutex::new(None),
+                payload: Vec::new(),
+            })
+            .build();
+        let (mut client_io, server_io) = duplex(16 * 1024);
+        let (accepted_tx, accepted_rx) = oneshot::channel();
+
+        let server_task = async move {
+            let mut conn = h2_server::handshake(server_io).await.expect("handshake");
+            let (request, _respond) = conn.accept().await.expect("some").expect("accepted");
+            let _ = accepted_tx.send(());
+            let (tx, chunks) = byte_chunk_channel();
+            let open_bodies = vec![OpenBody {
+                body: request.into_body(),
+                tx,
+            }];
+            let res = run_loop(
+                &server,
+                conn,
+                open_bodies,
+                FuturesUnordered::new(),
+                ConnPhase::Draining,
+            )
+            .await;
+            (res, chunks)
+        };
+
+        let client_task = async move {
+            // Write HTTP/2 client preface + SETTINGS + HEADERS for stream 1 (no
+            // END_STREAM), wait until `conn.accept()` returns so `run_loop` is
+            // entered, then inject a malformed frame to trigger a protocol
+            // error in `conn.poll_closed`.
+            const CLIENT_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+            // Empty SETTINGS frame (type=0x04, flags=0, stream=0, len=0)
+            const SETTINGS_FRAME: [u8; 9] = [0, 0, 0, 0x04, 0, 0, 0, 0, 0];
+            // Minimal valid HPACK HEADERS frame for stream 1 (END_HEADERS, no END_STREAM):
+            // :method=POST (0x83), :scheme=http (0x86), :path=/ (0x84),
+            // content-type=application/grpc (literal header field with incremental indexing, idx 31).
+            const HEADERS_PAYLOAD: &[u8] = &[
+                0x83, 0x86, 0x84, 0x5f, 0x10, b'a', b'p', b'p', b'l', b'i', b'c', b'a', b't', b'i',
+                b'o', b'n', b'/', b'g', b'r', b'p', b'c',
+            ];
+            client_io.write_all(CLIENT_PREFACE).await.expect("preface");
+            client_io
+                .write_all(&SETTINGS_FRAME)
+                .await
+                .expect("settings");
+            let len = HEADERS_PAYLOAD.len() as u32;
+            let header = [
+                (len >> 16) as u8,
+                (len >> 8) as u8,
+                len as u8,
+                0x01, // HEADERS
+                0x04, // END_HEADERS (no END_STREAM)
+                0,
+                0,
+                0,
+                1, // stream 1
+            ];
+            client_io.write_all(&header).await.expect("headers hdr");
+            client_io
+                .write_all(HEADERS_PAYLOAD)
+                .await
+                .expect("headers payload");
+            client_io.flush().await.expect("flush headers");
+
+            timeout(Duration::from_secs(5), accepted_rx)
+                .await
+                .expect("accepted timeout")
+                .expect("accepted");
+
+            // Frame with invalid length (WINDOW_UPDATE must have length 4, send 0)
+            const BAD_WINDOW_UPDATE: [u8; 9] = [0, 0, 0, 0x08, 0, 0, 0, 0, 0];
+            client_io
+                .write_all(&BAD_WINDOW_UPDATE)
+                .await
+                .expect("bad frame");
+            client_io.flush().await.expect("flush bad frame");
+            client_io
+        };
+
+        let ((server_res, mut chunks), _client_io) = timeout(Duration::from_secs(5), async {
+            ::tokio::join!(server_task, client_task)
+        })
+        .await
+        .expect("timeout");
+
+        assert!(
+            server_res.is_err(),
+            "expected error from poll_closed during drain"
         );
         let status = chunks
             .next()

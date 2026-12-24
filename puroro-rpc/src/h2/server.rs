@@ -62,16 +62,19 @@ impl WorkerPool {
     }
 
     fn dispatch(&mut self, mut stream: StdTcpStream) -> Result<(), Error> {
-        let count = self.senders.len();
-        for offset in 0..count {
-            let idx = (self.next + offset) % count;
+        while !self.senders.is_empty() {
+            let idx = self.next % self.senders.len();
             match self.senders[idx].unbounded_send(stream) {
                 Ok(()) => {
-                    self.next = (idx + 1) % count;
+                    self.next = (idx + 1) % self.senders.len();
                     return Ok(());
                 }
                 Err(err) => {
                     stream = err.into_inner();
+                    self.senders.swap_remove(idx);
+                    if !self.senders.is_empty() {
+                        self.next = idx % self.senders.len();
+                    }
                 }
             }
         }
@@ -90,6 +93,11 @@ impl WorkerPool {
 /// re-registered inside the target worker runtime. Requires `Send` + `Sync`
 /// types so the `Server` can be shared across worker threads via `Arc`.
 ///
+/// Dropping or aborting the future returned by `serve` stops accepting new
+/// connections, closes the worker queues, and detaches the worker threads so
+/// in-flight connections on each [`LocalSet`] are cancelled without blocking
+/// the caller.
+///
 /// For `!Send` allocators or local services, accept TCP yourself on a
 /// current-thread runtime and call [`serve_connection`].
 pub async fn serve<AReq, S>(server: Server<AReq, S>, addr: SocketAddr) -> Result<(), Error>
@@ -101,8 +109,12 @@ where
     let mut pool = WorkerPool::new(Arc::new(server))?;
     loop {
         let (tcp, _) = listener.accept().await?;
-        let std_tcp = tcp.into_std()?;
-        std_tcp.set_nonblocking(true)?;
+        let Ok(std_tcp) = tcp.into_std() else {
+            continue;
+        };
+        if std_tcp.set_nonblocking(true).is_err() {
+            continue;
+        }
         pool.dispatch(std_tcp)?;
     }
 }
