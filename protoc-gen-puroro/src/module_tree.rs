@@ -432,8 +432,26 @@ impl ModuleNode {
         kind: ServiceStubKind,
         package: &str,
     ) -> Result<&mut ModuleNode> {
+        self.ensure_service_stub_container_with_feature(kind, package, kind.feature_name())
+    }
+
+    /// Get or create the `cfg`-gated `tonic` or `rpc` service stub container module
+    /// using an explicit Cargo feature name (e.g. `"rpc"` or `"rpc-h2"`).
+    ///
+    /// Reuses an existing container of the same `kind`, `package`, and `feature`
+    /// without duplicating its `#[cfg(feature = "...")]` attribute. Returns
+    /// [`Error::internal`] if an existing container of the same `kind` and `package`
+    /// was created with a different feature gate, and [`Error::Codegen`] if an
+    /// untagged module, package segment, message companion, or other incompatible
+    /// module already occupies that name.
+    pub fn ensure_service_stub_container_with_feature(
+        &mut self,
+        kind: ServiceStubKind,
+        package: &str,
+        feature: &str,
+    ) -> Result<&mut ModuleNode> {
         let mod_name = kind.module_name();
-        let feature_lit = kind.feature_name();
+        let expected_cfg: Attribute = parse_quote!(#[cfg(feature = #feature)]);
         let origin = ModuleOrigin::ServiceStubContainer {
             kind,
             package: package.to_owned(),
@@ -451,12 +469,23 @@ impl ModuleNode {
                 )));
             }
             check_origin_conflict(mod_name, existing.origins(), &origin)?;
+            let existing_cfgs: Vec<_> = existing
+                .outer_attrs()
+                .iter()
+                .filter(|attr| attr.path().is_ident("cfg"))
+                .collect();
+            if existing_cfgs.as_slice() != [&expected_cfg] {
+                return Err(Error::internal(format!(
+                    "service stub container `{mod_name}` for package `{package}` already exists \
+                     with a different `#[cfg(feature = ...)]` than `{feature}`"
+                )));
+            }
             let child = &mut self.children[index];
             child.add_origin(origin);
             return Ok(child);
         }
         let mut child = Self::new_child(Ident::new(mod_name, Span::call_site()));
-        child.append_outer_attrs([parse_quote!(#[cfg(feature = #feature_lit)])]);
+        child.append_outer_attrs([expected_cfg]);
         child.add_origin(origin);
         self.children.push(child);
         Ok(self
@@ -955,6 +984,65 @@ mod tests {
             .to_string();
         assert!(
             err.contains("service stub container") && err.contains("`rpc`"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn service_stub_container_with_feature_merges_and_rejects_mismatch() {
+        let mut forest = ModuleForest::new();
+        let pkg = forest.ensure_package("example").unwrap();
+        let first = pkg
+            .ensure_service_stub_container_with_feature(ServiceStubKind::Rpc, "example", "rpc-h2")
+            .unwrap();
+        first
+            .install_service_stub(
+                format_ident!("alpha_client"),
+                ModuleOrigin::ServiceStub {
+                    kind: ServiceStubKind::Rpc,
+                    service_fqn: ProtoFqn::parse(".example.Alpha"),
+                    proto_file: "alpha.proto".into(),
+                },
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap();
+
+        // Reusing with the same explicit feature succeeds without duplicating #[cfg].
+        let second = pkg
+            .ensure_service_stub_container_with_feature(ServiceStubKind::Rpc, "example", "rpc-h2")
+            .unwrap();
+        second
+            .install_service_stub(
+                format_ident!("beta_client"),
+                ModuleOrigin::ServiceStub {
+                    kind: ServiceStubKind::Rpc,
+                    service_fqn: ProtoFqn::parse(".example.Beta"),
+                    proto_file: "beta.proto".into(),
+                },
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap();
+
+        let container = pkg.get_child("rpc").expect("rpc container");
+        assert_eq!(container.outer_attrs().len(), 1);
+        assert!(
+            container
+                .outer_attrs()
+                .contains(&parse_quote!(#[cfg(feature = "rpc-h2")]))
+        );
+        assert_eq!(container.children().len(), 2);
+
+        // Reusing with a different feature gate returns an internal error.
+        let err = pkg
+            .ensure_service_stub_container_with_feature(ServiceStubKind::Rpc, "example", "rpc")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("rpc") && err.contains("example") && err.contains("different"),
             "{err}"
         );
     }

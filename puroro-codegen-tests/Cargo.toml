@@ -21,11 +21,13 @@ descriptors = []
 # `puroro/tonic` for `PuroroCodec` and `protoc-gen-puroro/tonic` so the plugin
 # binary includes tonic stub codegen.
 tonic = ["dep:tonic", "dep:tokio", "puroro/tonic", "protoc-gen-puroro/tonic"]
-# Compiles generated `pub mod rpc` stubs (cfg-gated when `--puroro_opt=rpc=true`)
-# and runs typed client round-trips over `puroro-rpc` feature `h2`. Also enables
-# `protoc-gen-puroro/puroro-rpc` so the plugin binary includes `puroro-rpc` stub
-# codegen.
-rpc = ["dep:puroro-rpc", "dep:futures", "dep:tokio", "puroro-rpc/h2", "protoc-gen-puroro/puroro-rpc"]
+# Compiles generated `pub mod rpc` server traits and `{Service}Server` stubs
+# without `puroro-rpc/h2` or `tokio`. Also enables `protoc-gen-puroro/puroro-rpc`
+# so the plugin binary includes `puroro-rpc` stub codegen.
+rpc = ["dep:puroro-rpc", "dep:futures", "protoc-gen-puroro/puroro-rpc"]
+# Also compiles `{service}_client` stubs and runs HTTP/2 loopback tests over
+# `puroro-rpc/h2` and `tokio`.
+rpc-h2 = ["rpc", "dep:tokio", "puroro-rpc/h2"]
 
 [dependencies]
 allocator-api2 = "0.2"
@@ -36,8 +38,8 @@ puroro = { path = ".." }
 puroro-rt = { path = "../puroro-rt" }
 unmanaged = { version = "0.2.0", features = ["derive"] }
 puroro-rpc = { path = "../puroro-rpc", optional = true }
-tonic = { version = "0.14", optional = true }
-# Loopback `Server` / `Channel` for the grpc_helloworld unary round-trip.
+tonic = { version = "0.14", default-features = false, features = ["codegen", "transport"], optional = true }
+# Loopback `Server` / `Channel` for tonic and `rpc-h2` tests.
 tokio = { version = "1", optional = true, default-features = false, features = [
     "macros",
     "net",

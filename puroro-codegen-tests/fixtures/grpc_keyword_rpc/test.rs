@@ -1,21 +1,26 @@
-//! Rust keyword escaping in generated `puroro-rpc` services and methods (`--features rpc`).
+//! Rust keyword escaping in generated `puroro-rpc` services and methods
+//! (`--features rpc` for server stubs, `--features rpc-h2` for client + loopback).
 
 #[cfg(feature = "rpc")]
 mod rpc_keyword {
+    #[cfg(feature = "rpc-h2")]
+    use crate::grpc_keyword_rpc::keywordrpc::{KeywordServiceClient, MatchClient};
     use crate::grpc_keyword_rpc::keywordrpc::{
-        EchoReply, EchoRequest, KeywordService, KeywordServiceClient, KeywordServiceServer, Match,
-        MatchClient, MatchServer,
+        EchoReply, EchoRequest, KeywordService, KeywordServiceServer, Match, MatchServer,
     };
     use ::allocator_api2::alloc::{Allocator, Global};
     use ::futures::stream;
     use ::puroro::{Message, StringMut};
+    #[cfg(feature = "rpc-h2")]
     use ::puroro_rpc::h2::{self, Channel};
     use ::puroro_rpc::{
         Code, Metadata, Request, Response, Server, Service, Status, Stream, Streaming,
         decode_frame, encode_frame,
     };
+    #[cfg(feature = "rpc-h2")]
     use ::std::net::SocketAddr;
     use ::std::vec::Vec;
+    #[cfg(feature = "rpc-h2")]
     use ::tokio::net::TcpListener;
 
     struct TestKeywordService;
@@ -196,6 +201,7 @@ mod rpc_keyword {
         assert_eq!(mod_reply.value(), "mod:hello");
     }
 
+    #[cfg(feature = "rpc-h2")]
     #[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn keyword_methods_over_h2_loopback() {
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))

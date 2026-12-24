@@ -12,7 +12,7 @@ use crate::error::{Error, Result};
 use crate::plugin_io::ResponseFile;
 use ::proc_macro2::Span;
 use ::syn::parse_quote;
-use ::syn::{File, Item, LitByteStr};
+use ::syn::{Attribute, File, Item, LitByteStr};
 
 /// How to materialise a [`ModuleForest`] as `CodeGeneratorResponse` files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,14 +113,32 @@ fn service_stub_glob_reexports(container: &ModuleNode, kind: ServiceStubKind) ->
     let parent_ident = container
         .name()
         .expect("service stub container must be named");
-    let feature_lit = kind.feature_name();
+    let fallback_feature = kind.feature_name();
+    let container_cfgs: Vec<&Attribute> = container
+        .outer_attrs()
+        .iter()
+        .filter(|attr| attr.path().is_ident("cfg"))
+        .collect();
     container
         .children()
         .iter()
         .map(|leaf| {
             let nested = leaf.name().expect("service stub leaf must be named");
+            let leaf_cfgs: Vec<&Attribute> = leaf
+                .outer_attrs()
+                .iter()
+                .filter(|attr| attr.path().is_ident("cfg"))
+                .collect();
+            let fallback_attr: Attribute = parse_quote!(#[cfg(feature = #fallback_feature)]);
+            let cfgs: Vec<&Attribute> = if !leaf_cfgs.is_empty() {
+                leaf_cfgs
+            } else if !container_cfgs.is_empty() {
+                container_cfgs.clone()
+            } else {
+                vec![&fallback_attr]
+            };
             parse_quote! {
-                #[cfg(feature = #feature_lit)]
+                #(#cfgs)*
                 #[allow(ambiguous_glob_reexports)]
                 pub use self::#parent_ident::#nested::*;
             }
@@ -550,6 +568,108 @@ mod tests {
         assert!(
             err.contains("child `helper`") && err.contains("must be a tonic service stub"),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn glob_reexports_prefer_leaf_cfg_then_container_cfg() {
+        use crate::descriptor::ProtoFqn;
+        use crate::module_tree::ModuleOrigin;
+        use ::quote::format_ident;
+        use ::syn::parse_file;
+
+        // Container gated on `rpc`, server leaf ungated, client leaf gated on `rpc-h2`.
+        let mut forest = ModuleForest::new();
+        let pkg = forest.ensure_package("example").unwrap();
+        let rpc = pkg
+            .ensure_service_stub_container_with_feature(ServiceStubKind::Rpc, "example", "rpc")
+            .unwrap();
+        rpc.install_service_stub(
+            format_ident!("alpha_server"),
+            ModuleOrigin::ServiceStub {
+                kind: ServiceStubKind::Rpc,
+                service_fqn: ProtoFqn::parse(".example.Alpha"),
+                proto_file: "alpha.proto".into(),
+            },
+            Vec::new(),
+            Vec::new(),
+            [parse_quote! { pub struct AlphaServer; }],
+        )
+        .unwrap();
+        rpc.install_service_stub(
+            format_ident!("alpha_client"),
+            ModuleOrigin::ServiceStub {
+                kind: ServiceStubKind::Rpc,
+                service_fqn: ProtoFqn::parse(".example.Alpha"),
+                proto_file: "alpha.proto".into(),
+            },
+            [parse_quote!(#[cfg(feature = "rpc-h2")])],
+            Vec::new(),
+            [parse_quote! { pub struct AlphaClient; }],
+        )
+        .unwrap();
+
+        let rendered = render(
+            &forest,
+            &ModuleLayout::SingleFile {
+                path: "lib.rs".into(),
+            },
+            &[],
+        )
+        .unwrap();
+        let content = &rendered[0].content;
+        parse_file(content).expect("rendered output must parse");
+        assert!(
+            content.contains(
+                "#[cfg(feature = \"rpc\")]\n    #[allow(ambiguous_glob_reexports)]\n    pub use self::rpc::alpha_server::*;"
+            ),
+            "expected rpc cfg on server glob:\n{content}"
+        );
+        assert!(
+            content.contains(
+                "#[cfg(feature = \"rpc-h2\")]\n    #[allow(ambiguous_glob_reexports)]\n    pub use self::rpc::alpha_client::*;"
+            ),
+            "expected rpc-h2 cfg on client glob:\n{content}"
+        );
+
+        // Client-only container gated on `rpc-h2`, leaf ungated.
+        let mut forest = ModuleForest::new();
+        let pkg = forest.ensure_package("example").unwrap();
+        let rpc = pkg
+            .ensure_service_stub_container_with_feature(ServiceStubKind::Rpc, "example", "rpc-h2")
+            .unwrap();
+        rpc.install_service_stub(
+            format_ident!("alpha_client"),
+            ModuleOrigin::ServiceStub {
+                kind: ServiceStubKind::Rpc,
+                service_fqn: ProtoFqn::parse(".example.Alpha"),
+                proto_file: "alpha.proto".into(),
+            },
+            Vec::new(),
+            Vec::new(),
+            [parse_quote! { pub struct AlphaClient; }],
+        )
+        .unwrap();
+
+        let rendered = render(
+            &forest,
+            &ModuleLayout::SingleFile {
+                path: "lib.rs".into(),
+            },
+            &[],
+        )
+        .unwrap();
+        let content = &rendered[0].content;
+        parse_file(content).expect("rendered client-only output must parse");
+        assert!(
+            content.contains("#[cfg(feature = \"rpc-h2\")]\n    pub mod rpc {"),
+            "expected rpc-h2 cfg on container:\n{content}"
+        );
+        assert!(
+            content.contains(
+                "#[cfg(feature = \"rpc-h2\")]\n    #[allow(ambiguous_glob_reexports)]\n    pub use self::rpc::alpha_client::*;"
+            ),
+            "expected rpc-h2 cfg inherited from container on client glob:\n{content}"
         );
     }
 }

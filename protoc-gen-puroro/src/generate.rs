@@ -6,7 +6,9 @@
 
 use crate::descriptor::CodegenRequest;
 use crate::descriptor::features::Utf8Validation;
-use crate::emit::{EmitContext, TonicEmitOptions, generated_file_attrs, prepare_file};
+use crate::emit::{
+    EmitContext, RpcEmitOptions, TonicEmitOptions, generated_file_attrs, prepare_file,
+};
 use crate::error::{Error, Result};
 use crate::field_kind::{plan_may_have_required, plan_message_storage};
 use crate::module_tree::ModuleForest;
@@ -104,9 +106,16 @@ struct GenerateOptions {
     /// `{service}_server`, same leaf names as tonic).
     ///
     /// Off by default (`puroro-rpc` is experimental / `publish = false`).
-    /// Pass `--puroro_opt=rpc=true` (or bare `rpc`) to opt in (requires the
-    /// `puroro-rpc` Cargo feature on `protoc-gen-puroro`).
-    rpc: bool,
+    /// Pass `--puroro_opt=rpc=true` (or bare `rpc`), or opt in to one side via
+    /// `rpc_client=true` / `rpc_server=true` (requires the `puroro-rpc` Cargo
+    /// feature on `protoc-gen-puroro`).
+    rpc: Option<bool>,
+    /// Emit `{service}_client` under `pub mod rpc` (defaults to `true` when
+    /// `rpc=true`, `false` when `rpc` is omitted).
+    rpc_client: Option<bool>,
+    /// Emit `{service}_server` under `pub mod rpc` (defaults to `true` when
+    /// `rpc=true`, `false` when `rpc` is omitted).
+    rpc_server: Option<bool>,
 }
 
 fn parse_generate_options(parameter: Option<&str>) -> Result<GenerateOptions> {
@@ -116,7 +125,9 @@ fn parse_generate_options(parameter: Option<&str>) -> Result<GenerateOptions> {
         tonic: None,
         tonic_client: None,
         tonic_server: None,
-        rpc: false,
+        rpc: None,
+        rpc_client: None,
+        rpc_server: None,
     };
     let Some(raw) = parameter else {
         return Ok(options);
@@ -131,7 +142,7 @@ fn parse_generate_options(parameter: Option<&str>) -> Result<GenerateOptions> {
         let Some((key, value)) = part.split_once('=') else {
             // Bare `rpc` opts in without a value.
             if part == "rpc" {
-                options.rpc = true;
+                options.rpc = Some(true);
                 #[cfg(not(feature = "puroro-rpc"))]
                 {
                     rpc_flag = "rpc";
@@ -152,11 +163,16 @@ fn parse_generate_options(parameter: Option<&str>) -> Result<GenerateOptions> {
         } else if key == "tonic_server" {
             options.tonic_server = Some(parse_bool_flag(key, value)?);
         } else if key == "rpc" {
-            options.rpc = parse_bool_flag(key, value)?;
+            let enabled = parse_bool_flag(key, value)?;
+            options.rpc = Some(enabled);
             #[cfg(not(feature = "puroro-rpc"))]
-            if options.rpc {
+            if enabled {
                 rpc_flag = "rpc=true";
             }
+        } else if key == "rpc_client" {
+            options.rpc_client = Some(parse_bool_flag(key, value)?);
+        } else if key == "rpc_server" {
+            options.rpc_server = Some(parse_bool_flag(key, value)?);
         }
     }
     #[cfg(not(feature = "tonic"))]
@@ -177,9 +193,19 @@ fn parse_generate_options(parameter: Option<&str>) -> Result<GenerateOptions> {
         )));
     }
     #[cfg(not(feature = "puroro-rpc"))]
-    if options.rpc {
+    if options.rpc_emit().is_some()
+        && let Some(flag) = if options.rpc == Some(true) {
+            Some(rpc_flag)
+        } else if options.rpc_client == Some(true) {
+            Some("rpc_client=true")
+        } else if options.rpc_server == Some(true) {
+            Some("rpc_server=true")
+        } else {
+            None
+        }
+    {
         return Err(Error::Codegen(format!(
-            "`--puroro_opt={rpc_flag}` requires `protoc-gen-puroro` built with the `puroro-rpc` \
+            "`--puroro_opt={flag}` requires `protoc-gen-puroro` built with the `puroro-rpc` \
              Cargo feature (e.g. `cargo install protoc-gen-puroro --features puroro-rpc`)"
         )));
     }
@@ -199,6 +225,32 @@ impl GenerateOptions {
             #[cfg(feature = "tonic")]
             build_client,
             #[cfg(feature = "tonic")]
+            build_server,
+        })
+    }
+
+    fn rpc_emit(&self) -> Option<RpcEmitOptions> {
+        if self.rpc == Some(false) {
+            return None;
+        }
+        let (build_client, build_server) = match self.rpc {
+            Some(true) => (
+                self.rpc_client.unwrap_or(true),
+                self.rpc_server.unwrap_or(true),
+            ),
+            None => (
+                self.rpc_client.unwrap_or(false),
+                self.rpc_server.unwrap_or(false),
+            ),
+            Some(false) => unreachable!(),
+        };
+        if !build_client && !build_server {
+            return None;
+        }
+        Some(RpcEmitOptions {
+            #[cfg(feature = "puroro-rpc")]
+            build_client,
+            #[cfg(feature = "puroro-rpc")]
             build_server,
         })
     }
@@ -235,29 +287,35 @@ fn parse_crate_name(value: &str) -> Result<String> {
 ///
 /// `protoc` overwrites this file on every run. Dependency requirements come
 /// from [`GENERATED_DEPENDENCIES`]. When the `tonic` Cargo feature is enabled
-/// and `with_tonic` is on, an optional `tonic` dependency and feature gate
-/// `pub mod tonic { … }` (plus package glob re-exports). When the `puroro-rpc`
-/// Cargo feature is enabled and `with_rpc` is on, a bare `rpc` feature gates
-/// `pub mod rpc` the same way and an optional git `puroro-rpc` dependency
-/// (feature `h2`) is injected — the companion is not on crates.io yet
-/// (`publish = false`).
+/// and `emitted_tonic` is `Some`, an optional trimmed `tonic` dependency
+/// (`codegen`, plus `transport` when client stubs are emitted) and `tonic`
+/// feature gate `pub mod tonic { … }` (plus package glob re-exports). When the
+/// `puroro-rpc` Cargo feature is enabled and `emitted_rpc` is `Some`, an
+/// optional git `puroro-rpc` dependency without unconditional `h2` is injected
+/// alongside `rpc` (server/core) and/or `rpc-h2` (client / `puroro-rpc/h2`)
+/// features — the companion is not on crates.io yet (`publish = false`).
 fn cargo_manifest(
     crate_name: &str,
-    #[cfg(feature = "tonic")] with_tonic: bool,
-    #[cfg(feature = "puroro-rpc")] with_rpc: bool,
+    #[cfg(feature = "tonic")] emitted_tonic: Option<TonicEmitOptions>,
+    #[cfg(feature = "puroro-rpc")] emitted_rpc: Option<RpcEmitOptions>,
 ) -> ResponseFile {
     let mut dependencies = String::new();
     for dep in GENERATED_DEPENDENCIES {
         dependencies.push_str(&dep.toml_line());
     }
     #[cfg(feature = "tonic")]
-    if with_tonic {
+    if let Some(tonic_opts) = emitted_tonic {
+        let tonic_features = if tonic_opts.build_client {
+            "[\"codegen\", \"transport\"]"
+        } else {
+            "[\"codegen\"]"
+        };
         dependencies.push_str(&format!(
-            "tonic = {{ version = \"{GENERATED_TONIC_VERSION}\", optional = true }}\n"
+            "tonic = {{ version = \"{GENERATED_TONIC_VERSION}\", default-features = false, features = {tonic_features}, optional = true }}\n"
         ));
     }
     #[cfg(feature = "tonic")]
-    let tonic_feature = if with_tonic {
+    let tonic_feature = if emitted_tonic.is_some() {
         "\
 # Enable `pub mod tonic` stubs + package glob re-exports (needs tonic).
 tonic = [\"dep:tonic\", \"puroro/tonic\"]
@@ -268,25 +326,59 @@ tonic = [\"dep:tonic\", \"puroro/tonic\"]
     #[cfg(not(feature = "tonic"))]
     let tonic_feature = "";
     #[cfg(feature = "puroro-rpc")]
-    let rpc_feature = if with_rpc {
-        "\
-# Enable `pub mod rpc` stubs + package glob re-exports (needs puroro-rpc).
-#
+    let rpc_feature = match emitted_rpc {
+        Some(opts) => {
+            const RPC_PATCH_COMMENT: &str = "\
 # `puroro-rpc` is pulled from the puroro git repo (not yet on crates.io).
-# Override with a path dependency in a workspace `[patch]` if you develop
-# against a local checkout. Feature `h2` is required: generated clients use
-# `::puroro_rpc::h2::Channel`. Streaming handlers also typically need
-# `futures` (or another Stream / stream::iter provider).
-rpc = [\"dep:puroro-rpc\"]
-"
-    } else {
-        ""
+# Because git `puroro-rpc` depends on the workspace `puroro` while this manifest
+# lists registry `puroro` / `puroro-rt`, add a workspace patch until `puroro-rpc`
+# is published (pin `rev`/`tag` matching your `protoc-gen-puroro` version):
+#
+#   [patch.crates-io]
+#   puroro = { git = \"https://github.com/wada314/puroro\", rev = \"<commit>\" }
+#   puroro-rt = { git = \"https://github.com/wada314/puroro\", rev = \"<commit>\" }
+#
+# For a local checkout, patch both crates-io and the git source so `puroro-rpc`
+# does not pull a second copy of `puroro`:
+#
+#   [patch.crates-io]
+#   puroro = { path = \"/path/to/puroro\" }
+#   puroro-rt = { path = \"/path/to/puroro/puroro-rt\" }
+#   [patch.\"https://github.com/wada314/puroro\"]
+#   puroro-rpc = { path = \"/path/to/puroro/puroro-rpc\" }
+";
+            let mut section = String::new();
+            if opts.build_server {
+                section.push_str(
+                    "# Enable `pub mod rpc` server traits and `{Service}Server` stubs without `h2` / `tokio`.\n#\n",
+                );
+                section.push_str(RPC_PATCH_COMMENT);
+                section.push_str(
+                    "#\n# Streaming handlers typically also need `futures` (or another Stream provider).\n",
+                );
+                section.push_str("rpc = [\"dep:puroro-rpc\"]\n");
+                if opts.build_client {
+                    section.push_str(
+                        "# Enable `{service}_client` stubs over `::puroro_rpc::h2::Channel` (pulls in `h2` + `tokio`).\n",
+                    );
+                    section.push_str("rpc-h2 = [\"rpc\", \"puroro-rpc/h2\"]\n");
+                }
+            } else {
+                section.push_str(
+                    "# Enable `pub mod rpc` client stubs over `::puroro_rpc::h2::Channel` (pulls in `h2` + `tokio`).\n#\n",
+                );
+                section.push_str(RPC_PATCH_COMMENT);
+                section.push_str("rpc-h2 = [\"dep:puroro-rpc\", \"puroro-rpc/h2\"]\n");
+            }
+            section
+        }
+        None => String::new(),
     };
     #[cfg(not(feature = "puroro-rpc"))]
     let rpc_feature = "";
     #[cfg(feature = "puroro-rpc")]
-    let rpc_dep = if with_rpc {
-        "puroro-rpc = { git = \"https://github.com/wada314/puroro\", optional = true, features = [\"h2\"] }\n"
+    let rpc_dep = if emitted_rpc.is_some() {
+        "puroro-rpc = { git = \"https://github.com/wada314/puroro\", optional = true }\n"
     } else {
         ""
     };
@@ -363,26 +455,27 @@ pub fn generate(request: &CodegenRequest) -> Result<CodeGeneratorResponse> {
         .append_inner_attrs(generated_file_attrs(&targets)?);
 
     let tonic_emit = options.tonic_emit();
+    let rpc_emit = options.rpc_emit();
     let emit_ctx = EmitContext {
         storage: plan_message_storage(&file_set),
         required: plan_may_have_required(&file_set),
         tonic: tonic_emit,
-        emit_rpc: options.rpc,
+        rpc: rpc_emit,
     };
     #[cfg(feature = "tonic")]
-    let mut emitted_tonic = false;
+    let mut emitted_tonic: Option<TonicEmitOptions> = None;
     #[cfg(feature = "puroro-rpc")]
-    let mut emitted_rpc = false;
+    let mut emitted_rpc: Option<RpcEmitOptions> = None;
     for file in &targets {
         #[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
         let has_services = file.services().next().is_some();
         #[cfg(feature = "tonic")]
-        if tonic_emit.is_some() && has_services {
-            emitted_tonic = true;
+        if has_services && tonic_emit.is_some() {
+            emitted_tonic = tonic_emit;
         }
         #[cfg(feature = "puroro-rpc")]
-        if options.rpc && has_services {
-            emitted_rpc = true;
+        if has_services && rpc_emit.is_some() {
+            emitted_rpc = rpc_emit;
         }
         forest.install_file(prepare_file(file, &emit_ctx)?)?;
     }
@@ -1844,13 +1937,40 @@ mod tests {
             .find(|f| f.name == "Cargo.toml")
             .expect("Cargo.toml");
         assert!(
-            manifest.content.contains("tonic ="),
-            "manifest should list tonic: {}",
+            manifest.content.contains(&format!(
+                "tonic = {{ version = \"{GENERATED_TONIC_VERSION}\", default-features = false, features = [\"codegen\", \"transport\"], optional = true }}"
+            )),
+            "manifest should trim tonic to codegen+transport: {}",
             manifest.content
         );
         assert!(
             manifest.content.contains("puroro/tonic"),
             "manifest should enable puroro/tonic via feature"
+        );
+    }
+
+    #[cfg(feature = "tonic")]
+    #[test]
+    fn tonic_client_false_trims_tonic_to_codegen_only() {
+        let mut request = greeter_service_request();
+        request.meta.parameter = Some("tonic_client=false".into());
+        let response = generate(&request).expect("generate with tonic_client=false");
+        let manifest = response
+            .files
+            .iter()
+            .find(|f| f.name == "Cargo.toml")
+            .expect("Cargo.toml");
+        assert!(
+            manifest.content.contains(&format!(
+                "tonic = {{ version = \"{GENERATED_TONIC_VERSION}\", default-features = false, features = [\"codegen\"], optional = true }}"
+            )),
+            "server-only tonic should trim features to codegen only: {}",
+            manifest.content
+        );
+        assert!(
+            !manifest.content.contains("\"transport\""),
+            "server-only tonic should omit transport feature: {}",
+            manifest.content
         );
     }
 
@@ -1930,6 +2050,11 @@ mod tests {
             ("rpc=true,tonic=false", "rpc=true"),
             ("rpc,rpc=true", "rpc=true"),
             ("rpc=true,rpc", "rpc"),
+            ("rpc_client=true", "rpc_client=true"),
+            ("rpc_server=true", "rpc_server=true"),
+            ("rpc=true,rpc_client=false", "rpc=true"),
+            ("tonic=false,rpc_client=true", "rpc_client=true"),
+            ("tonic=false,rpc_server=true", "rpc_server=true"),
         ] {
             for mut request in [empty_request("M"), greeter_service_request()] {
                 request.meta.parameter = Some(param.into());
@@ -1943,7 +2068,15 @@ mod tests {
                 );
             }
         }
-        for param in ["rpc=false", "rpc=true,rpc=false", "rpc,rpc=false"] {
+        for param in [
+            "rpc=false",
+            "rpc=true,rpc=false",
+            "rpc,rpc=false",
+            "rpc=true,rpc_client=false,rpc_server=false",
+            "rpc=false,rpc_server=true",
+            "rpc_client=true,rpc=false",
+            "rpc_client=false,rpc_server=false",
+        ] {
             let mut request = empty_request("M");
             request.meta.parameter = Some(param.into());
             let response = generate(&request)
@@ -1954,12 +2087,21 @@ mod tests {
                 .find(|f| f.name == "Cargo.toml")
                 .expect("Cargo.toml");
             assert!(
-                !manifest.content.contains("\nrpc =") && !manifest.content.contains("puroro-rpc"),
+                !manifest.content.contains("\nrpc =")
+                    && !manifest.content.contains("\nrpc-h2 =")
+                    && !manifest.content.contains("puroro-rpc"),
                 "unexpected rpc dep for `{param}`: {}",
                 manifest.content
             );
         }
-        for param in ["tonic=false,rpc=false", "tonic=false,rpc=true,rpc=false"] {
+        for param in [
+            "tonic=false,rpc=false",
+            "tonic=false,rpc=true,rpc=false",
+            "tonic=false,rpc=true,rpc_client=false,rpc_server=false",
+            "tonic=false,rpc=false,rpc_server=true",
+            "tonic=false,rpc_client=true,rpc=false",
+            "tonic=false,rpc_client=false,rpc_server=false",
+        ] {
             let mut request = greeter_service_request();
             request.meta.parameter = Some(param.into());
             let response = generate(&request)
@@ -1970,7 +2112,9 @@ mod tests {
                 .find(|f| f.name == "Cargo.toml")
                 .expect("Cargo.toml");
             assert!(
-                !manifest.content.contains("\nrpc =") && !manifest.content.contains("puroro-rpc"),
+                !manifest.content.contains("\nrpc =")
+                    && !manifest.content.contains("\nrpc-h2 =")
+                    && !manifest.content.contains("puroro-rpc"),
                 "unexpected rpc dep for `{param}`: {}",
                 manifest.content
             );
@@ -2206,16 +2350,31 @@ mod tests {
             "rpc parent module is opt-in"
         );
         assert!(!lib.content.contains("cfg(feature = \"rpc\")"));
+        assert!(!lib.content.contains("cfg(feature = \"rpc-h2\")"));
         let manifest = response
             .files
             .iter()
             .find(|f| f.name == "Cargo.toml")
             .expect("Cargo.toml");
         assert!(
-            !manifest.content.contains("\nrpc ="),
+            !manifest.content.contains("\nrpc =") && !manifest.content.contains("\nrpc-h2 ="),
             "no rpc feature without opt-in: {}",
             manifest.content
         );
+    }
+
+    #[test]
+    fn invalid_rpc_client_or_server_flag_is_error() {
+        for flag in ["rpc_client=maybe", "rpc_server=nope"] {
+            let mut request = empty_request("M");
+            request.meta.parameter = Some(flag.into());
+            let err = generate(&request).unwrap_err();
+            let key = flag.split('=').next().unwrap();
+            assert!(
+                err.to_string().contains(key),
+                "expected `{key}` in error: {err}"
+            );
+        }
     }
 
     #[cfg(feature = "puroro-rpc")]
@@ -2254,6 +2413,11 @@ mod tests {
         assert!(
             lib.content.contains("cfg(feature = \"rpc\")"),
             "rpc modules should be cfg-gated"
+        );
+        assert!(
+            lib.content.contains("cfg(feature = \"rpc-h2\")"),
+            "rpc client module should be gated on rpc-h2: {}",
+            lib.content
         );
         assert!(
             lib.content.contains("::puroro_rpc::Service"),
@@ -2353,18 +2517,207 @@ mod tests {
         assert!(
             manifest
                 .content
-                .contains("puroro-rpc = { git = \"https://github.com/wada314/puroro\""),
-            "manifest should inject git puroro-rpc dependency: {}",
+                .contains("rpc-h2 = [\"rpc\", \"puroro-rpc/h2\"]"),
+            "manifest should wire rpc-h2 feature to rpc + puroro-rpc/h2: {}",
             manifest.content
         );
         assert!(
-            manifest.content.contains("features = [\"h2\"]"),
-            "manifest should enable puroro-rpc feature h2: {}",
+            manifest.content.contains(
+                "puroro-rpc = { git = \"https://github.com/wada314/puroro\", optional = true }"
+            ),
+            "manifest should inject git puroro-rpc dependency without unconditional h2: {}",
+            manifest.content
+        );
+        assert!(
+            !manifest.content.contains("features = [\"h2\"]"),
+            "manifest must not force features = [\"h2\"] on puroro-rpc: {}",
+            manifest.content
+        );
+        assert!(
+            manifest.content.contains("[patch.crates-io]")
+                && manifest
+                    .content
+                    .contains("[patch.\"https://github.com/wada314/puroro\"]")
+                && manifest.content.contains("rev = \"<commit>\""),
+            "manifest should document git rev pinning and local checkout patching: {}",
             manifest.content
         );
         assert!(
             !manifest.content.contains("tonic ="),
             "no tonic dep when tonic=false"
+        );
+    }
+
+    #[cfg(feature = "puroro-rpc")]
+    #[test]
+    fn rpc_server_only_omits_client_and_rpc_h2() {
+        for param in [
+            "tonic=false,rpc=true,rpc_client=false",
+            "tonic=false,rpc_server=true",
+        ] {
+            let mut request = greeter_service_request();
+            request.meta.parameter = Some(param.into());
+            let response = generate(&request).unwrap_or_else(|e| panic!("{param}: {e}"));
+            let lib = response
+                .files
+                .iter()
+                .find(|f| f.name == "lib.rs")
+                .expect("lib.rs");
+            assert!(lib.content.contains("pub mod greeter_server"), "{param}");
+            assert!(!lib.content.contains("greeter_client"), "{param}");
+            assert!(!lib.content.contains("GreeterClient"), "{param}");
+            assert!(!lib.content.contains("rpc-h2"), "{param}");
+            assert!(lib.content.contains("cfg(feature = \"rpc\")"), "{param}");
+
+            let manifest = response
+                .files
+                .iter()
+                .find(|f| f.name == "Cargo.toml")
+                .expect("Cargo.toml");
+            assert!(
+                manifest.content.contains("rpc = [\"dep:puroro-rpc\"]"),
+                "{param}: {}",
+                manifest.content
+            );
+            assert!(
+                !manifest.content.contains("rpc-h2"),
+                "{param}: {}",
+                manifest.content
+            );
+            assert!(
+                !manifest.content.contains("features = [\"h2\"]"),
+                "{param}: {}",
+                manifest.content
+            );
+            assert!(
+                manifest.content.contains("[patch.crates-io]")
+                    && manifest
+                        .content
+                        .contains("[patch.\"https://github.com/wada314/puroro\"]"),
+                "{param}: {}",
+                manifest.content
+            );
+        }
+    }
+
+    #[cfg(feature = "puroro-rpc")]
+    #[test]
+    fn rpc_client_only_gates_container_on_rpc_h2() {
+        for param in [
+            "tonic=false,rpc=true,rpc_server=false",
+            "tonic=false,rpc_client=true",
+        ] {
+            let mut request = greeter_service_request();
+            request.meta.parameter = Some(param.into());
+            let response = generate(&request).unwrap_or_else(|e| panic!("{param}: {e}"));
+            let lib = response
+                .files
+                .iter()
+                .find(|f| f.name == "lib.rs")
+                .expect("lib.rs");
+            assert!(lib.content.contains("pub mod greeter_client"), "{param}");
+            assert!(!lib.content.contains("greeter_server"), "{param}");
+            assert!(!lib.content.contains("GreeterServer"), "{param}");
+            assert!(lib.content.contains("cfg(feature = \"rpc-h2\")"), "{param}");
+            assert!(!lib.content.contains("cfg(feature = \"rpc\")"), "{param}");
+
+            let manifest = response
+                .files
+                .iter()
+                .find(|f| f.name == "Cargo.toml")
+                .expect("Cargo.toml");
+            assert!(
+                manifest
+                    .content
+                    .contains("rpc-h2 = [\"dep:puroro-rpc\", \"puroro-rpc/h2\"]"),
+                "{param}: {}",
+                manifest.content
+            );
+            assert!(
+                !manifest.content.contains("\nrpc ="),
+                "{param}: {}",
+                manifest.content
+            );
+            assert!(
+                manifest.content.contains("[patch.crates-io]")
+                    && manifest
+                        .content
+                        .contains("[patch.\"https://github.com/wada314/puroro\"]"),
+                "{param}: {}",
+                manifest.content
+            );
+        }
+    }
+
+    #[cfg(feature = "puroro-rpc")]
+    #[test]
+    fn rpc_suppressed_combinations_skip_module_and_dep() {
+        for param in [
+            "tonic=false,rpc=true,rpc_client=false,rpc_server=false",
+            "tonic=false,rpc_client=false,rpc_server=false",
+            "tonic=false,rpc=false,rpc_client=true",
+            "tonic=false,rpc_server=true,rpc=false",
+        ] {
+            let mut request = greeter_service_request();
+            request.meta.parameter = Some(param.into());
+            let response = generate(&request).unwrap_or_else(|e| panic!("{param}: {e}"));
+            let lib = response
+                .files
+                .iter()
+                .find(|f| f.name == "lib.rs")
+                .expect("lib.rs");
+            assert!(!lib.content.contains("pub mod rpc"), "{param}");
+            assert!(!lib.content.contains("GreeterClient"), "{param}");
+            assert!(!lib.content.contains("GreeterServer"), "{param}");
+            let manifest = response
+                .files
+                .iter()
+                .find(|f| f.name == "Cargo.toml")
+                .expect("Cargo.toml");
+            assert!(!manifest.content.contains("puroro-rpc"), "{param}");
+            assert!(!manifest.content.contains("\nrpc ="), "{param}");
+            assert!(!manifest.content.contains("\nrpc-h2 ="), "{param}");
+        }
+    }
+
+    #[cfg(feature = "puroro-rpc")]
+    #[test]
+    fn rpc_generate_forwards_proto_service_and_method_comments() {
+        use crate::descriptor::{Comments, ServiceDesc};
+
+        let mut request = desc::request(vec![ProtoFile {
+            messages: vec![desc::message("Req"), desc::message("Resp")],
+            services: vec![ServiceDesc {
+                comments: Comments {
+                    leading: Some(" End-to-end service comment.\n".into()),
+                    trailing: None,
+                },
+                ..desc::service(
+                    "DocsSvc",
+                    vec![MethodDesc {
+                        comments: Comments {
+                            leading: Some(" End-to-end method comment.\n".into()),
+                            trailing: None,
+                        },
+                        ..desc::method(
+                            "Echo",
+                            ProtoFqn::parse(".docpkg.Req"),
+                            ProtoFqn::parse(".docpkg.Resp"),
+                        )
+                    }],
+                )
+            }],
+            ..desc::proto_file("docs.proto", "docpkg")
+        }]);
+        request.meta.parameter = Some("tonic=false,rpc=true".into());
+        let lib = generate_lib(&request);
+        assert!(
+            lib.contains("End-to-end service comment."),
+            "missing service doc comment:\n{lib}"
+        );
+        assert!(
+            lib.contains("End-to-end method comment."),
+            "missing method doc comment:\n{lib}"
         );
     }
 

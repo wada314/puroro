@@ -19,7 +19,7 @@ protoc --puroro_out=out -I . shelf.proto
 `default = []`. Stub generators are opt-in and can be enabled independently or together (when both are enabled, `--puroro_opt` decides which stubs to emit at runtime):
 
 - `tonic` — emit tonic gRPC client/server stubs (pulls in `tonic-build` and captures the `tonic` version for generated manifests).
-- `puroro-rpc` — emit experimental allocator-aware `puroro-rpc` stubs (`--puroro_opt=rpc=true`).
+- `puroro-rpc` — emit experimental allocator-aware `puroro-rpc` stubs (`--puroro_opt=rpc=true`, `rpc_client=true`, or `rpc_server=true`).
 
 ```shell
 cargo install protoc-gen-puroro --features tonic
@@ -29,7 +29,7 @@ cargo install protoc-gen-puroro --features tonic,puroro-rpc
 
 Without `--features tonic`, any `.proto` file containing `service` definitions returns a codegen error unless tonic emission is suppressed (for example, `--puroro_opt=tonic=false` or `--puroro_opt=tonic_client=false,tonic_server=false`). Passing `tonic=true`, `tonic_client=true`, or `tonic_server=true` explicitly also errors unless suppressed the same way.
 
-Without `--features puroro-rpc`, passing `--puroro_opt=rpc=true` (or bare `rpc`) returns a codegen error unless later suppressed with `rpc=false`.
+Without `--features puroro-rpc`, passing `--puroro_opt=rpc=true` (or bare `rpc`), `rpc_client=true`, or `rpc_server=true` returns a codegen error unless suppressed (for example, `rpc=false` or `rpc_client=false,rpc_server=false`).
 
 ### Options (`--puroro_opt`)
 
@@ -39,10 +39,18 @@ Comma-separated `key=value` pairs:
 |---|---|---|
 | `crate_name` | `generated` | `[package] name` in the generated `Cargo.toml` |
 | `proto2_utf8` | `none` | proto2 string views: `none` → `&[u8]`, `verify` → `&str` |
-| `tonic` | on when services exist | Emit `pub mod tonic` stubs + package glob re-exports (requires Cargo feature `tonic`); `false` suppresses |
+| `tonic` | on when services exist | Emit `pub mod tonic` stubs + package glob re-exports (requires Cargo feature `tonic`; generated `tonic` dep uses `default-features = false`, `codegen` + `transport`, or `codegen` only when `tonic_client=false`); `false` suppresses |
 | `tonic_client` | on | Emit `{service}_client` under `tonic` when `tonic` is on |
 | `tonic_server` | on | Emit `{service}_server` under `tonic` when `tonic` is on |
-| `rpc` | off | Emit `pub mod rpc` companion stubs + package globs (requires Cargo feature `puroro-rpc`); consumer must depend on `puroro-rpc` with feature `h2` (pair with `tonic=false` if built without `--features tonic`) |
+| `rpc` | off | Emit `pub mod rpc` companion stubs + package globs (requires Cargo feature `puroro-rpc`; `false` suppresses even if `rpc_client` / `rpc_server` are set; pair with `tonic=false` if built without `--features tonic`) |
+| `rpc_client` | follows `rpc` (`false` if `rpc` unset) | Emit `{service}_client` under `rpc` (gated on generated feature `rpc-h2`, which enables `puroro-rpc/h2`) |
+| `rpc_server` | follows `rpc` (`false` if `rpc` unset) | Emit `{service}_server` under `rpc` (gated on generated feature `rpc`, with no `h2` / `tokio` dependency) |
+
+Generated `Cargo.toml` feature layout for `puroro-rpc`:
+- Both client and server (`rpc=true`): `rpc = ["dep:puroro-rpc"]` gates server traits and `{Service}Server` without `h2` / `tokio`; `rpc-h2 = ["rpc", "puroro-rpc/h2"]` gates `{service}_client`.
+- Server only (`rpc=true,rpc_client=false` or `rpc_server=true`): only `rpc = ["dep:puroro-rpc"]` is emitted (no `rpc-h2`).
+- Client only (`rpc=true,rpc_server=false` or `rpc_client=true`): only `rpc-h2 = ["dep:puroro-rpc", "puroro-rpc/h2"]` is emitted, and `pub mod rpc` / its globs are gated on `rpc-h2`.
+- Until `puroro-rpc` is published on crates.io, `puroro-rpc` is pulled from git (`https://github.com/wada314/puroro`); add `[patch.crates-io]` for `puroro` and `puroro-rt` (matching `rev`/`tag`) — and `[patch."https://github.com/wada314/puroro"]` for `puroro-rpc` when using a local checkout (see the comment in the generated `Cargo.toml`).
 
 The generate → depend → implement → call walkthrough for those stubs lives in the
 [puroro README — gRPC stubs (tonic)](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic)
