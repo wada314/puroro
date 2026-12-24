@@ -1,6 +1,6 @@
 //! Global and per-message context passed across the [`super`] emit pipeline.
 
-use super::TonicEmitOptions;
+use super::{RpcEmitOptions, TonicEmitOptions};
 use crate::error::Result;
 use crate::field_kind::{MessageFieldPlan, MessageStoragePlan, RequiredFieldsPlan, plan_fields};
 use crate::module_tree::type_name_to_module_ident;
@@ -16,8 +16,8 @@ pub(crate) struct EmitContext<'a> {
     pub(crate) required: RequiredFieldsPlan<'a>,
     /// Tonic client/server stub emission options (`None` disables tonic stubs).
     pub(crate) tonic: Option<TonicEmitOptions>,
-    /// Whether to emit companion `puroro-rpc` (`{service}_rpc`) modules.
-    pub(crate) emit_rpc: bool,
+    /// `puroro-rpc` client/server stub emission options (`None` disables `rpc` stubs).
+    pub(crate) rpc: Option<RpcEmitOptions>,
 }
 
 impl<'a> EmitContext<'a> {

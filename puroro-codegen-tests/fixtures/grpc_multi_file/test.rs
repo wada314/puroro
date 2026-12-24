@@ -40,6 +40,7 @@ mod tonic_multi_file {
     use ::tonic::transport::server::TcpIncoming;
     use ::tonic::{Request, Response, Status};
 
+    #[derive(Clone)]
     struct TestAlpha;
 
     #[::tonic::async_trait]
@@ -56,6 +57,7 @@ mod tonic_multi_file {
         }
     }
 
+    #[derive(Clone)]
     struct TestBeta;
 
     #[::tonic::async_trait]
@@ -119,6 +121,40 @@ mod tonic_multi_file {
         let _ = ::std::any::type_name::<NestedBetaClient<Channel>>();
     }
 
+    #[derive(Clone)]
+    struct MultiService {
+        alpha: AlphaServer<TestAlpha>,
+        beta: BetaServer<TestBeta>,
+    }
+
+    impl ::tonic::codegen::Service<::tonic::codegen::http::Request<::tonic::body::Body>>
+        for MultiService
+    {
+        type Response = ::tonic::codegen::http::Response<::tonic::body::Body>;
+        type Error = ::core::convert::Infallible;
+        type Future = <AlphaServer<TestAlpha> as ::tonic::codegen::Service<
+            ::tonic::codegen::http::Request<::tonic::body::Body>,
+        >>::Future;
+
+        fn poll_ready(
+            &mut self,
+            _cx: &mut ::core::task::Context<'_>,
+        ) -> ::core::task::Poll<Result<(), Self::Error>> {
+            ::core::task::Poll::Ready(Ok(()))
+        }
+
+        fn call(
+            &mut self,
+            req: ::tonic::codegen::http::Request<::tonic::body::Body>,
+        ) -> Self::Future {
+            if req.uri().path().starts_with("/multifile.Alpha/") {
+                self.alpha.call(req)
+            } else {
+                self.beta.call(req)
+            }
+        }
+    }
+
     #[::tokio::test]
     async fn tonic_multi_file_loopback_round_trip() {
         let incoming =
@@ -127,10 +163,12 @@ mod tonic_multi_file {
         let (shutdown_tx, shutdown_rx) = ::tokio::sync::oneshot::channel::<()>();
 
         let serve = ::tokio::spawn(async move {
+            let multi = MultiService {
+                alpha: AlphaServer::new(TestAlpha),
+                beta: BetaServer::new(TestBeta),
+            };
             ::tonic::transport::Server::builder()
-                .add_service(AlphaServer::new(TestAlpha))
-                .add_service(BetaServer::new(TestBeta))
-                .serve_with_incoming_shutdown(incoming, async {
+                .serve_with_incoming_shutdown(multi, incoming, async {
                     let _ = shutdown_rx.await;
                 })
                 .await
@@ -176,26 +214,32 @@ mod tonic_multi_file {
 
 #[cfg(feature = "rpc")]
 mod rpc_multi_file {
+    #[cfg(feature = "rpc-h2")]
     use crate::grpc_multi_file::multifile::rpc::alpha_client::AlphaClient as NestedAlphaClient;
     use crate::grpc_multi_file::multifile::rpc::alpha_server::{
         Alpha as NestedAlpha, AlphaServer as NestedAlphaServer,
     };
+    #[cfg(feature = "rpc-h2")]
     use crate::grpc_multi_file::multifile::rpc::beta_client::BetaClient as NestedBetaClient;
     use crate::grpc_multi_file::multifile::rpc::beta_server::{
         Beta as NestedBeta, BetaServer as NestedBetaServer,
     };
+    #[cfg(feature = "rpc-h2")]
+    use crate::grpc_multi_file::multifile::{AlphaClient, BetaClient};
     use crate::grpc_multi_file::multifile::{
-        Alpha, AlphaClient, AlphaReply, AlphaRequest, AlphaServer, Beta, BetaClient, BetaReply,
-        BetaRequest, BetaServer,
+        Alpha, AlphaReply, AlphaRequest, AlphaServer, Beta, BetaReply, BetaRequest, BetaServer,
     };
     use ::allocator_api2::alloc::{Allocator, Global};
     use ::puroro::{Message, StringMut};
+    #[cfg(feature = "rpc-h2")]
     use ::puroro_rpc::h2::{self, Channel};
     use ::puroro_rpc::{
         Code, Metadata, Request, Response, Server, Service, Status, decode_frame, encode_frame,
     };
+    #[cfg(feature = "rpc-h2")]
     use ::std::net::SocketAddr;
     use ::std::vec::Vec;
+    #[cfg(feature = "rpc-h2")]
     use ::tokio::net::TcpListener;
 
     struct TestAlpha;
@@ -268,10 +312,13 @@ mod rpc_multi_file {
         fn _assert_beta<T: Beta<Global> + NestedBeta<Global>>() {}
         _assert_alpha::<TestAlpha>();
         _assert_beta::<TestBeta>();
-        let _ = ::std::any::type_name::<AlphaClient>();
-        let _ = ::std::any::type_name::<NestedAlphaClient>();
-        let _ = ::std::any::type_name::<BetaClient>();
-        let _ = ::std::any::type_name::<NestedBetaClient>();
+        #[cfg(feature = "rpc-h2")]
+        {
+            let _ = ::std::any::type_name::<AlphaClient>();
+            let _ = ::std::any::type_name::<NestedAlphaClient>();
+            let _ = ::std::any::type_name::<BetaClient>();
+            let _ = ::std::any::type_name::<NestedBetaClient>();
+        }
 
         let alpha = AlphaServer::new(TestAlpha);
         assert!(<AlphaServer<TestAlpha> as Service<Global>>::handles_path(
@@ -316,6 +363,7 @@ mod rpc_multi_file {
         assert_eq!(cross_reply.text(), "cross:xfer");
     }
 
+    #[cfg(feature = "rpc-h2")]
     #[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rpc_multi_file_h2_loopback() {
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))

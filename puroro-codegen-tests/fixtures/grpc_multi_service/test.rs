@@ -2,21 +2,25 @@
 
 #[cfg(feature = "rpc")]
 mod rpc_multi_service {
+    #[cfg(feature = "rpc-h2")]
+    use crate::grpc_multi_service::multiservice::{AlphaClient, BetaClient};
     use crate::grpc_multi_service::multiservice::{
-        Alpha, AlphaClient, AlphaServer, Beta, BetaClient, BetaServer, Empty, EmptyServer,
-        PingReply, PingRequest,
+        Alpha, AlphaServer, Beta, BetaServer, Empty, EmptyServer, PingReply, PingRequest,
     };
     use ::allocator_api2::alloc::{AllocError, Allocator, Global, Layout};
     use ::core::marker::PhantomData;
     use ::core::ptr::NonNull;
     use ::puroro::{Message, StringMut};
+    #[cfg(feature = "rpc-h2")]
     use ::puroro_rpc::h2::{self, Channel};
     use ::puroro_rpc::{
         Code, Metadata, Request, Response, Service, Server, Status, decode_frame,
         encode_frame,
     };
+    #[cfg(feature = "rpc-h2")]
     use ::std::net::SocketAddr;
     use ::std::vec::Vec;
+    #[cfg(feature = "rpc-h2")]
     use ::tokio::net::TcpListener;
 
     /// Minimal `!Send` / non-`'static` allocator stand-in (borrowed as `&LocalAlloc`).
@@ -277,6 +281,7 @@ mod rpc_multi_service {
         );
     }
 
+    #[cfg(feature = "rpc-h2")]
     #[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn two_generated_services_over_h2_loopback() {
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))

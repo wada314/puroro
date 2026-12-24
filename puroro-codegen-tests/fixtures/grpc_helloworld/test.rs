@@ -22,22 +22,29 @@ fn hello_messages_round_trip_without_tonic_feature() {
 mod rpc_stubs {
     use super::*;
     // Nested path (always unambiguous) plus package glob short names.
+    #[cfg(feature = "rpc-h2")]
     use crate::grpc_helloworld::helloworld::rpc::greeter_client::GreeterClient as NestedGreeterClient;
     use crate::grpc_helloworld::helloworld::rpc::greeter_server::{
         Greeter as NestedGreeter, GreeterServer as NestedGreeterServer,
     };
-    use crate::grpc_helloworld::helloworld::{Greeter, GreeterClient, GreeterServer};
+    #[cfg(feature = "rpc-h2")]
+    use crate::grpc_helloworld::helloworld::GreeterClient;
+    use crate::grpc_helloworld::helloworld::{Greeter, GreeterServer};
     use ::allocator_api2::alloc::Global;
+    #[cfg(feature = "rpc-h2")]
     use ::futures::channel::mpsc;
     use ::futures::stream;
     use ::futures::StreamExt as _;
+    #[cfg(feature = "rpc-h2")]
     use ::puroro_rpc::h2::{self, Channel};
     use ::puroro_rpc::{
         Code, Metadata, Request, Response, Server, Status, Stream, Streaming, decode_frame,
         decode_frames, encode_frame,
     };
+    #[cfg(feature = "rpc-h2")]
     use ::std::net::SocketAddr;
     use ::std::vec::Vec;
+    #[cfg(feature = "rpc-h2")]
     use ::tokio::net::TcpListener;
 
     #[derive(Clone, Debug)]
@@ -106,42 +113,45 @@ mod rpc_stubs {
             Response<impl Stream<Item = Result<HelloReply<Global>, Status>>>,
             Status,
         > {
-            let mut inbound = request.into_body();
-            let (tx, rx) = mpsc::unbounded();
+            enum ChatState<S> {
+                First(S),
+                Reading(S),
+                Done,
+            }
 
-            let mut hello = HelloReply::new();
-            hello.message_mut().push_str("hello-first");
-            tx.unbounded_send(Ok(hello)).expect("first");
-
-            ::tokio::spawn(async move {
-                while let Some(item) = inbound.next().await {
-                    match item {
-                        Ok(msg) => {
+            let inbound = request.into_body();
+            let stream = stream::unfold(ChatState::First(inbound), |state| async move {
+                match state {
+                    ChatState::First(inbound) => {
+                        let mut hello = HelloReply::new();
+                        hello.message_mut().push_str("hello-first");
+                        Some((Ok(hello), ChatState::Reading(inbound)))
+                    }
+                    ChatState::Reading(mut inbound) => match inbound.next().await {
+                        Some(Ok(msg)) => {
                             let mut reply = HelloReply::new();
                             reply
                                 .message_mut()
                                 .push_str(&format!("echo:{}", msg.name()));
-                            if tx.unbounded_send(Ok(reply)).is_err() {
-                                break;
-                            }
+                            Some((Ok(reply), ChatState::Reading(inbound)))
                         }
-                        Err(status) => {
-                            let _ = tx.unbounded_send(Err(status));
-                            break;
-                        }
-                    }
+                        Some(Err(status)) => Some((Err(status), ChatState::Done)),
+                        None => None,
+                    },
+                    ChatState::Done => None,
                 }
-                drop(tx);
             });
 
-            Ok(Response::new(rx))
+            Ok(Response::new(stream))
         }
     }
 
     #[test]
     fn rpc_stub_types_are_public() {
+        #[cfg(feature = "rpc-h2")]
         let _ = ::std::any::type_name::<GreeterClient>();
         let _ = ::std::any::type_name::<GreeterServer<TestGreeter>>();
+        #[cfg(feature = "rpc-h2")]
         let _ = ::std::any::type_name::<NestedGreeterClient>();
         let _ = ::std::any::type_name::<NestedGreeterServer<TestGreeter>>();
         fn _trait_bound<T: Greeter<Global>>() {}
@@ -156,11 +166,12 @@ mod rpc_stubs {
         assert!(format!("{cloned:?}").contains("GreeterServer"));
 
         // Generated `GreeterServer<T>` satisfies `h2::serve` bounds when `T: Clone + Send + Sync + 'static`.
-        let built = Server::builder()
+        let _built = Server::builder()
             .request_allocator(Global)
             .add_service(server)
             .build();
-        let _serve_fut = h2::serve(built, SocketAddr::from(([127, 0, 0, 1], 0)));
+        #[cfg(feature = "rpc-h2")]
+        let _serve_fut = h2::serve(_built, SocketAddr::from(([127, 0, 0, 1], 0)));
     }
 
     #[test]
@@ -250,6 +261,7 @@ mod rpc_stubs {
         assert_eq!(reply.message(), "Hello ada, grace");
     }
 
+    #[cfg(feature = "rpc-h2")]
     #[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn typed_client_unary_and_server_streaming_loopback() {
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
@@ -343,6 +355,7 @@ mod rpc_stubs {
         ::tokio::join!(server_task, client_task);
     }
 
+    #[cfg(feature = "rpc-h2")]
     #[::tokio::test(flavor = "current_thread")]
     async fn typed_client_streaming_accepts_non_send_non_static_response_alloc() {
         use ::allocator_api2::alloc::{AllocError, Allocator, Layout};
@@ -464,6 +477,7 @@ mod tonic_stubs {
         let _ = <HelloReply<Global> as Message>::FULL_NAME;
     }
 
+    #[derive(Clone)]
     struct TestGreeter;
 
     #[::tonic::async_trait]
@@ -562,10 +576,13 @@ mod tonic_stubs {
 
             let serve = ::tokio::spawn(async move {
                 ::tonic::transport::Server::builder()
-                    .add_service(GreeterServer::new(TestGreeter))
-                    .serve_with_incoming_shutdown(incoming, async {
-                        let _ = shutdown_rx.await;
-                    })
+                    .serve_with_incoming_shutdown(
+                        GreeterServer::new(TestGreeter),
+                        incoming,
+                        async {
+                            let _ = shutdown_rx.await;
+                        },
+                    )
                     .await
             });
 
