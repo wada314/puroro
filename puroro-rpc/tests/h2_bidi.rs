@@ -968,9 +968,8 @@ async fn open_bidi_dropping_response_aborts_sender_and_trailers_only_error() {
     use ::bumpalo::Bump;
     use ::h2::server as h2_server;
     use ::http::{Response as HttpResponse, header};
-    use ::tokio::task::yield_now;
 
-    // Case A: Dropping `BidiResponse` before awaiting aborts `send_task`.
+    // Case A: Dropping `BidiResponse` before awaiting aborts `send_task` immediately.
     {
         let (listener, addr) = bind_loopback().await;
         let (release_tx, release_rx) = oneshot::channel::<()>();
@@ -993,11 +992,10 @@ async fn open_bidi_dropping_response_aborts_sender_and_trailers_only_error() {
                 .await
                 .expect("open_bidi");
             drop(resp);
-            yield_now().await;
             let err = tx
                 .send(&point_in(&req_bump, 1, 2))
                 .await
-                .expect_err("sender should be closed after dropping BidiResponse");
+                .expect_err("sender should fail immediately after dropping BidiResponse");
             assert_eq!(err.code(), Code::Unavailable);
             let _ = release_tx.send(());
             drop(client);
@@ -1051,15 +1049,436 @@ async fn open_bidi_dropping_response_aborts_sender_and_trailers_only_error() {
                 "unexpected message: {:?}",
                 err.message()
             );
-            yield_now().await;
             let send_err = tx
                 .send(&point_in(&req_bump, 1, 2))
                 .await
-                .expect_err("sender should be closed after Trailers-Only error");
+                .expect_err("sender should fail immediately after Trailers-Only error");
             assert_eq!(send_err.code(), Code::Unavailable);
             drop(client);
         };
 
         ::tokio::join!(server, client);
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn open_bidi_bump_heap_payload_resets_arena() {
+    use ::bumpalo::Bump;
+    use ::puroro::StringMut as _;
+    use ::puroro_sample_generated::Task;
+
+    const TASK_BIDI_PATH: &str = "/sample.TaskEcho/Bidi";
+
+    struct TaskEchoBidiService;
+
+    impl Service<Global> for TaskEchoBidiService {
+        fn handles_path(&self, path: &str) -> bool {
+            path == TASK_BIDI_PATH
+        }
+
+        async fn call<'a>(
+            &'a self,
+            path: &'a str,
+            request_alloc: Global,
+            metadata: Metadata,
+            chunks: ByteChunkStream,
+            writer: Box<dyn ResponseWriter + 'a>,
+        ) -> Result<(), Status>
+        where
+            Global: 'a,
+        {
+            if path != TASK_BIDI_PATH {
+                return invoke_unimplemented(path, writer).await;
+            }
+            invoke_bidi::<_, Task<_>, Task<_>, _, _, _>(
+                request_alloc,
+                metadata,
+                chunks,
+                writer,
+                |request| async move {
+                    let mut inbound = request.into_body();
+                    let (tx, rx) = mpsc::unbounded::<Result<Task<Global>, Status>>();
+                    ::tokio::spawn(async move {
+                        while let Some(item) = inbound.next().await {
+                            match item {
+                                Ok(msg) => {
+                                    let mut reply = Task::new();
+                                    reply
+                                        .title_mut()
+                                        .set(&format!("echo:{}", msg.title().get()));
+                                    if tx.unbounded_send(Ok(reply)).is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(status) => {
+                                    let _ = tx.unbounded_send(Err(status));
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                    Ok(Response::new(rx))
+                },
+            )
+            .await
+        }
+    }
+
+    let (listener, addr) = bind_loopback().await;
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(TaskEchoBidiService)
+        .build();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        h2::serve_connection(&server, tcp)
+            .await
+            .expect("serve conn");
+    };
+
+    let client_task = async move {
+        let client = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let mut req_bump = Bump::new();
+        let resp_bump = Bump::new();
+
+        let (mut tx, resp) = client
+            .open_bidi::<Task<&Bump>>(TASK_BIDI_PATH, Metadata::new(), &resp_bump)
+            .await
+            .expect("open_bidi");
+
+        let mut inbound = timeout(STEP_TIMEOUT, resp)
+            .await
+            .expect("headers timeout")
+            .expect("headers")
+            .into_body();
+
+        for i in 0..4 {
+            // Long enough to exceed SSO inline capacity and allocate in `req_bump`.
+            let title = format!("task-{i}-{}", "a".repeat(64));
+            let mut task = Task::new_in(&req_bump);
+            task.title_mut().set(&title);
+            assert!(
+                req_bump.allocated_bytes() > 0,
+                "expected heap allocation in request bump arena"
+            );
+            tx.send(&task).await.expect("send task");
+            drop(task);
+            req_bump.reset();
+
+            let reply = timeout(STEP_TIMEOUT, inbound.next())
+                .await
+                .expect("reply timeout")
+                .expect("reply")
+                .expect("ok");
+            assert_eq!(reply.title().get(), format!("echo:{title}"));
+        }
+
+        tx.close().await.expect("close");
+        assert!(
+            timeout(STEP_TIMEOUT, inbound.next())
+                .await
+                .expect("end timeout")
+                .is_none()
+        );
+        drop(inbound);
+        drop(client);
+    };
+
+    ::tokio::join!(server_task, client_task);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn open_bidi_outbound_backpressure_stalls_sender_on_small_window() {
+    use ::bumpalo::Bump;
+    use ::bytes::Bytes;
+    use ::core::future::poll_fn;
+    use ::h2::server::Builder as ServerBuilder;
+    use ::http::{HeaderMap, HeaderValue, Response as HttpResponse, header};
+    use ::puroro::StringMut as _;
+    use ::puroro_sample_generated::Task;
+    use ::std::vec::Vec;
+
+    const WINDOW: u32 = 1024;
+    const TOTAL: usize = 32;
+
+    let (listener, addr) = bind_loopback().await;
+    let (release_tx, release_rx) = oneshot::channel::<()>();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut builder = ServerBuilder::new();
+        builder.initial_window_size(WINDOW);
+        let mut conn = builder.handshake::<_, Bytes>(tcp).await.expect("handshake");
+        let (request, mut respond) = conn.accept().await.expect("accept").expect("request");
+        let mut body = request.into_body();
+        let response = HttpResponse::builder()
+            .status(200)
+            .header(header::CONTENT_TYPE, "application/grpc")
+            .body(())
+            .expect("response");
+        let mut send = respond.send_response(response, false).expect("headers");
+        ::tokio::spawn(async move {
+            let _ = poll_fn(|cx| conn.poll_closed(cx)).await;
+        });
+
+        release_rx.await.expect("release");
+
+        let mut received = Vec::new();
+        while let Some(chunk) = timeout(STEP_TIMEOUT, body.data())
+            .await
+            .expect("body data timeout")
+        {
+            let chunk = chunk.expect("chunk");
+            let len = chunk.len();
+            received.extend_from_slice(&chunk);
+            body.flow_control()
+                .release_capacity(len)
+                .expect("release capacity");
+        }
+        let frames = ::puroro_rpc::decode_frames(&received).expect("decode frames");
+        assert_eq!(frames.len(), TOTAL);
+
+        let mut trailers = HeaderMap::new();
+        trailers.insert("grpc-status", HeaderValue::from_static("0"));
+        send.send_trailers(trailers).expect("trailers");
+    };
+
+    let client_task = async move {
+        let client = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let mut req_bump = Bump::new();
+        let resp_bump = Bump::new();
+        let (mut tx, resp) = client
+            .open_bidi::<Task<&Bump>>(BIDI_PATH, Metadata::new(), &resp_bump)
+            .await
+            .expect("open_bidi");
+
+        // Wait for headers so the server's SETTINGS(initial_window_size = 1024)
+        // has been applied before pushing frames.
+        let mut inbound = timeout(STEP_TIMEOUT, resp)
+            .await
+            .expect("headers timeout")
+            .expect("headers")
+            .into_body();
+
+        let payload = "x".repeat(256);
+        let mut stalled_at = None;
+        for i in 0..TOTAL {
+            let mut task = Task::new_in(&req_bump);
+            task.title_mut().set(&payload);
+            match timeout(Duration::from_millis(150), tx.send(&task)).await {
+                Ok(Ok(())) => {
+                    drop(task);
+                    req_bump.reset();
+                }
+                Ok(Err(status)) => panic!("unexpected send error before stall: {status}"),
+                Err(_) => {
+                    drop(task);
+                    req_bump.reset();
+                    stalled_at = Some(i);
+                    break;
+                }
+            }
+        }
+        let resume_from = stalled_at.expect("expected backpressure to stall BidiSender::send");
+        assert!(resume_from < TOTAL);
+
+        release_tx.send(()).expect("signal release");
+        for _ in resume_from..TOTAL {
+            let mut task = Task::new_in(&req_bump);
+            task.title_mut().set(&payload);
+            timeout(STEP_TIMEOUT, tx.send(&task))
+                .await
+                .expect("send after release timeout")
+                .expect("send after release");
+            drop(task);
+            req_bump.reset();
+        }
+        timeout(STEP_TIMEOUT, tx.close())
+            .await
+            .expect("close timeout")
+            .expect("close");
+        assert!(
+            timeout(STEP_TIMEOUT, inbound.next())
+                .await
+                .expect("end timeout")
+                .is_none()
+        );
+        drop(inbound);
+        drop(client);
+    };
+
+    ::tokio::join!(server_task, client_task);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn open_bidi_surfaces_exact_transport_error_from_send_task() {
+    use ::bumpalo::Bump;
+    use ::core::future::poll_fn;
+    use ::h2::Reason;
+    use ::h2::server as h2_server;
+    use ::http::{Response as HttpResponse, header};
+    use ::tokio::time::sleep;
+
+    let (listener, addr) = bind_loopback().await;
+    let (headers_tx, headers_rx) = oneshot::channel::<()>();
+    let (reset_tx, reset_rx) = oneshot::channel::<()>();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut conn = h2_server::handshake(tcp).await.expect("handshake");
+        let (request, mut respond) = conn.accept().await.expect("accept").expect("request");
+        let response = HttpResponse::builder()
+            .status(200)
+            .header(header::CONTENT_TYPE, "application/grpc")
+            .body(())
+            .expect("response");
+        let mut send = respond.send_response(response, false).expect("headers");
+        ::tokio::spawn(async move {
+            let _ = poll_fn(|cx| conn.poll_closed(cx)).await;
+        });
+
+        headers_rx.await.expect("client received headers");
+        send.send_reset(Reason::REFUSED_STREAM);
+        drop(request);
+        let _ = reset_tx.send(());
+    };
+
+    let client_task = async move {
+        let client = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let req_bump = Bump::new();
+        let resp_bump = Bump::new();
+        let (mut tx, resp) = client
+            .open_bidi::<Point<&Bump>>(BIDI_PATH, Metadata::new(), &resp_bump)
+            .await
+            .expect("open_bidi");
+        let _inbound = timeout(STEP_TIMEOUT, resp)
+            .await
+            .expect("headers timeout")
+            .expect("headers")
+            .into_body();
+        headers_tx.send(()).expect("signal headers");
+        reset_rx.await.expect("reset signal");
+
+        let mut first_err = None;
+        for _ in 0..32 {
+            match tx.send(&point_in(&req_bump, 1, 2)).await {
+                Ok(()) => sleep(Duration::from_millis(5)).await,
+                Err(status) => {
+                    first_err = Some(status);
+                    break;
+                }
+            }
+        }
+        let first_err = first_err.expect("expected exact transport error from send_task");
+        assert_eq!(first_err.code(), Code::Unavailable);
+        assert!(
+            first_err.message().contains("http/2:"),
+            "expected h2 transport error, got: {:?}",
+            first_err.message()
+        );
+
+        let second_err = tx
+            .send(&point_in(&req_bump, 3, 4))
+            .await
+            .expect_err("expected cached transport error");
+        assert_eq!(second_err, first_err);
+
+        let close_err = tx
+            .close()
+            .await
+            .expect_err("expected cached transport error on close");
+        assert_eq!(close_err, first_err);
+        drop(_inbound);
+        drop(client);
+    };
+
+    ::tokio::join!(server_task, client_task);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn open_bidi_trailers_only_ok_and_non_unpin_alloc() {
+    use ::allocator_api2::alloc::{AllocError, Allocator, Layout};
+    use ::core::future::poll_fn;
+    use ::core::marker::PhantomPinned;
+    use ::core::ptr::NonNull;
+    use ::h2::server as h2_server;
+    use ::http::{Response as HttpResponse, header};
+
+    #[derive(Clone, Default)]
+    struct NonUnpinAlloc(PhantomPinned);
+
+    // SAFETY: delegates directly to `Global`.
+    unsafe impl Allocator for NonUnpinAlloc {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            Global.allocate(layout)
+        }
+
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+            unsafe { Global.deallocate(ptr, layout) }
+        }
+    }
+
+    let (listener, addr) = bind_loopback().await;
+    let (done_tx, done_rx) = oneshot::channel::<()>();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut conn = h2_server::handshake(tcp).await.expect("handshake");
+        let (request, mut respond) = conn.accept().await.expect("accept").expect("request");
+        let _held_req = request.into_body();
+        ::tokio::spawn(async move {
+            let _ = poll_fn(|cx| conn.poll_closed(cx)).await;
+        });
+
+        let response = HttpResponse::builder()
+            .status(200)
+            .header(header::CONTENT_TYPE, "application/grpc")
+            .header("grpc-status", "0")
+            .body(())
+            .expect("response");
+        respond.send_response(response, true).expect("send");
+        let _ = done_rx.await;
+        drop(_held_req);
+    };
+
+    let client_task = async move {
+        let client = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let (tx, resp) = client
+            .open_bidi::<Point<NonUnpinAlloc>>(BIDI_PATH, Metadata::new(), NonUnpinAlloc::default())
+            .await
+            .expect("open_bidi");
+
+        let mut inbound = timeout(STEP_TIMEOUT, resp.response())
+            .await
+            .expect("headers timeout")
+            .expect("Trailers-Only OK headers")
+            .into_body();
+        // While `tx` is still held, Trailers-Only OK ends the response stream.
+        assert!(
+            timeout(STEP_TIMEOUT, inbound.message())
+                .await
+                .expect("end timeout")
+                .expect("end ok")
+                .is_none()
+        );
+        // `send_task` was NOT aborted by Trailers-Only OK, so `close()` succeeds.
+        timeout(STEP_TIMEOUT, tx.close())
+            .await
+            .expect("close timeout")
+            .expect("close should succeed after Trailers-Only OK");
+        let _ = done_tx.send(());
+        drop(inbound);
+        drop(client);
+    };
+
+    ::tokio::join!(server_task, client_task);
 }

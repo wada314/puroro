@@ -532,14 +532,16 @@ mod tests {
 
         let chat = find_method("chat");
         let chat_where = chat.sig.generics.where_clause.as_ref().unwrap();
-        let chat_where_str = quote!(#chat_where).to_string();
-        assert!(
-            chat_where_str.contains("Send"),
-            "bidi client method should retain Send: {chat_where_str}"
-        );
-        assert!(
-            chat_where_str.contains("'static"),
-            "bidi client method should retain 'static: {chat_where_str}"
+        let send_static_predicates: Vec<String> = chat_where
+            .predicates
+            .iter()
+            .map(|p| quote!(#p).to_string())
+            .filter(|s| s.contains("Send") && s.contains("'static"))
+            .collect();
+        assert_eq!(
+            send_static_predicates.len(),
+            2,
+            "bidi client method should retain Send + 'static on both ReqStream and Req<AReq>: {send_static_predicates:?}"
         );
     }
 }

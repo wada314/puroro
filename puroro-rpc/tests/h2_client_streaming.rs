@@ -317,10 +317,7 @@ async fn loopback_client_streaming_request_stream_error_is_deterministic() {
         drop(client);
     };
 
-    tokio::select! {
-        () = client_task => {}
-        () = server_task => {}
-    }
+    tokio::join!(server_task, client_task);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -370,6 +367,144 @@ async fn loopback_client_streaming_early_server_error_with_open_bump_stream() {
             err.message()
         );
         drop(_hold_tx);
+        drop(client);
+    };
+
+    tokio::join!(server_task, client_task);
+}
+
+#[test]
+fn call_client_streaming_future_is_send_when_inputs_are_send() {
+    use ::core::future::Future;
+
+    fn assert_send<F: Future + Send>(_: &F) {}
+
+    fn check(channel: &Channel) {
+        let requests = stream::iter([Ok(point(1, 2))]);
+        let fut = channel.call_client_streaming::<_, Point<Global>, Point<Global>>(
+            SUM_PATH,
+            Request::new(requests),
+            Global,
+        );
+        assert_send(&fut);
+    }
+
+    let _ = check;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn loopback_client_streaming_empty_stream_with_bump() {
+    use ::bumpalo::Bump;
+
+    let (listener, addr) = bind_loopback().await;
+    let server = Server::builder()
+        .request_allocator(Global)
+        .add_service(PointSumService)
+        .build();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        h2::serve_connection(&server, tcp)
+            .await
+            .expect("serve conn");
+    };
+
+    let client_task = async move {
+        let client = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let resp_bump = Bump::new();
+        let reply: Point<&Bump> = client
+            .call_client_streaming::<_, Point<&Bump>, Point<&Bump>>(
+                SUM_PATH,
+                Request::new(stream::empty()),
+                &resp_bump,
+            )
+            .await
+            .expect("empty sum")
+            .into_body();
+        assert_eq!((reply.x(), reply.y()), (0, 0));
+        drop(reply);
+        drop(client);
+    };
+
+    tokio::join!(server_task, client_task);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn loopback_client_streaming_transport_reset_prefers_early_server_status() {
+    use ::bumpalo::Bump;
+    use ::bytes::Bytes;
+    use ::core::future::poll_fn;
+    use ::h2::server::Builder as ServerBuilder;
+    use ::http::{Response as HttpResponse, header};
+    use ::puroro::StringMut as _;
+    use ::puroro_sample_generated::Task;
+    use ::std::time::Duration;
+    use ::tokio::sync::oneshot;
+    use ::tokio::time::timeout;
+
+    let (listener, addr) = bind_loopback().await;
+    let (done_tx, done_rx) = oneshot::channel::<()>();
+
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut builder = ServerBuilder::new();
+        builder.initial_window_size(1024);
+        let mut conn = builder.handshake::<_, Bytes>(tcp).await.expect("handshake");
+        let (request, mut respond) = conn.accept().await.expect("accept").expect("request");
+        let body = request.into_body();
+        tokio::spawn(async move {
+            let _ = poll_fn(|cx| conn.poll_closed(cx)).await;
+        });
+
+        let response = HttpResponse::builder()
+            .status(200)
+            .header(header::CONTENT_TYPE, "application/grpc")
+            .header("grpc-status", "7")
+            .header("grpc-message", "reset early")
+            .body(())
+            .expect("response");
+        respond.send_response(response, true).expect("send");
+        // Drop the request body to trigger RST_STREAM while the client is
+        // sending large frames against the 1 KiB window.
+        drop(body);
+        let _ = done_rx.await;
+    };
+
+    let client_task = async move {
+        let client = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let req_bump = Bump::new();
+        let resp_bump = Bump::new();
+        let big_title = "x".repeat(70 * 1024);
+        let req_bump_ref = &req_bump;
+        let big_title_ref = &big_title;
+        let requests = stream::iter(0..4).map(move |_| {
+            let mut task = Task::new_in(req_bump_ref);
+            task.title_mut().set(big_title_ref);
+            Ok(task)
+        });
+
+        let err = timeout(
+            Duration::from_secs(2),
+            client.call_client_streaming::<_, Task<&Bump>, Task<&Bump>>(
+                SUM_PATH,
+                Request::new(requests),
+                &resp_bump,
+            ),
+        )
+        .await
+        .expect("timed out waiting for early status after RST_STREAM")
+        .expect_err("expected PermissionDenied");
+        assert_eq!(err.code(), Code::PermissionDenied);
+        assert!(
+            err.message().contains("reset early"),
+            "unexpected message: {:?}",
+            err.message()
+        );
+        let _ = done_tx.send(());
         drop(client);
     };
 

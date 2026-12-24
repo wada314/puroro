@@ -16,24 +16,28 @@ use ::core::fmt;
 use ::core::future::Future;
 use ::core::marker::PhantomData;
 use ::core::pin::{Pin, pin};
+use ::core::sync::atomic::{AtomicBool, Ordering};
 use ::core::task::{Context, Poll};
 use ::futures_channel::{mpsc, oneshot};
 use ::futures_core::Stream;
 use ::futures_util::StreamExt as _;
 use ::futures_util::future::{Either, select};
-use ::h2::RecvStream;
 use ::h2::client as h2_client;
+use ::h2::{Error as H2CrateError, RecvStream};
 use ::http::Response as HttpResponse;
 use ::puroro::Message;
 use ::std::future::poll_fn;
+use ::std::sync::Arc;
 use ::std::vec::Vec;
 use ::tokio::task::JoinHandle;
 
 /// Bounded buffer passed to `mpsc::channel` for [`Channel::open_bidi`].
 ///
 /// With one sender, `futures_channel::mpsc::channel(1)` holds up to 2 encoded
-/// frames (1 guaranteed sender slot + 1 shared slot), preserving HTTP/2
-/// backpressure while allowing one frame to pipeline ahead of the send task.
+/// frames (1 guaranteed sender slot + 1 shared slot). Combined with 1 frame
+/// currently awaited inside `send_task`, up to 3 encoded frames can sit past
+/// `send_data_when_capacity`, preserving HTTP/2 backpressure while allowing
+/// light pipelining ahead of the send task.
 const BIDI_SEND_QUEUE_CAPACITY: usize = 1;
 
 /// Outbound request handle returned by [`Channel::open_bidi`].
@@ -45,6 +49,8 @@ const BIDI_SEND_QUEUE_CAPACITY: usize = 1;
 pub struct BidiSender {
     tx: mpsc::Sender<Bytes>,
     done_rx: Option<oneshot::Receiver<Result<(), Status>>>,
+    closed_status: Option<Status>,
+    aborted: Arc<AtomicBool>,
 }
 
 impl BidiSender {
@@ -53,16 +59,28 @@ impl BidiSender {
     ///
     /// Waits for bounded queue capacity before encoding so backpressure from
     /// HTTP/2 flow control stalls the caller before allocating outbound bytes.
+    /// Returning `Ok(())` confirms enqueueing into the bounded channel, not
+    /// flushing to the wire; transport errors from a queued frame surface on a
+    /// subsequent [`Self::send`] or on [`Self::close`].
     pub async fn send<Req>(&mut self, message: &Req) -> Result<(), Status>
     where
         Req: Message,
         Req::Alloc: Clone,
     {
+        if self.aborted.load(Ordering::Acquire) {
+            return Err(self.closed_error().await);
+        }
         if poll_fn(|cx| self.tx.poll_ready(cx)).await.is_err() {
+            return Err(self.closed_error().await);
+        }
+        if self.aborted.load(Ordering::Acquire) {
             return Err(self.closed_error().await);
         }
         let framed = encode_framed_message(message);
         if self.tx.start_send(framed).is_err() {
+            return Err(self.closed_error().await);
+        }
+        if self.aborted.load(Ordering::Acquire) {
             return Err(self.closed_error().await);
         }
         Ok(())
@@ -71,8 +89,16 @@ impl BidiSender {
     /// Half-closes the outbound request stream and waits for the background
     /// send task to flush all queued frames and send `END_STREAM`.
     pub async fn close(self) -> Result<(), Status> {
-        let Self { tx, done_rx } = self;
+        let Self {
+            tx,
+            done_rx,
+            closed_status,
+            aborted: _,
+        } = self;
         drop(tx);
+        if let Some(status) = closed_status {
+            return Err(status);
+        }
         match done_rx {
             Some(done_rx) => match done_rx.await {
                 Ok(result) => result,
@@ -83,27 +109,42 @@ impl BidiSender {
     }
 
     async fn closed_error(&mut self) -> Status {
-        match self.done_rx.take() {
-            Some(done_rx) => match done_rx.await {
-                Ok(Err(status)) => status,
-                Ok(Ok(())) | Err(_) => bidi_stream_closed_status(),
-            },
-            None => bidi_stream_closed_status(),
+        if let Some(status) = &self.closed_status {
+            return status.clone();
         }
+        let status = match self.done_rx.as_mut() {
+            Some(done_rx) => {
+                // Poll by mutable reference so cancelling `send()` does not
+                // drop `done_rx` before the transport status is observed.
+                let resolved = match Pin::new(done_rx).await {
+                    Ok(Err(status)) => status,
+                    Ok(Ok(())) | Err(_) => bidi_stream_closed_status(),
+                };
+                self.done_rx = None;
+                resolved
+            }
+            None => bidi_stream_closed_status(),
+        };
+        self.closed_status = Some(status.clone());
+        status
     }
 }
 
 /// Pending response headers handle returned by [`Channel::open_bidi`].
 ///
 /// Resolves once response headers arrive (or immediately on a Trailers-Only
-/// response). Dropping this handle before it completes aborts the paired
-/// [`BidiSender`]'s background send task.
+/// response). Dropping this handle before it completes, or receiving a header
+/// / Trailers-Only **error**, aborts the paired [`BidiSender`]'s background
+/// send task. A Trailers-Only **OK** response disarms `Drop` and leaves the
+/// send task running until [`BidiSender`] closes or drops (matching
+/// [`Channel::call_bidi`]).
 #[must_use = "futures do nothing unless awaited or polled"]
 pub struct BidiResponse<Resp: Message> {
     response_fut: h2_client::ResponseFuture,
     decoding_limit: usize,
     response_alloc: Option<Resp::Alloc>,
     send_task: Option<JoinHandle<()>>,
+    aborted: Arc<AtomicBool>,
     _resp: PhantomData<fn() -> Resp>,
 }
 
@@ -116,11 +157,18 @@ impl<Resp: Message> fmt::Debug for BidiResponse<Resp> {
     }
 }
 
-impl<Resp: Message> Drop for BidiResponse<Resp> {
-    fn drop(&mut self) {
+impl<Resp: Message> BidiResponse<Resp> {
+    fn abort_send_task(&mut self) {
         if let Some(task) = self.send_task.take() {
+            self.aborted.store(true, Ordering::Release);
             task.abort();
         }
+    }
+}
+
+impl<Resp: Message> Drop for BidiResponse<Resp> {
+    fn drop(&mut self) {
+        self.abort_send_task();
     }
 }
 
@@ -141,12 +189,6 @@ where
         self.finish_response(http_response)
     }
 
-    fn abort_send_task(&mut self) {
-        if let Some(task) = self.send_task.take() {
-            task.abort();
-        }
-    }
-
     fn finish_response(
         &mut self,
         http_response: HttpResponse<RecvStream>,
@@ -158,6 +200,10 @@ where
                 return Err(status);
             }
         };
+        let response_alloc = self
+            .response_alloc
+            .take()
+            .expect("BidiResponse polled after completion");
         // Disarm `Drop`: the send task now runs until `BidiSender::close()` or
         // sender drop closes the bounded frame channel.
         let _ = self.send_task.take();
@@ -174,10 +220,6 @@ where
                 chunk_tx.close();
             }
         }
-        let response_alloc = self
-            .response_alloc
-            .take()
-            .expect("BidiResponse polled after completion");
         Ok(Response::from_parts(
             headers,
             Streaming::new(chunk_rx, response_alloc),
@@ -344,7 +386,10 @@ impl Channel {
     /// `Resp`/`Resp::Alloc` are required to be `Send` or `'static` (`&Bump`
     /// works on both sides). An early server status still completes without
     /// waiting for the request stream, and a request-stream `Err(Status)` is
-    /// returned deterministically without racing a spawned task.
+    /// returned deterministically without racing a spawned task. Because
+    /// `select` is biased toward the request stream, if a request-stream
+    /// `Err(Status)` and a server response are both ready on the same poll,
+    /// the request-stream error wins.
     pub async fn call_client_streaming<ReqStream, Req, Resp>(
         &self,
         path: &str,
@@ -360,7 +405,7 @@ impl Channel {
     {
         enum SendError {
             RequestStream(Status),
-            Transport(::h2::Error),
+            Transport(H2CrateError),
         }
 
         let (metadata, requests) = request.into_parts();
@@ -458,6 +503,7 @@ impl Channel {
 
         let (tx, mut rx) = mpsc::channel::<Bytes>(BIDI_SEND_QUEUE_CAPACITY);
         let (done_tx, done_rx) = oneshot::channel::<Result<(), Status>>();
+        let aborted = Arc::new(AtomicBool::new(false));
 
         let send_task = ::tokio::spawn(async move {
             let send_result: Result<(), Status> = async {
@@ -483,12 +529,15 @@ impl Channel {
             BidiSender {
                 tx,
                 done_rx: Some(done_rx),
+                closed_status: None,
+                aborted: Arc::clone(&aborted),
             },
             BidiResponse {
                 response_fut,
                 decoding_limit: self.decoding_limit(),
                 response_alloc: Some(response_alloc),
                 send_task: Some(send_task),
+                aborted,
                 _resp: PhantomData,
             },
         ))
