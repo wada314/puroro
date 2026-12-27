@@ -105,16 +105,26 @@ struct GenerateOptions {
     /// Emit allocator-aware stubs under `pub mod rpc` (`{service}_client` /
     /// `{service}_server`, same leaf names as tonic).
     ///
-    /// Off by default (`puroro-rpc` is experimental / `publish = false`).
-    /// Pass `--puroro_opt=rpc=true` (or bare `rpc`), or opt in to one side via
-    /// `rpc_client=true` / `rpc_server=true` (requires the `puroro-rpc` Cargo
-    /// feature on `protoc-gen-puroro`).
+    /// Off by default (`puroro-rpc` is experimental / `publish = false`):
+    /// - `None` (flag omitted): each side defaults to `false`, allowing
+    ///   per-side opt-in via [`Self::rpc_client`] / [`Self::rpc_server`].
+    /// - `Some(true)` (`rpc=true` or bare `rpc`): each side defaults to `true`
+    ///   (errors without Cargo feature `puroro-rpc` unless both sides are
+    ///   explicitly `Some(false)`).
+    /// - `Some(false)` (`rpc=false`): unconditionally suppresses all `rpc`
+    ///   emission, overriding [`Self::rpc_client`] / [`Self::rpc_server`].
     rpc: Option<bool>,
-    /// Emit `{service}_client` under `pub mod rpc` (defaults to `true` when
-    /// `rpc=true`, `false` when `rpc` is omitted).
+    /// Emit `{service}_client` under `pub mod rpc` when [`Self::rpc`] is not
+    /// `Some(false)` (`None` follows [`Self::rpc`] — `true` if `Some(true)`,
+    /// `false` if `None`; `Some(false)` suppresses the client side;
+    /// `Some(true)` enables it and errors without Cargo feature `puroro-rpc`
+    /// unless [`Self::rpc`] is `Some(false)`).
     rpc_client: Option<bool>,
-    /// Emit `{service}_server` under `pub mod rpc` (defaults to `true` when
-    /// `rpc=true`, `false` when `rpc` is omitted).
+    /// Emit `{service}_server` under `pub mod rpc` when [`Self::rpc`] is not
+    /// `Some(false)` (`None` follows [`Self::rpc`] — `true` if `Some(true)`,
+    /// `false` if `None`; `Some(false)` suppresses the server side;
+    /// `Some(true)` enables it and errors without Cargo feature `puroro-rpc`
+    /// unless [`Self::rpc`] is `Some(false)`).
     rpc_server: Option<bool>,
 }
 
@@ -229,6 +239,14 @@ impl GenerateOptions {
         })
     }
 
+    /// Resolve `rpc` / `rpc_client` / `rpc_server` into the sides to emit:
+    /// - `self.rpc == Some(false)` unconditionally suppresses all `rpc` output
+    ///   (even if `rpc_client=true` or `rpc_server=true`).
+    /// - `self.rpc == Some(true)` defaults both sides to `true`.
+    /// - `self.rpc == None` defaults both sides to `false`, so individual
+    ///   `rpc_client=true` / `rpc_server=true` flags can opt in per side.
+    ///
+    /// Returns `None` when neither side is enabled.
     fn rpc_emit(&self) -> Option<RpcEmitOptions> {
         let default = match self.rpc {
             Some(false) => return None,
