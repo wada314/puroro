@@ -47,6 +47,7 @@ const H2_FRAME_HEADER_LEN: usize = 9;
 
 fn task_with_title(title: &str) -> Task<Global> {
     let mut task = Task::new();
+    task.owner_id_mut().set("owner");
     task.title_mut().set(title);
     task
 }

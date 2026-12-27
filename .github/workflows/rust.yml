@@ -67,9 +67,12 @@ jobs:
         # The default codegen-tests job above does not cover those modules.
         run: cargo test --locked -p puroro-codegen-tests --features tonic
       - name: Codegen fixture tests (rpc companion stubs)
-        # Compiles cfg(feature = "rpc") modules (e.g. greeter_rpc) and their
-        # Service round-trips. Independent of the tonic easy path.
+        # Compiles cfg(feature = "rpc") server traits / {Service}Server stubs
+        # without puroro-rpc/h2 or tokio.
         run: cargo test --locked -p puroro-codegen-tests --features rpc
+      - name: Codegen fixture tests (rpc-h2 client + loopback)
+        # Compiles cfg(feature = "rpc-h2") client stubs and runs h2/tokio loopback tests.
+        run: cargo test --locked -p puroro-codegen-tests --features rpc-h2
       - name: puroro-types (descriptors + WKTs)
         run: cargo test --locked -p puroro-types
       - name: Docs

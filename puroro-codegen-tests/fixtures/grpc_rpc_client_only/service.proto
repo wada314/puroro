@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package rpcclientonly;
+
+// Notification request message.
+message NotifyRequest {
+  string topic = 1;
+}
+
+// Notification acknowledgement message.
+message NotifyReply {
+  bool ok = 1;
+}
+
+// Notifier client-only service.
+service Notifier {
+  // Send a single notification.
+  rpc Send(NotifyRequest) returns (NotifyReply);
+  rpc Subscribe(NotifyRequest) returns (stream NotifyReply); // Subscribe to notifications.
+  // Push a batch of notifications.
+  rpc PushBatch(stream NotifyRequest) returns (NotifyReply);
+  rpc Channel(stream NotifyRequest) returns (stream NotifyReply); // Bidirectional notification stream.
+}

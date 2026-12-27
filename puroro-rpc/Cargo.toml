@@ -14,11 +14,12 @@ workspace = true
 [features]
 default = []
 # Concrete HTTP/2 dial/listen (`h2` + Tokio). No allocator crate pinned here.
-h2 = ["dep:h2", "dep:tokio"]
+h2 = ["dep:futures-channel", "dep:h2", "dep:tokio"]
 
 [dependencies]
 allocator-api2 = "0.2"
 bytes = "1.10.1"
+futures-channel = { version = "0.3", default-features = false, features = ["std"], optional = true }
 futures-core = "0.3"
 futures-executor = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package rpcserveronly;
+
+// Input operand message.
+message CalcRequest {
+  int32 value = 1;
+}
+
+// Result message.
+message CalcReply {
+  int32 value = 1;
+}
+
+// Calculator service exposed without h2/tokio.
+service Calculator {
+  // Double the input value.
+  rpc Double(CalcRequest) returns (CalcReply);
+  rpc Count(CalcRequest) returns (stream CalcReply); // Stream values up to input.
+  // Sum all streamed inputs.
+  rpc Sum(stream CalcRequest) returns (CalcReply);
+  rpc Echo(stream CalcRequest) returns (stream CalcReply); // Echo streamed inputs back.
+}

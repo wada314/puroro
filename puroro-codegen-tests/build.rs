@@ -50,6 +50,10 @@ fn main() {
         for proto in &case.proto_paths {
             println!("cargo:rerun-if-changed={}", proto.display());
         }
+        let opt_path = case.dir.join("puroro_opt");
+        if opt_path.is_file() {
+            println!("cargo:rerun-if-changed={}", opt_path.display());
+        }
         println!("cargo:rerun-if-changed={}", case.test_path.display());
 
         let case_out = generated_dir.join(&case.module);

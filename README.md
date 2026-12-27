@@ -167,8 +167,12 @@ table:
 ### Depend on the generated crate
 
 Enable the generated crate's optional `tonic` feature (it also turns on
-`puroro/tonic`). Application code typically also depends on `tonic` with
-transport:
+`puroro/tonic`). The generated `Cargo.toml` pins `tonic` with
+`default-features = false` and `features = ["codegen", "transport"]` (or
+`["codegen"]` when `tonic_client=false`) so it does not pull in `axum` via
+`tonic`'s default `router` feature. Application code that uses
+`tonic::transport::Server::builder().add_service(...)` depends on `tonic` with
+its default features (including `router`):
 
 ```toml
 [dependencies]
@@ -238,16 +242,30 @@ Avoid naming a message so its companion module collides with a stub leaf
 
 ### Allocator-aware companion (experimental)
 
-Opt in at generate time with `--puroro_opt=rpc=true` (requires
-`protoc-gen-puroro` built with `--features puroro-rpc`, which can be combined
-with `--features tonic` so runtime `--puroro_opt` picks which stubs to emit;
-pass `--puroro_opt=tonic=false,rpc=true` when built without `--features tonic`).
-Stubs live under
+Opt in at generate time with `--puroro_opt=rpc=true`, or emit a single side
+with `rpc_client=true` / `rpc_server=true` (requires `protoc-gen-puroro` built
+with `--features puroro-rpc`, which can be combined with `--features tonic` so
+runtime `--puroro_opt` picks which stubs to emit; pass `tonic=false` when built
+without `--features tonic`). Stubs live under
 `helloworld::rpc::{greeter_client, greeter_server}` and are also glob-imported
-into the package module (same short names as tonic). Enable the generated
-crate feature `rpc`; the generated `Cargo.toml` pulls `puroro-rpc` from the
-puroro git repo with feature `h2` (override with a path `[patch]` for local
-checkouts). Unary, server-streaming, client-streaming, and bidi are emitted.
+into the package module (same short names as tonic).
+
+Generated `Cargo.toml` feature layout:
+
+- `rpc = ["dep:puroro-rpc"]` — compiles server traits and `{Service}Server`
+  without `puroro-rpc/h2` or `tokio` (omitted when client-only).
+- `rpc-h2 = ["rpc", "puroro-rpc/h2"]` (or `["dep:puroro-rpc", "puroro-rpc/h2"]`
+  when client-only) — compiles `{service}_client` over
+  `::puroro_rpc::h2::Channel` (omitted when server-only).
+
+Until `puroro-rpc` is published on crates.io, the generated `Cargo.toml` pulls
+`puroro-rpc` from the puroro git repo (without forcing `features = ["h2"]`).
+For git unification, add a `[patch.crates-io]` table in your workspace root
+pointing `puroro` and `puroro-rt` at the same git repo (pinning a `rev` or
+`tag` matching your `protoc-gen-puroro` version). For a local checkout, also
+add `[patch."https://github.com/wada314/puroro"]` for `puroro-rpc` so it does
+not pull a second copy of `puroro`. Unary, server-streaming, client-streaming,
+and bidi are emitted.
 Design notes:
 [`.cursor/plans/puroro-rpc.md`](.cursor/plans/puroro-rpc.md).
 

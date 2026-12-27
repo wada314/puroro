@@ -126,6 +126,7 @@ struct PreparedEnum {
 #[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
 struct PreparedServiceStub {
     kind: ServiceStubKind,
+    container_feature: &'static str,
     service_fqn: ProtoFqn,
     proto_file: String,
     module_name: Ident,
@@ -161,6 +162,19 @@ pub(crate) struct TonicEmitOptions {
     pub build_server: bool,
 }
 
+/// Which `puroro-rpc` stub modules to emit for services in a file.
+///
+/// Without the `puroro-rpc` Cargo feature this is an empty marker struct so
+/// [`prepare_file`] can still detect unsuppressed requests and return
+/// [`Error::Codegen`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RpcEmitOptions {
+    #[cfg(feature = "puroro-rpc")]
+    pub build_client: bool,
+    #[cfg(feature = "puroro-rpc")]
+    pub build_server: bool,
+}
+
 fn prepare_message<'a>(message: &'a Message<'a>, ctx: &EmitContext<'a>) -> Result<PreparedMessage> {
     let msg_ctx = ctx.for_message(message)?;
     let rendered = message::render_items(&msg_ctx)?;
@@ -193,7 +207,7 @@ fn prepare_enum(enumeration: &Enum<'_>) -> Result<PreparedEnum> {
 
 pub(crate) fn prepare_file<'a>(file: &'a File<'a>, ctx: &EmitContext<'a>) -> Result<PreparedFile> {
     let tonic = ctx.tonic;
-    let emit_rpc = ctx.emit_rpc;
+    let rpc = ctx.rpc;
     #[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
     let mut service_stubs = Vec::new();
     for service in file.services() {
@@ -207,6 +221,7 @@ pub(crate) fn prepare_file<'a>(file: &'a File<'a>, ctx: &EmitContext<'a>) -> Res
             )?;
             prepare_service_stubs(
                 ServiceStubKind::Tonic,
+                "tonic",
                 file.package(),
                 service.name().as_str(),
                 file.name(),
@@ -225,10 +240,17 @@ pub(crate) fn prepare_file<'a>(file: &'a File<'a>, ctx: &EmitContext<'a>) -> Res
             )));
         }
         #[cfg(feature = "puroro-rpc")]
-        if emit_rpc {
-            let (items, _names) = service_rpc::render_rpc_service_items(service, file.package())?;
+        if let Some(rpc) = rpc {
+            let container_feature = if rpc.build_server { "rpc" } else { "rpc-h2" };
+            let (items, _names) = service_rpc::render_rpc_service_items(
+                service,
+                file.package(),
+                rpc.build_client,
+                rpc.build_server,
+            )?;
             prepare_service_stubs(
                 ServiceStubKind::Rpc,
+                container_feature,
                 file.package(),
                 service.name().as_str(),
                 file.name(),
@@ -237,7 +259,7 @@ pub(crate) fn prepare_file<'a>(file: &'a File<'a>, ctx: &EmitContext<'a>) -> Res
             )?;
         }
         #[cfg(not(feature = "puroro-rpc"))]
-        if emit_rpc {
+        if rpc.is_some() {
             return Err(Error::Codegen(format!(
                 "`{}` defines service `{}` but `protoc-gen-puroro` was built without the \
                  `puroro-rpc` Cargo feature; rebuild with `--features puroro-rpc` to emit \
@@ -263,6 +285,7 @@ pub(crate) fn prepare_file<'a>(file: &'a File<'a>, ctx: &EmitContext<'a>) -> Res
 #[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
 fn prepare_service_stubs(
     kind: ServiceStubKind,
+    container_feature: &'static str,
     package: &str,
     service_name: &str,
     proto_file: &str,
@@ -301,6 +324,7 @@ fn prepare_service_stubs(
             .collect();
         out.push(PreparedServiceStub {
             kind,
+            container_feature,
             service_fqn: service_fqn.clone(),
             proto_file: proto_file.to_owned(),
             module_name: item_mod.ident,
@@ -332,7 +356,11 @@ impl ModuleForest {
         }
         #[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
         for stub in prepared.service_stubs {
-            let container = package.ensure_service_stub_container(stub.kind, &prepared.package)?;
+            let container = package.ensure_service_stub_container_with_feature(
+                stub.kind,
+                &prepared.package,
+                stub.container_feature,
+            )?;
             let origin = ModuleOrigin::ServiceStub {
                 kind: stub.kind,
                 service_fqn: stub.service_fqn,
@@ -490,6 +518,7 @@ mod tests {
     fn assert_container_in_scope(
         scope_items: &[Item],
         container_name: &str,
+        expected_container_feature: &str,
         expected_leaves: &[&str],
         content: &str,
     ) {
@@ -512,8 +541,8 @@ mod tests {
             "expected exactly one #[cfg] on `pub mod {container_name}`:\n{content}"
         );
         assert!(
-            attr_matches_cfg_feature(&container.attrs, container_name),
-            "expected #[cfg(feature = \"{container_name}\")] on container:\n{content}"
+            attr_matches_cfg_feature(&container.attrs, expected_container_feature),
+            "expected #[cfg(feature = \"{expected_container_feature}\")] on container:\n{content}"
         );
         assert_eq!(
             count_mod_root(container),
@@ -546,6 +575,27 @@ mod tests {
                 "leaf `{}` should have exactly one `mod _root`:\n{content}",
                 leaf.ident
             );
+            let leaf_name = leaf.ident.to_string();
+            let expect_leaf_rpc_h2 = expected_container_feature == "rpc"
+                && container_name == "rpc"
+                && leaf_name.ends_with("_client");
+            if expect_leaf_rpc_h2 {
+                assert_eq!(
+                    count_cfg_attrs(&leaf.attrs),
+                    1,
+                    "expected #[cfg(feature = \"rpc-h2\")] on leaf `{leaf_name}`:\n{content}"
+                );
+                assert!(
+                    attr_matches_cfg_feature(&leaf.attrs, "rpc-h2"),
+                    "expected rpc-h2 cfg on leaf `{leaf_name}`:\n{content}"
+                );
+            } else {
+                assert_eq!(
+                    count_cfg_attrs(&leaf.attrs),
+                    0,
+                    "expected no #[cfg] on leaf `{leaf_name}` under `{expected_container_feature}`:\n{content}"
+                );
+            }
         }
 
         for expected_leaf in expected_leaves {
@@ -576,14 +626,20 @@ mod tests {
             let item_use = matching_use.unwrap_or_else(|| {
                 panic!("missing `pub use self::{container_name}::{expected_leaf}::*;`:\n{content}")
             });
+            let expected_glob_feature =
+                if container_name == "rpc" && expected_leaf.ends_with("_client") {
+                    "rpc-h2"
+                } else {
+                    expected_container_feature
+                };
             assert_eq!(
                 count_cfg_attrs(&item_use.attrs),
                 1,
                 "expected one #[cfg] on glob re-export for `{expected_leaf}`:\n{content}"
             );
             assert!(
-                attr_matches_cfg_feature(&item_use.attrs, container_name),
-                "expected #[cfg(feature = \"{container_name}\")] on glob re-export:\n{content}"
+                attr_matches_cfg_feature(&item_use.attrs, expected_glob_feature),
+                "expected #[cfg(feature = \"{expected_glob_feature}\")] on glob re-export for `{expected_leaf}`:\n{content}"
             );
             assert!(
                 attr_allows_ambiguous_glob_reexports(&item_use.attrs),
@@ -598,9 +654,31 @@ mod tests {
         package: &str,
         expected_leaves: &[&str],
     ) {
+        assert_single_container_with_feature_and_no_dup_root(
+            content,
+            container_name,
+            container_name,
+            package,
+            expected_leaves,
+        );
+    }
+
+    fn assert_single_container_with_feature_and_no_dup_root(
+        content: &str,
+        container_name: &str,
+        expected_container_feature: &str,
+        package: &str,
+        expected_leaves: &[&str],
+    ) {
         let file = parse_file(content).expect("generated lib.rs must parse");
         if package.is_empty() {
-            assert_container_in_scope(&file.items, container_name, expected_leaves, content);
+            assert_container_in_scope(
+                &file.items,
+                container_name,
+                expected_container_feature,
+                expected_leaves,
+                content,
+            );
         } else {
             let mut items = file.items.as_slice();
             for segment in package.split('.') {
@@ -609,7 +687,13 @@ mod tests {
                 let (_, inner) = pkg.content.as_ref().expect("package body");
                 items = inner.as_slice();
             }
-            assert_container_in_scope(items, container_name, expected_leaves, content);
+            assert_container_in_scope(
+                items,
+                container_name,
+                expected_container_feature,
+                expected_leaves,
+                content,
+            );
         }
     }
 
@@ -666,6 +750,42 @@ mod tests {
         ] {
             let content = lib_rs(&two_file_same_package_request("shared", Some(param)));
             assert_single_container_and_no_dup_root(&content, "tonic", "shared", &expected);
+        }
+    }
+
+    #[cfg(feature = "puroro-rpc")]
+    #[test]
+    fn partial_rpc_client_or_server_merges_across_files() {
+        for (param, container_feature, expected) in [
+            (
+                "tonic=false,rpc=true,rpc_client=false",
+                "rpc",
+                ["alpha_server", "beta_server"],
+            ),
+            (
+                "tonic=false,rpc_server=true",
+                "rpc",
+                ["alpha_server", "beta_server"],
+            ),
+            (
+                "tonic=false,rpc=true,rpc_server=false",
+                "rpc-h2",
+                ["alpha_client", "beta_client"],
+            ),
+            (
+                "tonic=false,rpc_client=true",
+                "rpc-h2",
+                ["alpha_client", "beta_client"],
+            ),
+        ] {
+            let content = lib_rs(&two_file_same_package_request("shared", Some(param)));
+            assert_single_container_with_feature_and_no_dup_root(
+                &content,
+                "rpc",
+                container_feature,
+                "shared",
+                &expected,
+            );
         }
     }
 
@@ -837,6 +957,11 @@ mod tests {
                 "foo",
                 &["svc_client", "svc_server"],
             );
+            generate(&collision_req(
+                "rpc",
+                "tonic=false,rpc=true,rpc_client=false,rpc_server=false",
+            ))
+            .expect("rpc with both client and server disabled must not collide");
         }
     }
 
