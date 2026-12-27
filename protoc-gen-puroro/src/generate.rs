@@ -230,20 +230,13 @@ impl GenerateOptions {
     }
 
     fn rpc_emit(&self) -> Option<RpcEmitOptions> {
-        if self.rpc == Some(false) {
-            return None;
-        }
-        let (build_client, build_server) = match self.rpc {
-            Some(true) => (
-                self.rpc_client.unwrap_or(true),
-                self.rpc_server.unwrap_or(true),
-            ),
-            None => (
-                self.rpc_client.unwrap_or(false),
-                self.rpc_server.unwrap_or(false),
-            ),
-            Some(false) => unreachable!(),
+        let default = match self.rpc {
+            Some(false) => return None,
+            Some(true) => true,
+            None => false,
         };
+        let build_client = self.rpc_client.unwrap_or(default);
+        let build_server = self.rpc_server.unwrap_or(default);
         if !build_client && !build_server {
             return None;
         }
