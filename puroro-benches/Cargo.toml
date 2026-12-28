@@ -17,13 +17,24 @@ bitvec = "1"
 bumpalo = { version = "3", features = ["allocator-api2"] }
 bytes = "1"
 criterion = { version = "0.5.1", features = ["html_reports"] }
+futures = { version = "0.3", default-features = false, features = ["std"] }
 protobuf-core = { path = "../protobuf-core", version = "0.6.0" }
-puroro = { path = ".." }
+puroro = { path = "..", features = ["tonic"] }
+puroro-rpc = { path = "../puroro-rpc", features = ["h2"] }
 unmanaged = { version = "0.2.0", features = ["derive"] }
 puroro-rt = { path = "../puroro-rt" }
 puroro-sample-generated = { path = "../sample-generated" }
 rand = { version = "0.9", features = ["small_rng"] }
 rand_distr = "0.5"
+tokio = { version = "1", default-features = false, features = [
+    "net",
+    "rt",
+    "rt-multi-thread",
+    "macros",
+    "io-util",
+    "sync",
+] }
+tonic = { version = "0.14", default-features = false }
 
 [[bench]]
 name = "ser_de"
@@ -43,4 +54,8 @@ harness = false
 
 [[bench]]
 name = "generated"
+harness = false
+
+[[bench]]
+name = "grpc"
 harness = false
