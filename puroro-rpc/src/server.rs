@@ -3,7 +3,10 @@
 use crate::alloc_pool::{RequestAllocFamily, RequestAllocProvider};
 use crate::block_on::block_on;
 use crate::byte_chunks::{ByteChunkStream, byte_chunk_channel};
-use crate::frame::DEFAULT_MAX_DECODING_MESSAGE_SIZE;
+use crate::frame::{
+    DEFAULT_MAX_DECODING_MESSAGE_SIZE, DEFAULT_MAX_ENCODING_MESSAGE_SIZE,
+    encode_payload_frame_with_limit,
+};
 use crate::grpc_write::{self, ResponseWriteFuture, ResponseWriter};
 use crate::metadata::Metadata;
 use crate::service::{
@@ -44,6 +47,7 @@ use ::std::vec::Vec;
 pub struct ServerBuilder<P = Global, S: ?Sized = dyn DynService<Global> + Send + Sync> {
     request_alloc: P,
     max_decoding_message_size: usize,
+    max_encoding_message_size: usize,
     _service: PhantomData<fn() -> Box<S>>,
 }
 
@@ -55,6 +59,7 @@ where
         f.debug_struct("ServerBuilder")
             .field("request_alloc", &self.request_alloc)
             .field("max_decoding_message_size", &self.max_decoding_message_size)
+            .field("max_encoding_message_size", &self.max_encoding_message_size)
             .finish()
     }
 }
@@ -67,6 +72,7 @@ where
         Self {
             request_alloc: self.request_alloc.clone(),
             max_decoding_message_size: self.max_decoding_message_size,
+            max_encoding_message_size: self.max_encoding_message_size,
             _service: PhantomData,
         }
     }
@@ -77,6 +83,7 @@ impl<'a> ServerBuilder<Global, dyn DynService<Global> + Send + Sync + 'a> {
         Self {
             request_alloc: Global,
             max_decoding_message_size: DEFAULT_MAX_DECODING_MESSAGE_SIZE,
+            max_encoding_message_size: DEFAULT_MAX_ENCODING_MESSAGE_SIZE,
             _service: PhantomData,
         }
     }
@@ -96,6 +103,7 @@ where
         ServerBuilder {
             request_alloc: self.request_alloc,
             max_decoding_message_size: self.max_decoding_message_size,
+            max_encoding_message_size: self.max_encoding_message_size,
             _service: PhantomData,
         }
     }
@@ -112,6 +120,7 @@ where
         ServerBuilder {
             request_alloc,
             max_decoding_message_size: self.max_decoding_message_size,
+            max_encoding_message_size: self.max_encoding_message_size,
             _service: PhantomData,
         }
     }
@@ -128,6 +137,7 @@ where
         ServerBuilder {
             request_alloc: provider,
             max_decoding_message_size: self.max_decoding_message_size,
+            max_encoding_message_size: self.max_encoding_message_size,
             _service: PhantomData,
         }
     }
@@ -173,6 +183,7 @@ where
         ServerBuilder {
             request_alloc,
             max_decoding_message_size: self.max_decoding_message_size,
+            max_encoding_message_size: self.max_encoding_message_size,
             _service: PhantomData,
         }
     }
@@ -189,6 +200,7 @@ where
         ServerBuilder {
             request_alloc: provider,
             max_decoding_message_size: self.max_decoding_message_size,
+            max_encoding_message_size: self.max_encoding_message_size,
             _service: PhantomData,
         }
     }
@@ -228,6 +240,7 @@ where
         ServerBuilder {
             request_alloc: self.request_alloc,
             max_decoding_message_size: self.max_decoding_message_size,
+            max_encoding_message_size: self.max_encoding_message_size,
             _service: PhantomData,
         }
     }
@@ -244,6 +257,7 @@ where
         ServerBuilder {
             request_alloc,
             max_decoding_message_size: self.max_decoding_message_size,
+            max_encoding_message_size: self.max_encoding_message_size,
             _service: PhantomData,
         }
     }
@@ -260,6 +274,7 @@ where
         ServerBuilder {
             request_alloc: provider,
             max_decoding_message_size: self.max_decoding_message_size,
+            max_encoding_message_size: self.max_encoding_message_size,
             _service: PhantomData,
         }
     }
@@ -307,6 +322,7 @@ where
         ServerBuilder {
             request_alloc,
             max_decoding_message_size: self.max_decoding_message_size,
+            max_encoding_message_size: self.max_encoding_message_size,
             _service: PhantomData,
         }
     }
@@ -323,6 +339,7 @@ where
         ServerBuilder {
             request_alloc: provider,
             max_decoding_message_size: self.max_decoding_message_size,
+            max_encoding_message_size: self.max_encoding_message_size,
             _service: PhantomData,
         }
     }
@@ -361,6 +378,13 @@ impl<P, S: ?Sized> ServerBuilder<P, S> {
         self
     }
 
+    /// Sets the maximum outbound gRPC message payload size encoded by the
+    /// server (defaults to [`DEFAULT_MAX_ENCODING_MESSAGE_SIZE`]).
+    pub fn max_encoding_message_size(mut self, limit: usize) -> Self {
+        self.max_encoding_message_size = limit;
+        self
+    }
+
     /// Transitions into an empty [`ServerRouter`] without registering a service yet.
     ///
     /// Useful when registering a dynamic number of services in a loop.
@@ -369,6 +393,7 @@ impl<P, S: ?Sized> ServerBuilder<P, S> {
             request_alloc: self.request_alloc,
             services: Vec::new(),
             max_decoding_message_size: self.max_decoding_message_size,
+            max_encoding_message_size: self.max_encoding_message_size,
         }
     }
 }
@@ -383,6 +408,7 @@ pub struct ServerRouter<P = Global, S: ?Sized = dyn DynService<Global> + Send + 
     request_alloc: P,
     services: Vec<Box<S>>,
     max_decoding_message_size: usize,
+    max_encoding_message_size: usize,
 }
 
 impl<P, S: ?Sized> fmt::Debug for ServerRouter<P, S>
@@ -394,6 +420,7 @@ where
             .field("request_alloc", &self.request_alloc)
             .field("service_count", &self.services.len())
             .field("max_decoding_message_size", &self.max_decoding_message_size)
+            .field("max_encoding_message_size", &self.max_encoding_message_size)
             .finish()
     }
 }
@@ -403,6 +430,13 @@ impl<P, S: ?Sized> ServerRouter<P, S> {
     /// server (defaults to [`DEFAULT_MAX_DECODING_MESSAGE_SIZE`]).
     pub fn max_decoding_message_size(mut self, limit: usize) -> Self {
         self.max_decoding_message_size = limit;
+        self
+    }
+
+    /// Sets the maximum outbound gRPC message payload size encoded by the
+    /// server (defaults to [`DEFAULT_MAX_ENCODING_MESSAGE_SIZE`]).
+    pub fn max_encoding_message_size(mut self, limit: usize) -> Self {
+        self.max_encoding_message_size = limit;
         self
     }
 }
@@ -535,6 +569,7 @@ where
             request_alloc: self.request_alloc,
             services: self.services,
             max_decoding_message_size: self.max_decoding_message_size,
+            max_encoding_message_size: self.max_encoding_message_size,
         }
     }
 }
@@ -558,6 +593,7 @@ pub struct Server<P = Global, S: ?Sized = dyn DynService<Global> + Send + Sync> 
     request_alloc: P,
     services: Vec<Box<S>>,
     max_decoding_message_size: usize,
+    max_encoding_message_size: usize,
 }
 
 impl<P, S: ?Sized> fmt::Debug for Server<P, S>
@@ -569,6 +605,7 @@ where
             .field("request_alloc", &self.request_alloc)
             .field("service_count", &self.services.len())
             .field("max_decoding_message_size", &self.max_decoding_message_size)
+            .field("max_encoding_message_size", &self.max_encoding_message_size)
             .finish()
     }
 }
@@ -598,6 +635,11 @@ impl<P, S: ?Sized> Server<P, S> {
     /// Returns the maximum inbound gRPC message payload size for this server.
     pub fn max_decoding_message_size(&self) -> usize {
         self.max_decoding_message_size
+    }
+
+    /// Returns the maximum outbound gRPC message payload size for this server.
+    pub fn max_encoding_message_size(&self) -> usize {
+        self.max_encoding_message_size
     }
 }
 
@@ -636,6 +678,9 @@ where
     /// Unless `chunks` already has an explicit override set via
     /// [`ByteChunkStream::with_max_decoding_message_size`], this applies
     /// [`self.max_decoding_message_size()`](Self::max_decoding_message_size).
+    /// Outbound messages are also capped by
+    /// [`self.max_encoding_message_size()`](Self::max_encoding_message_size)
+    /// (tightened against the writer's own limit when both are set).
     pub async fn dispatch<'a>(
         &'a self,
         path: &'a str,
@@ -646,6 +691,15 @@ where
         chunks.apply_default_max_decoding_message_size(self.max_decoding_message_size);
         for service in &self.services {
             if service.handles_path(path) {
+                let writer = if self.max_encoding_message_size == DEFAULT_MAX_ENCODING_MESSAGE_SIZE
+                {
+                    writer
+                } else {
+                    Box::new(LimitedResponseWriter {
+                        inner: writer,
+                        max_encoding_message_size: self.max_encoding_message_size,
+                    })
+                };
                 return service
                     .dispatch(&self.request_alloc, path, metadata, chunks, writer)
                     .await;
@@ -694,12 +748,51 @@ where
     }
 }
 
+struct LimitedResponseWriter<'a> {
+    inner: Box<dyn ResponseWriter + 'a>,
+    max_encoding_message_size: usize,
+}
+
+impl ResponseWriter for LimitedResponseWriter<'_> {
+    fn max_encoding_message_size(&self) -> usize {
+        self.inner
+            .max_encoding_message_size()
+            .min(self.max_encoding_message_size)
+    }
+
+    fn send_headers(&mut self, metadata: &Metadata) -> Result<(), Status> {
+        self.inner.send_headers(metadata)
+    }
+
+    fn send_message_payload<'a>(
+        &'a mut self,
+        protobuf_payload: &'a [u8],
+    ) -> ResponseWriteFuture<'a> {
+        match encode_payload_frame_with_limit(protobuf_payload, self.max_encoding_message_size()) {
+            Ok(framed) => self.inner.send_framed_bytes(framed),
+            Err(status) => grpc_write::ready(Err(status)),
+        }
+    }
+
+    fn send_framed_bytes(&mut self, framed: Bytes) -> ResponseWriteFuture<'_> {
+        self.inner.send_framed_bytes(framed)
+    }
+
+    fn send_status(&mut self, status: &Status) -> Result<(), Status> {
+        self.inner.send_status(status)
+    }
+}
+
 #[derive(Clone)]
 struct SharedOutcomeWriter {
     inner: Rc<RefCell<OutcomeWriter>>,
 }
 
 impl ResponseWriter for SharedOutcomeWriter {
+    fn max_encoding_message_size(&self) -> usize {
+        self.inner.borrow().max_encoding_message_size()
+    }
+
     fn send_headers(&mut self, metadata: &Metadata) -> Result<(), Status> {
         self.inner.borrow_mut().send_headers(metadata)
     }
@@ -717,5 +810,126 @@ impl ResponseWriter for SharedOutcomeWriter {
 
     fn send_status(&mut self, status: &Status) -> Result<(), Status> {
         self.inner.borrow_mut().send_status(status)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LimitedResponseWriter, Server};
+    use crate::alloc_pool::ArenaPool;
+    use crate::block_on::block_on;
+    use crate::frame::DEFAULT_MAX_ENCODING_MESSAGE_SIZE;
+    use crate::grpc_write::{self, ResponseWriteFuture, ResponseWriter};
+    use crate::metadata::Metadata;
+    use crate::status::{Code, Status};
+    use ::allocator_api2::alloc::Global;
+    use ::bumpalo::Bump;
+    use ::bytes::Bytes;
+    use ::std::boxed::Box;
+    use ::std::cell::Cell;
+    use ::std::rc::Rc;
+    use ::std::sync::Arc;
+
+    #[test]
+    fn builder_and_router_propagate_max_encoding_message_size() {
+        let pool_a = Arc::new(ArenaPool::new(Bump::new, Bump::reset));
+        let pool_b = Arc::new(ArenaPool::new(Bump::new, Bump::reset));
+
+        let b1 = Server::builder().max_encoding_message_size(123);
+        assert!(format!("{b1:?}").contains("max_encoding_message_size: 123"));
+        let b2 = b1.clone();
+        assert_eq!(b2.into_router().build().max_encoding_message_size(), 123);
+
+        let server = b1
+            .request_allocator(Global)
+            .request_allocator_provider(Arc::clone(&pool_a))
+            .request_allocator_provider(Arc::clone(&pool_b))
+            .request_allocator(Global)
+            .local()
+            .request_allocator(Global)
+            .request_allocator_provider(Arc::clone(&pool_a))
+            .request_allocator_provider(Arc::clone(&pool_b))
+            .request_allocator(Global)
+            .into_router()
+            .build();
+        assert_eq!(server.max_encoding_message_size(), 123);
+        assert!(format!("{server:?}").contains("max_encoding_message_size: 123"));
+
+        let scoped_local = Server::builder()
+            .max_encoding_message_size(456)
+            .request_allocator_provider(Arc::clone(&pool_a))
+            .local()
+            .into_router();
+        assert!(format!("{scoped_local:?}").contains("max_encoding_message_size: 456"));
+        assert_eq!(
+            scoped_local
+                .max_encoding_message_size(789)
+                .build()
+                .max_encoding_message_size(),
+            789
+        );
+
+        assert_eq!(
+            Server::builder()
+                .into_router()
+                .build()
+                .max_encoding_message_size(),
+            DEFAULT_MAX_ENCODING_MESSAGE_SIZE
+        );
+    }
+
+    struct InnerWriter {
+        limit: usize,
+        framed_calls: Rc<Cell<usize>>,
+    }
+
+    impl ResponseWriter for InnerWriter {
+        fn max_encoding_message_size(&self) -> usize {
+            self.limit
+        }
+
+        fn send_headers(&mut self, _metadata: &Metadata) -> Result<(), Status> {
+            Ok(())
+        }
+
+        fn send_framed_bytes(&mut self, _framed: Bytes) -> ResponseWriteFuture<'_> {
+            self.framed_calls.set(self.framed_calls.get() + 1);
+            grpc_write::ready(Ok(()))
+        }
+
+        fn send_status(&mut self, _status: &Status) -> Result<(), Status> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn limited_response_writer_takes_min_and_skips_inner_on_error() {
+        let calls = Rc::new(Cell::new(0));
+        let mut writer = LimitedResponseWriter {
+            inner: Box::new(InnerWriter {
+                limit: 10,
+                framed_calls: Rc::clone(&calls),
+            }),
+            max_encoding_message_size: 4,
+        };
+        assert_eq!(writer.max_encoding_message_size(), 4);
+
+        let err = block_on(writer.send_message_payload(b"12345"))
+            .expect_err("5 bytes exceeds effective limit 4");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+        assert_eq!(calls.get(), 0);
+
+        block_on(writer.send_message_payload(b"1234")).expect("4 bytes fits effective limit 4");
+        assert_eq!(calls.get(), 1);
+
+        let calls_tighter_inner = Rc::new(Cell::new(0));
+        let writer_tighter_inner = LimitedResponseWriter {
+            inner: Box::new(InnerWriter {
+                limit: 3,
+                framed_calls: Rc::clone(&calls_tighter_inner),
+            }),
+            max_encoding_message_size: 10,
+        };
+        assert_eq!(writer_tighter_inner.max_encoding_message_size(), 3);
     }
 }

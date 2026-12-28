@@ -12,7 +12,7 @@
 
 use crate::byte_chunks::ByteChunkStream;
 use crate::frame::{
-    HEADER_LEN, decode_message_payload, encode_message_frame, inspect_frame_header,
+    HEADER_LEN, decode_message_payload, encode_message_frame_with_limit, inspect_frame_header,
 };
 use crate::grpc_write::ResponseWriter;
 use crate::metadata::Metadata;
@@ -366,7 +366,8 @@ where
     W: ResponseWriter,
 {
     let (response_metadata, message) = response.into_parts();
-    let framed = match encode_message_frame(&message) {
+    let framed = match encode_message_frame_with_limit(&message, writer.max_encoding_message_size())
+    {
         Ok(framed) => framed,
         Err(status) => {
             let _ = writer.send_status(&status);
@@ -395,7 +396,10 @@ where
     while let Some(item) = stream.next().await {
         match item {
             Ok(message) => {
-                let framed = match encode_message_frame(&message) {
+                let framed = match encode_message_frame_with_limit(
+                    &message,
+                    writer.max_encoding_message_size(),
+                ) {
                     Ok(framed) => framed,
                     Err(status) => {
                         let _ = writer.send_status(&status);

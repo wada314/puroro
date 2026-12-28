@@ -10,7 +10,8 @@
 //! Application-facing types live at the crate root: [`Request`] / [`Response`] /
 //! [`Status`] / [`Code`] / [`Metadata`] / [`InvalidMetadata`], [`Streaming`] /
 //! [`Stream`], [`Server`] / [`ServerBuilder`] / [`ServerRouter`],
-//! [`DEFAULT_MAX_DECODING_MESSAGE_SIZE`], and the arena pool types above.
+//! [`DEFAULT_MAX_DECODING_MESSAGE_SIZE`], [`DEFAULT_MAX_ENCODING_MESSAGE_SIZE`],
+//! and the arena pool types above.
 //! Handlers are async and futures/streams are not required to be `Send`.
 //! Unary and client-streaming return one [`Response`] (client-streaming takes a
 //! request [`Streaming`]); server-streaming and bidi return
@@ -45,7 +46,7 @@ pub use crate::alloc_pool::{
     ArenaLease, ArenaPool, BorrowedAlloc, DEFAULT_MAX_RETAINED_ARENAS, LocalArenaLease,
     LocalArenaPool, RequestAllocFamily, RequestAllocProvider,
 };
-pub use crate::frame::DEFAULT_MAX_DECODING_MESSAGE_SIZE;
+pub use crate::frame::{DEFAULT_MAX_DECODING_MESSAGE_SIZE, DEFAULT_MAX_ENCODING_MESSAGE_SIZE};
 pub use crate::metadata::{InvalidMetadata, Metadata};
 pub use crate::request::Request;
 pub use crate::response::Response;
