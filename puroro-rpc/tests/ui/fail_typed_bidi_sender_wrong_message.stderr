@@ -1,0 +1,22 @@
+error[E0277]: the trait bound `Address<&Bump>: BidiRequest<ChatTag>` is not satisfied
+  --> tests/ui/fail_typed_bidi_sender_wrong_message.rs:22:21
+   |
+22 |     let _ = tx.send(&wrong).await;
+   |                ---- ^^^^^^ the trait `BidiRequest<ChatTag>` is not implemented for `Address<&Bump>`
+   |                |
+   |                required by a bound introduced by this call
+   |
+help: the trait `BidiRequest<ChatTag>` is implemented for `Task<A>`
+  --> tests/ui/fail_typed_bidi_sender_wrong_message.rs:12:1
+   |
+12 | impl<A> BidiRequest<ChatTag> for Task<A> where A: Allocator + Clone {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `TypedBidiSender::<Tag>::send`
+  --> src/h2/call.rs
+   |
+   | impl<Tag> TypedBidiSender<Tag> {
+...
+   |     pub async fn send<Req>(&mut self, message: &Req) -> Result<(), Status>
+   |     where
+   |         Req: BidiRequest<Tag>,
+   |              ^^^^^^^^^^^^^^^^ required by this bound in `TypedBidiSender::<Tag>::send`

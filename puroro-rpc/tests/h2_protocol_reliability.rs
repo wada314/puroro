@@ -1,5 +1,6 @@
 //! Protocol interoperability, error mapping, percent-encoding, inbound flow
-//! control, `max_decoding_message_size`, and `conn_mux` stream-cleanup tests.
+//! control, `max_decoding_message_size`, `max_encoding_message_size`, and
+//! `conn_mux` stream-cleanup tests.
 
 use ::allocator_api2::alloc::Global;
 use ::bytes::Bytes;
@@ -19,7 +20,8 @@ use ::puroro_rpc::codegen::{
 use ::puroro_rpc::h2::{self, Channel};
 use ::puroro_rpc::transport::{ByteChunkStream, ResponseWriter, encode_frame};
 use ::puroro_rpc::{
-    Code, DEFAULT_MAX_DECODING_MESSAGE_SIZE, Metadata, Request, Response, Server, Status,
+    Code, DEFAULT_MAX_DECODING_MESSAGE_SIZE, DEFAULT_MAX_ENCODING_MESSAGE_SIZE, Metadata, Request,
+    Response, Server, Status,
 };
 use ::puroro_sample_generated::{Point, Task};
 use ::std::boxed::Box;
@@ -1018,6 +1020,449 @@ async fn max_decoding_message_size_enforced_on_server_and_client() {
         let err = bidi.next().await.unwrap().expect_err("client bidi limit");
         assert_eq!(err.code(), Code::ResourceExhausted);
         drop(bidi);
+        drop(channel);
+    };
+    tokio::join!(server_task, client_task);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn max_encoding_message_size_enforced_on_server_and_client() {
+    assert_eq!(DEFAULT_MAX_ENCODING_MESSAGE_SIZE, usize::MAX);
+
+    let title = "z".repeat(120);
+    let exact_task = task_with_title(&title);
+    let exact_len = Message::encode_to_vec(&exact_task).len();
+    let exact_frame = frame_task(&title);
+    let small_task = task_with_title("ok");
+    assert!(Message::encode_to_vec(&small_task).len() < exact_len);
+
+    // Buffered Server::handle check (unary + bidi)
+    let buffered_tight = Server::builder()
+        .request_allocator(Global)
+        .max_encoding_message_size(exact_len - 1)
+        .add_service(ReliabilityService::plain())
+        .build();
+    assert_eq!(
+        buffered_tight
+            .handle(ECHO_TASK_PATH, Metadata::new(), &exact_frame)
+            .grpc_status_code(),
+        Code::ResourceExhausted
+    );
+    assert_eq!(
+        buffered_tight
+            .handle(ECHO_BIDI_TASK_PATH, Metadata::new(), &exact_frame)
+            .grpc_status_code(),
+        Code::ResourceExhausted
+    );
+
+    let buffered_exact = Server::builder()
+        .request_allocator(Global)
+        .max_encoding_message_size(exact_len)
+        .add_service(ReliabilityService::plain())
+        .build();
+    assert_eq!(
+        buffered_exact
+            .handle(ECHO_TASK_PATH, Metadata::new(), &exact_frame)
+            .grpc_status_code(),
+        Code::Ok
+    );
+    assert_eq!(
+        buffered_exact
+            .handle(ECHO_BIDI_TASK_PATH, Metadata::new(), &exact_frame)
+            .grpc_status_code(),
+        Code::Ok
+    );
+
+    // 1. Live h2 server exact limit succeeds across all 4 RPC shapes and open_bidi.
+    let (listener, addr) = bind_loopback().await;
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        h2::serve_connection(&buffered_exact, tcp)
+            .await
+            .expect("serve");
+    };
+    let title_c = title.clone();
+    let client_task = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+
+        let reply = channel
+            .call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title(&title_c)),
+                Global,
+            )
+            .await
+            .expect("server exact unary")
+            .into_body();
+        assert_eq!(reply.title().get(), title_c);
+
+        let mut ss = channel
+            .call_server_streaming::<Task<Global>, Task<Global>>(
+                STREAM_TASK_PATH,
+                Request::new(task_with_title(&title_c)),
+                Global,
+            )
+            .await
+            .expect("server exact ss headers")
+            .into_body();
+        assert_eq!(
+            ss.next()
+                .await
+                .unwrap()
+                .expect("server exact ss")
+                .title()
+                .get(),
+            title_c
+        );
+        assert!(ss.next().await.is_none());
+
+        let cs = channel
+            .call_client_streaming::<_, Task<Global>, Task<Global>>(
+                ECHO_CS_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title(&title_c))])),
+                Global,
+            )
+            .await
+            .expect("server exact cs")
+            .into_body();
+        assert_eq!(cs.title().get(), title_c);
+
+        let mut bidi = channel
+            .call_bidi::<_, Task<Global>, Task<Global>>(
+                ECHO_BIDI_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title(&title_c))])),
+                Global,
+            )
+            .await
+            .expect("server exact bidi headers")
+            .into_body();
+        assert_eq!(
+            bidi.next()
+                .await
+                .unwrap()
+                .expect("server exact bidi")
+                .title()
+                .get(),
+            title_c
+        );
+        assert!(bidi.next().await.is_none());
+
+        let (mut tx, resp) = channel
+            .open_bidi::<Task<Global>>(ECHO_BIDI_TASK_PATH, Metadata::new(), Global)
+            .await
+            .expect("server exact open_bidi");
+        tx.send(&task_with_title(&title_c))
+            .await
+            .expect("server exact open_bidi send");
+        tx.close().await.expect("server exact open_bidi close");
+        let mut inbound = resp.response().await.expect("headers").into_body();
+        assert_eq!(
+            inbound
+                .next()
+                .await
+                .unwrap()
+                .expect("server exact open_bidi item")
+                .title()
+                .get(),
+            title_c
+        );
+        assert!(inbound.next().await.is_none());
+        drop(inbound);
+        drop(channel);
+    };
+    tokio::join!(server_task, client_task);
+
+    // 2. Live h2 server limit - 1 rejects all 4 RPC shapes and open_bidi with ResourceExhausted.
+    let (listener, addr) = bind_loopback().await;
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        h2::serve_connection(&buffered_tight, tcp)
+            .await
+            .expect("serve");
+    };
+    let title_c = title.clone();
+    let client_task = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+
+        let err = channel
+            .call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title(&title_c)),
+                Global,
+            )
+            .await
+            .expect_err("server tight unary");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+
+        let mut ss = channel
+            .call_server_streaming::<Task<Global>, Task<Global>>(
+                STREAM_TASK_PATH,
+                Request::new(task_with_title(&title_c)),
+                Global,
+            )
+            .await
+            .expect("server tight ss headers")
+            .into_body();
+        let err = ss.next().await.unwrap().expect_err("server tight ss");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+        drop(ss);
+
+        let err = channel
+            .call_client_streaming::<_, Task<Global>, Task<Global>>(
+                ECHO_CS_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title(&title_c))])),
+                Global,
+            )
+            .await
+            .expect_err("server tight cs");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+
+        let mut bidi = channel
+            .call_bidi::<_, Task<Global>, Task<Global>>(
+                ECHO_BIDI_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title(&title_c))])),
+                Global,
+            )
+            .await
+            .expect("server tight bidi headers")
+            .into_body();
+        let err = bidi.next().await.unwrap().expect_err("server tight bidi");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+        drop(bidi);
+
+        let (mut tx, resp) = channel
+            .open_bidi::<Task<Global>>(ECHO_BIDI_TASK_PATH, Metadata::new(), Global)
+            .await
+            .expect("server tight open_bidi");
+        tx.send(&task_with_title(&title_c))
+            .await
+            .expect("send within client limit");
+        tx.close().await.expect("close");
+        let mut inbound = resp.response().await.expect("headers").into_body();
+        let err = inbound
+            .next()
+            .await
+            .unwrap()
+            .expect_err("server tight open_bidi");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+        drop(inbound);
+        drop(channel);
+    };
+    tokio::join!(server_task, client_task);
+
+    // 3. Live h2 client exact limit succeeds across all 4 RPC shapes and BidiSender::send.
+    let (listener, addr) = bind_loopback().await;
+    let unlimited_server = Server::builder()
+        .request_allocator(Global)
+        .add_service(ReliabilityService::plain())
+        .build();
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let _ = timeout(
+            Duration::from_secs(5),
+            h2::serve_connection(&unlimited_server, tcp),
+        )
+        .await
+        .expect("unlimited_server exact timed out");
+    };
+    let title_c = title.clone();
+    let client_task = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect")
+            .max_encoding_message_size(exact_len);
+
+        let reply = channel
+            .call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title(&title_c)),
+                Global,
+            )
+            .await
+            .expect("client exact unary")
+            .into_body();
+        assert_eq!(reply.title().get(), title_c);
+
+        let mut ss = channel
+            .call_server_streaming::<Task<Global>, Task<Global>>(
+                STREAM_TASK_PATH,
+                Request::new(task_with_title(&title_c)),
+                Global,
+            )
+            .await
+            .expect("client exact ss headers")
+            .into_body();
+        assert_eq!(
+            ss.next()
+                .await
+                .unwrap()
+                .expect("client exact ss")
+                .title()
+                .get(),
+            title_c
+        );
+        assert!(ss.next().await.is_none());
+
+        let cs = channel
+            .call_client_streaming::<_, Task<Global>, Task<Global>>(
+                ECHO_CS_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title(&title_c))])),
+                Global,
+            )
+            .await
+            .expect("client exact cs")
+            .into_body();
+        assert_eq!(cs.title().get(), title_c);
+
+        let mut bidi = channel
+            .call_bidi::<_, Task<Global>, Task<Global>>(
+                ECHO_BIDI_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title(&title_c))])),
+                Global,
+            )
+            .await
+            .expect("client exact bidi headers")
+            .into_body();
+        assert_eq!(
+            bidi.next()
+                .await
+                .unwrap()
+                .expect("client exact bidi")
+                .title()
+                .get(),
+            title_c
+        );
+        assert!(bidi.next().await.is_none());
+
+        let (mut tx, resp) = channel
+            .open_bidi::<Task<Global>>(ECHO_BIDI_TASK_PATH, Metadata::new(), Global)
+            .await
+            .expect("client exact open_bidi");
+        tx.send(&task_with_title(&title_c))
+            .await
+            .expect("client exact BidiSender::send");
+        tx.close().await.expect("client exact BidiSender::close");
+        let mut inbound = resp.response().await.expect("headers").into_body();
+        assert_eq!(
+            inbound
+                .next()
+                .await
+                .unwrap()
+                .expect("client exact open_bidi item")
+                .title()
+                .get(),
+            title_c
+        );
+        assert!(inbound.next().await.is_none());
+        drop(inbound);
+        drop(channel);
+    };
+    tokio::join!(server_task, client_task);
+
+    // 4. Live h2 client limit - 1 rejects all 4 RPC shapes and BidiSender::send.
+    // Use `with_bidi_pause` so `call_bidi` observes the server's initial headers
+    // immediately and deterministically receives `ResourceExhausted` from `err_tx`.
+    let (listener, addr) = bind_loopback().await;
+    let (_entered_tx, _entered_rx) = oneshot::channel::<()>();
+    let (release_tx, release_rx) = oneshot::channel::<()>();
+    let pause_server = Server::builder()
+        .request_allocator(Global)
+        .add_service(ReliabilityService::with_bidi_pause(_entered_tx, release_rx))
+        .build();
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let _ = timeout(
+            Duration::from_secs(5),
+            h2::serve_connection(&pause_server, tcp),
+        )
+        .await
+        .expect("pause_server timed out");
+    };
+    let client_task = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect")
+            .max_encoding_message_size(exact_len - 1);
+
+        let err = channel
+            .call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title(&title)),
+                Global,
+            )
+            .await
+            .expect_err("client tight unary");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+
+        let err = channel
+            .call_server_streaming::<Task<Global>, Task<Global>>(
+                STREAM_TASK_PATH,
+                Request::new(task_with_title(&title)),
+                Global,
+            )
+            .await
+            .err()
+            .expect("client tight ss");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+
+        let err = channel
+            .call_client_streaming::<_, Task<Global>, Task<Global>>(
+                ECHO_CS_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title(&title))])),
+                Global,
+            )
+            .await
+            .expect_err("client tight cs");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+
+        let mut bidi = channel
+            .call_bidi::<_, Task<Global>, Task<Global>>(
+                BIDI_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title(&title))])),
+                Global,
+            )
+            .await
+            .expect("client tight bidi headers")
+            .into_body();
+        let err = timeout(Duration::from_secs(2), bidi.next())
+            .await
+            .expect("client tight bidi timeout")
+            .expect("client tight bidi item")
+            .expect_err("client tight bidi");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+        drop(bidi);
+        let _ = release_tx.send(());
+
+        let (mut tx, resp) = channel
+            .open_bidi::<Task<Global>>(ECHO_BIDI_TASK_PATH, Metadata::new(), Global)
+            .await
+            .expect("client tight open_bidi");
+        let err = tx
+            .send(&task_with_title(&title))
+            .await
+            .expect_err("client tight BidiSender::send");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+        tx.send(&task_with_title("ok"))
+            .await
+            .expect("smaller message succeeds on BidiSender");
+        tx.close().await.expect("close");
+        let mut inbound = resp.response().await.expect("headers").into_body();
+        assert_eq!(
+            inbound
+                .next()
+                .await
+                .unwrap()
+                .expect("ok echo")
+                .title()
+                .get(),
+            "ok"
+        );
+        assert!(inbound.next().await.is_none());
+        drop(inbound);
         drop(channel);
     };
     tokio::join!(server_task, client_task);

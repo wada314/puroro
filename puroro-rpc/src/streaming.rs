@@ -12,7 +12,7 @@
 
 use crate::byte_chunks::ByteChunkStream;
 use crate::frame::{
-    HEADER_LEN, decode_message_payload, encode_message_frame, inspect_frame_header,
+    HEADER_LEN, decode_message_payload, encode_message_frame_with_limit, inspect_frame_header,
 };
 use crate::grpc_write::ResponseWriter;
 use crate::metadata::Metadata;
@@ -366,7 +366,8 @@ where
     W: ResponseWriter,
 {
     let (response_metadata, message) = response.into_parts();
-    let framed = match encode_message_frame(&message) {
+    let framed = match encode_message_frame_with_limit(&message, writer.max_encoding_message_size())
+    {
         Ok(framed) => framed,
         Err(status) => {
             let _ = writer.send_status(&status);
@@ -395,7 +396,10 @@ where
     while let Some(item) = stream.next().await {
         match item {
             Ok(message) => {
-                let framed = match encode_message_frame(&message) {
+                let framed = match encode_message_frame_with_limit(
+                    &message,
+                    writer.max_encoding_message_size(),
+                ) {
                     Ok(framed) => framed,
                     Err(status) => {
                         let _ = writer.send_status(&status);
@@ -563,6 +567,7 @@ mod tests {
     use super::{
         Streaming, drive_bidi, drive_client_streaming, drive_server_streaming, drive_unary,
     };
+    use crate::block_on::block_on;
     use crate::byte_chunks::{ByteChunkStream, byte_chunk_channel};
     use crate::frame::{HEADER_LEN, decode_frame, encode_frame};
     use crate::grpc_write::{self, ResponseWriteFuture, ResponseWriter};
@@ -573,7 +578,6 @@ mod tests {
     use ::allocator_api2::alloc::Global;
     use ::bytes::Bytes;
     use ::core::cell::Cell;
-    use ::futures_executor::block_on;
     use ::futures_util::stream;
     use ::puroro::{Message, StringMut};
     use ::puroro_sample_generated::{Point, Task};

@@ -146,20 +146,31 @@ impl ByteChunkSender {
 #[derive(Debug)]
 pub struct ByteChunkStream {
     shared: Arc<Mutex<Inner>>,
-    max_decoding_message_size: usize,
+    max_decoding_message_size: Option<usize>,
 }
 
 impl ByteChunkStream {
     /// Sets the maximum inbound gRPC message payload size accepted when reading
     /// or decoding from this chunk stream.
+    ///
+    /// An explicit override takes precedence over the server default applied by
+    /// [`crate::Server::dispatch`].
     pub fn with_max_decoding_message_size(mut self, limit: usize) -> Self {
-        self.max_decoding_message_size = limit;
+        self.max_decoding_message_size = Some(limit);
         self
     }
 
     /// Returns the maximum inbound gRPC message payload size for this stream.
+    ///
+    /// Defaults to [`DEFAULT_MAX_DECODING_MESSAGE_SIZE`] when neither an
+    /// explicit override nor a server default has been applied.
     pub fn max_decoding_message_size(&self) -> usize {
         self.max_decoding_message_size
+            .unwrap_or(DEFAULT_MAX_DECODING_MESSAGE_SIZE)
+    }
+
+    pub(crate) fn apply_default_max_decoding_message_size(&mut self, limit: usize) {
+        self.max_decoding_message_size.get_or_insert(limit);
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -218,7 +229,7 @@ pub fn byte_chunk_channel() -> (ByteChunkSender, ByteChunkStream) {
     };
     let stream = ByteChunkStream {
         shared,
-        max_decoding_message_size: DEFAULT_MAX_DECODING_MESSAGE_SIZE,
+        max_decoding_message_size: None,
     };
     (sender, stream)
 }

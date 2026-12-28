@@ -253,12 +253,12 @@ impl ResponseWriter for OutcomeWriter {
 #[cfg(test)]
 mod tests {
     use super::OutcomeWriter;
+    use crate::block_on::block_on;
     use crate::frame::{decode_frame, decode_frames, encode_payload_frame};
     use crate::grpc_write::ResponseWriter;
     use crate::metadata::Metadata;
     use crate::status::{Code, Status};
     use ::bytes::Bytes;
-    use ::futures_executor::block_on;
 
     #[test]
     fn body_buf_empty_single_multi_and_clone() {

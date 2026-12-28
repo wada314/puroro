@@ -94,6 +94,7 @@ where
 impl<T, U> PuroroCodec<T, U>
 where
     T: Message + Send + 'static,
+    T::Alloc: Clone,
     U: Message + Send + 'static,
     U::Alloc: Clone + Send,
 {
@@ -118,6 +119,7 @@ where
 impl<T, U> Codec for PuroroCodec<T, U>
 where
     T: Message + Send + 'static,
+    T::Alloc: Clone,
     U: Message + Send + 'static,
     U::Alloc: Clone + Send + 'static,
 {
@@ -167,13 +169,17 @@ impl<T> Default for PuroroEncoder<T> {
     }
 }
 
-impl<T: Message> Encoder for PuroroEncoder<T> {
+impl<T> Encoder for PuroroEncoder<T>
+where
+    T: Message,
+    T::Alloc: Clone,
+{
     type Item = T;
     type Error = Status;
 
     fn encode(&mut self, item: Self::Item, buf: &mut EncodeBuf<'_>) -> Result<(), Self::Error> {
         // puroro encode into a growing buffer is infallible.
-        Message::encode(&item, buf);
+        Message::encode_in(&item, item.allocator().clone(), buf);
         Ok(())
     }
 
@@ -253,11 +259,210 @@ fn from_decode_error(error: DecodeError) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ::allocator_api2::alloc::{AllocError, Allocator, Global, Layout};
+    use ::allocator_api2::vec::Vec as AllocVec;
+    use ::bytes::{Buf, BufMut};
+    use ::core::iter;
+    use ::core::pin::{Pin, pin};
+    use ::core::ptr::NonNull;
+    use ::core::sync::atomic::{AtomicUsize, Ordering};
+    use ::core::task::{Context, Poll, Waker};
+    use ::futures_core::Stream;
+    use ::std::sync::Arc;
+    use ::tonic::Streaming;
+    use ::tonic::codec::EncodeBody;
+
+    use crate::unknown::UnknownField;
+
+    struct SingleItem<T>(Option<Result<T, Status>>);
+
+    impl<T> Unpin for SingleItem<T> {}
+
+    impl<T> Stream for SingleItem<T> {
+        type Item = Result<T, Status>;
+
+        fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Poll::Ready(self.get_mut().0.take())
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    struct CountingAlloc(Arc<AtomicUsize>);
+
+    impl CountingAlloc {
+        fn new() -> Self {
+            Self(Arc::new(AtomicUsize::new(0)))
+        }
+
+        fn count(&self) -> usize {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    unsafe impl Allocator for CountingAlloc {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Global.allocate(layout)
+        }
+
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+            unsafe { Global.deallocate(ptr, layout) }
+        }
+    }
+
+    /// Test message with a nested length-delimited (`LEN`) message field (tag 1)
+    /// containing a `bytes` field (tag 1). `encode_in` builds the LEN scratch
+    /// buffer with the supplied allocator, whereas `encode` uses `Global`.
+    struct NestedLenMsg {
+        alloc: CountingAlloc,
+        nested_payload: AllocVec<u8, CountingAlloc>,
+    }
+
+    impl NestedLenMsg {
+        fn with_payload(alloc: CountingAlloc, payload: &[u8]) -> Self {
+            let mut nested_payload = AllocVec::new_in(alloc.clone());
+            nested_payload.extend_from_slice(payload);
+            Self {
+                alloc,
+                nested_payload,
+            }
+        }
+
+        fn write_len_frame<A: Allocator, B: BufMut>(&self, scratch_alloc: A, buf: &mut B) {
+            let mut scratch = AllocVec::new_in(scratch_alloc);
+            let payload_len =
+                u8::try_from(self.nested_payload.len()).expect("test payload fits in 1-byte len");
+            assert!(payload_len < 0x80);
+            scratch.push(0x0a);
+            scratch.push(payload_len);
+            scratch.extend_from_slice(&self.nested_payload);
+
+            let nested_len = u8::try_from(scratch.len()).expect("nested frame fits in 1-byte len");
+            assert!(nested_len < 0x80);
+            buf.put_u8(0x0a);
+            buf.put_u8(nested_len);
+            buf.put_slice(&scratch);
+        }
+    }
+
+    impl Message for NestedLenMsg {
+        type Alloc = CountingAlloc;
+        const FULL_NAME: &'static str = "test.NestedLenMsg";
+
+        fn new_in(alloc: CountingAlloc) -> Self {
+            Self {
+                nested_payload: AllocVec::new_in(alloc.clone()),
+                alloc,
+            }
+        }
+
+        fn allocator(&self) -> &CountingAlloc {
+            &self.alloc
+        }
+
+        fn encode<B: BufMut>(&self, buf: &mut B) {
+            self.write_len_frame(Global, buf);
+        }
+
+        fn encode_in<B: BufMut>(&self, alloc: CountingAlloc, buf: &mut B) {
+            self.write_len_frame(alloc, buf);
+        }
+
+        fn encode_to_vec(&self) -> Vec<u8> {
+            let mut out = Vec::new();
+            self.encode(&mut out);
+            out
+        }
+
+        fn encode_to_vec_in(&self, alloc: CountingAlloc) -> AllocVec<u8, CountingAlloc> {
+            let mut tmp = Vec::new();
+            self.write_len_frame(alloc.clone(), &mut tmp);
+            let mut out = AllocVec::new_in(alloc);
+            out.extend_from_slice(&tmp);
+            out
+        }
+
+        fn merge_from<B: Buf>(&mut self, buf: &mut B) -> Result<(), DecodeError> {
+            while buf.has_remaining() {
+                if buf.get_u8() != 0x0a || !buf.has_remaining() {
+                    return Err(DecodeError::InvalidTag);
+                }
+                let outer_len = usize::from(buf.get_u8());
+                if buf.remaining() < outer_len {
+                    return Err(DecodeError::UnexpectedEof);
+                }
+                let mut outer = buf.take(outer_len);
+                if outer.remaining() < 2 || outer.get_u8() != 0x0a {
+                    return Err(DecodeError::InvalidTag);
+                }
+                let inner_len = usize::from(outer.get_u8());
+                if outer.remaining() != inner_len {
+                    return Err(DecodeError::UnexpectedEof);
+                }
+                self.nested_payload.clear();
+                self.nested_payload.reserve(inner_len);
+                while outer.has_remaining() {
+                    self.nested_payload.push(outer.get_u8());
+                }
+            }
+            Ok(())
+        }
+
+        fn unknown_fields(&self) -> impl Iterator<Item = UnknownField<'_>> + '_ {
+            iter::empty()
+        }
+    }
 
     #[test]
     fn decode_error_maps_to_internal() {
         let status = from_decode_error(DecodeError::InvalidVarint);
         assert_eq!(status.code(), ::tonic::Code::Internal);
         assert!(status.message().contains("varint"));
+    }
+
+    #[test]
+    fn encoder_uses_encode_in_with_item_allocator() {
+        let payload = b"hello-len";
+        let encode_alloc = CountingAlloc::new();
+        let decode_alloc = CountingAlloc::new();
+        let msg = NestedLenMsg::with_payload(encode_alloc.clone(), payload);
+
+        // Sanity check: `Message::encode` uses `Global` and does not allocate from `encode_alloc`.
+        let before_global_encode = encode_alloc.count();
+        let mut global_wire = Vec::new();
+        Message::encode(&msg, &mut global_wire);
+        assert_eq!(encode_alloc.count(), before_global_encode);
+
+        let before_encoder = encode_alloc.count();
+        let encode_body = EncodeBody::new_client(
+            PuroroCodec::<NestedLenMsg, NestedLenMsg>::raw_encoder(BufferSettings::default()),
+            SingleItem(Some(Ok(msg))),
+            None,
+            None,
+        );
+        let mut streaming = Streaming::new_request(
+            PuroroDecoder::<NestedLenMsg>::with_alloc(
+                decode_alloc.clone(),
+                BufferSettings::default(),
+            ),
+            encode_body,
+            None,
+            None,
+        );
+
+        let mut cx = Context::from_waker(Waker::noop());
+        let decoded = match pin!(streaming.message()).poll(&mut cx) {
+            Poll::Ready(Ok(Some(msg))) => msg,
+            Poll::Ready(Ok(None)) => panic!("expected one encoded message"),
+            Poll::Ready(Err(status)) => panic!("unexpected status: {status}"),
+            Poll::Pending => panic!("expected EncodeBody + Streaming to resolve synchronously"),
+        };
+
+        assert!(
+            encode_alloc.count() > before_encoder,
+            "expected PuroroEncoder::encode to allocate nested LEN scratch via item.allocator()"
+        );
+        assert!(decode_alloc.count() > 0);
+        assert_eq!(decoded.nested_payload.as_slice(), payload);
     }
 }

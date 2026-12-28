@@ -614,6 +614,154 @@ mod rpc_stubs {
     }
 
     #[cfg(feature = "rpc-h2")]
+    #[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn typed_client_and_server_max_encoding_message_size() {
+        let mut req = HelloRequest::new();
+        req.name_mut().push_str("boundary");
+        let req_len = Message::encode_to_vec(&req).len();
+
+        let mut expected_reply = HelloReply::new();
+        expected_reply.message_mut().push_str("Hello boundary");
+        let reply_len = Message::encode_to_vec(&expected_reply).len();
+
+        // 1. Server exact limit succeeds and limit - 1 rejects with ResourceExhausted.
+        let (listener_exact, addr_exact) = {
+            let l = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+                .await
+                .expect("bind");
+            let a = l.local_addr().expect("local_addr");
+            (l, a)
+        };
+        let exact_server = Server::builder()
+            .request_allocator(Global)
+            .max_encoding_message_size(reply_len)
+            .add_service(GreeterServer::new(TestGreeter))
+            .build();
+        let exact_server_task = async move {
+            let (tcp, _) = listener_exact.accept().await.expect("accept");
+            h2::serve_connection(&exact_server, tcp)
+                .await
+                .expect("serve");
+        };
+
+        let (listener_tight, addr_tight) = {
+            let l = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+                .await
+                .expect("bind");
+            let a = l.local_addr().expect("local_addr");
+            (l, a)
+        };
+        let tight_server = Server::builder()
+            .request_allocator(Global)
+            .max_encoding_message_size(reply_len - 1)
+            .add_service(GreeterServer::new(TestGreeter))
+            .build();
+        let tight_server_task = async move {
+            let (tcp, _) = listener_tight.accept().await.expect("accept");
+            h2::serve_connection(&tight_server, tcp)
+                .await
+                .expect("serve");
+        };
+
+        let client_task = async move {
+            let tight_client = GreeterClient::connect(format!("http://{addr_tight}"))
+                .await
+                .expect("connect tight server");
+            let err = tight_client
+                .say_hello(req.clone(), Global)
+                .await
+                .expect_err("server limit - 1 should fail");
+            assert_eq!(err.code(), Code::ResourceExhausted);
+            drop(tight_client);
+
+            // Exact limit on both server response and client request.
+            let exact_client = GreeterClient::connect(format!("http://{addr_exact}"))
+                .await
+                .expect("connect exact server")
+                .max_encoding_message_size(req_len);
+            let reply = exact_client
+                .say_hello(req.clone(), Global)
+                .await
+                .expect("exact unary limit")
+                .into_body();
+            assert_eq!(reply.message(), "Hello boundary");
+
+            let (mut tx, resp) = exact_client
+                .open_chat(Metadata::new(), Global)
+                .await
+                .expect("open_chat exact");
+            tx.send(&req).await.expect("TypedBidiSender exact send");
+            let mut inbound = resp.response().await.expect("chat headers").into_body();
+            assert_eq!(
+                inbound.next().await.expect("hello-first").expect("ok").message(),
+                "hello-first"
+            );
+            assert_eq!(
+                inbound.next().await.expect("echo").expect("ok").message(),
+                "echo:boundary"
+            );
+            tx.close().await.expect("close exact chat");
+            assert!(inbound.next().await.is_none());
+            drop(inbound);
+
+            // Client limit - 1 rejects unary and TypedBidiSender::send before wire write.
+            let limited_client = exact_client.max_encoding_message_size(req_len - 1);
+            let err = limited_client
+                .say_hello(req.clone(), Global)
+                .await
+                .expect_err("client unary limit - 1 should fail");
+            assert_eq!(err.code(), Code::ResourceExhausted);
+
+            let (mut limited_tx, limited_resp) = limited_client
+                .open_chat(Metadata::new(), Global)
+                .await
+                .expect("open_chat limited");
+            let err = limited_tx
+                .send(&req)
+                .await
+                .expect_err("TypedBidiSender limit - 1 should fail");
+            assert_eq!(err.code(), Code::ResourceExhausted);
+
+            let mut small = HelloRequest::new();
+            small.name_mut().push_str("ok");
+            assert!(Message::encode_to_vec(&small).len() < req_len);
+            limited_tx
+                .send(&small)
+                .await
+                .expect("smaller message still succeeds on TypedBidiSender");
+            let mut limited_inbound = limited_resp
+                .response()
+                .await
+                .expect("limited chat headers")
+                .into_body();
+            assert_eq!(
+                limited_inbound
+                    .next()
+                    .await
+                    .expect("hello-first")
+                    .expect("ok")
+                    .message(),
+                "hello-first"
+            );
+            assert_eq!(
+                limited_inbound
+                    .next()
+                    .await
+                    .expect("echo ok")
+                    .expect("ok")
+                    .message(),
+                "echo:ok"
+            );
+            limited_tx.close().await.expect("close limited chat");
+            assert!(limited_inbound.next().await.is_none());
+            drop(limited_inbound);
+            drop(limited_client);
+        };
+
+        ::tokio::join!(exact_server_task, tight_server_task, client_task);
+    }
+
+    #[cfg(feature = "rpc-h2")]
     #[::tokio::test(flavor = "current_thread")]
     async fn typed_client_accepts_bare_message_and_request_new() {
         use ::bumpalo::Bump;
@@ -904,10 +1052,17 @@ mod rpc_stubs {
                 req_bump.reset();
 
                 // Typed `!Send` bidi helper with arena reset between sends
+                fn assert_send_sync_static<T: Send + Sync + 'static>(_: &T) {}
+                fn _assert_into_inner<Tag>(tx: h2::TypedBidiSender<Tag>) -> h2::BidiSender {
+                    tx.into_inner()
+                }
                 let (mut tx, resp) = client
                     .open_chat(Metadata::new(), &resp_bump)
                     .await
                     .expect("open_chat");
+                assert_send_sync_static(&tx);
+                assert!(format!("{tx:?}").contains("TypedBidiSender"));
+                let _: &h2::BidiSender = tx.get_ref();
                 let mut first = HelloRequest::new_in(&req_bump);
                 first.name_mut().push_str("ping-1");
                 tx.send(&first).await.expect("send 1");

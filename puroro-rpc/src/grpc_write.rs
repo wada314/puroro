@@ -3,7 +3,7 @@
 //! Concrete adapters (feature `h2`) write HTTP/2 DATA / trailers. Core invoke
 //! helpers use this trait so they do not depend on the `h2` crate.
 
-use crate::frame::encode_payload_frame;
+use crate::frame::{DEFAULT_MAX_ENCODING_MESSAGE_SIZE, encode_payload_frame_with_limit};
 use crate::metadata::Metadata;
 use crate::status::Status;
 use ::bytes::Bytes;
@@ -20,6 +20,12 @@ pub type ResponseWriteFuture<'a> = Pin<Box<dyn Future<Output = Result<(), Status
 /// transport has flow-control capacity. That wait is not an error; a reset
 /// while waiting is.
 pub trait ResponseWriter {
+    /// Returns the maximum outbound gRPC message payload size (in bytes)
+    /// allowed by this writer (defaults to [`DEFAULT_MAX_ENCODING_MESSAGE_SIZE`]).
+    fn max_encoding_message_size(&self) -> usize {
+        DEFAULT_MAX_ENCODING_MESSAGE_SIZE
+    }
+
     /// Send initial response headers (HTTP 200 + `content-type` + metadata).
     ///
     /// Must be called at most once, before any payload or trailers.
@@ -30,7 +36,7 @@ pub trait ResponseWriter {
         &'a mut self,
         protobuf_payload: &'a [u8],
     ) -> ResponseWriteFuture<'a> {
-        match encode_payload_frame(protobuf_payload) {
+        match encode_payload_frame_with_limit(protobuf_payload, self.max_encoding_message_size()) {
             Ok(framed) => self.send_framed_bytes(framed),
             Err(status) => ready(Err(status)),
         }
@@ -50,6 +56,10 @@ pub(crate) fn ready(result: Result<(), Status>) -> ResponseWriteFuture<'static> 
 }
 
 impl ResponseWriter for Box<dyn ResponseWriter + '_> {
+    fn max_encoding_message_size(&self) -> usize {
+        (**self).max_encoding_message_size()
+    }
+
     fn send_headers(&mut self, metadata: &Metadata) -> Result<(), Status> {
         (**self).send_headers(metadata)
     }
