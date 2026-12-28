@@ -253,7 +253,6 @@ fn start_open_call<'a, P, S>(
     parts.headers.remove(header::TE);
     let metadata = Metadata::from(parts.headers);
     let (tx, chunks) = byte_chunk_channel();
-    let chunks = chunks.with_max_decoding_message_size(server.max_decoding_message_size());
     open_bodies.push(OpenBody { body, tx });
 
     let writer: Box<dyn ResponseWriter + 'a> = Box::new(H2GrpcWriter::new(respond));

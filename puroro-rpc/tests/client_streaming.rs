@@ -266,8 +266,16 @@ fn client_streaming_request_and_stream_alloc_bump() {
 #[test]
 fn streaming_message_reads_frames_and_ends_after_error() {
     use ::bytes::Bytes;
-    use ::futures_executor::block_on;
+    use ::core::future::Future;
     use ::puroro_rpc::transport::byte_chunk_channel;
+    use ::tokio::runtime::Builder;
+
+    fn block_on<F: Future>(fut: F) -> F::Output {
+        Builder::new_current_thread()
+            .build()
+            .expect("rt")
+            .block_on(fut)
+    }
 
     // Normal EOF with `&Bump` decoding and no `StreamExt` / pinning.
     let bump = Bump::new();

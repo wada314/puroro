@@ -1,4 +1,3 @@
-#![cfg(feature = "h2")]
 //! Integration tests for `h2::serve_io`, `h2::serve_listener`,
 //! `h2::serve_with_shutdown`, and `h2::serve_listener_with_shutdown`.
 

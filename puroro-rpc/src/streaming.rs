@@ -563,6 +563,7 @@ mod tests {
     use super::{
         Streaming, drive_bidi, drive_client_streaming, drive_server_streaming, drive_unary,
     };
+    use crate::block_on::block_on;
     use crate::byte_chunks::{ByteChunkStream, byte_chunk_channel};
     use crate::frame::{HEADER_LEN, decode_frame, encode_frame};
     use crate::grpc_write::{self, ResponseWriteFuture, ResponseWriter};
@@ -573,7 +574,6 @@ mod tests {
     use ::allocator_api2::alloc::Global;
     use ::bytes::Bytes;
     use ::core::cell::Cell;
-    use ::futures_executor::block_on;
     use ::futures_util::stream;
     use ::puroro::{Message, StringMut};
     use ::puroro_sample_generated::{Point, Task};

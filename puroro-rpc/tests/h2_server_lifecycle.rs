@@ -1,4 +1,3 @@
-#![cfg(feature = "h2")]
 //! Integration tests for HTTP/2 server connection draining, inbound HTTP
 //! header validation, and the bounded `h2::serve` worker pool.
 
