@@ -4,7 +4,7 @@ use super::conn_mux;
 use super::error::Error;
 use crate::server::Server;
 use crate::service::DispatchService;
-use ::core::future::{Future, pending};
+use ::core::future::{Future, Pending};
 use ::core::pin::pin;
 use ::core::task::Poll;
 use ::futures_channel::mpsc::{self, UnboundedSender};
@@ -23,14 +23,14 @@ use ::tokio::task::{self, LocalSet};
 
 struct WorkerPool {
     senders: Vec<UnboundedSender<StdTcpStream>>,
-    graceful_tx: Option<oneshot::Sender<()>>,
-    abort_tx: Option<oneshot::Sender<()>>,
+    graceful_txs: Vec<oneshot::Sender<()>>,
+    abort_txs: Vec<oneshot::Sender<()>>,
     done_rxs: Vec<oneshot::Receiver<()>>,
     next: usize,
 }
 
 impl WorkerPool {
-    fn new<P, S>(server: Arc<Server<P, S>>) -> Result<Self, Error>
+    fn new<P, S>(server: Arc<Server<P, S>>, with_graceful: bool) -> Result<Self, Error>
     where
         P: Send + Sync + 'static,
         S: DispatchService<P> + Send + Sync + ?Sized + 'static,
@@ -38,27 +38,29 @@ impl WorkerPool {
         let worker_count = thread::available_parallelism()
             .map(NonZeroUsize::get)
             .unwrap_or(1);
-        let (graceful_tx, graceful_rx) = oneshot::channel::<()>();
-        let graceful_rx = graceful_rx.shared();
-        let (abort_tx, abort_rx) = oneshot::channel::<()>();
-        let abort_rx = abort_rx.shared();
         let mut senders = Vec::with_capacity(worker_count);
+        let mut graceful_txs = Vec::with_capacity(if with_graceful { worker_count } else { 0 });
+        let mut abort_txs = Vec::with_capacity(worker_count);
         let mut done_rxs = Vec::with_capacity(worker_count);
         for index in 0..worker_count {
             let rt = runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
             let (tx, mut rx) = mpsc::unbounded::<StdTcpStream>();
+            let (abort_tx, mut abort_rx) = oneshot::channel::<()>();
             let (done_tx, done_rx) = oneshot::channel::<()>();
+            let (graceful_tx, worker_graceful) = if with_graceful {
+                let (gtx, grx) = oneshot::channel::<()>();
+                (Some(gtx), Some(grx.shared()))
+            } else {
+                (None, None)
+            };
             let worker_server = Arc::clone(&server);
-            let worker_graceful = graceful_rx.clone();
-            let worker_abort = abort_rx.clone();
             thread::Builder::new()
                 .name(format!("puroro-rpc-h2-{index}"))
                 .spawn(move || {
                     rt.block_on(async move {
                         let local = LocalSet::new();
-                        let mut abort_rx = worker_abort;
                         let should_drain = {
                             let accept_fut = local.run_until(async {
                                 while let Ok(std_tcp) = rx.recv().await {
@@ -68,21 +70,28 @@ impl WorkerPool {
                                     let server = Arc::clone(&worker_server);
                                     let conn_shutdown = worker_graceful.clone();
                                     task::spawn_local(async move {
-                                        let _ = conn_mux::serve_io_with_shutdown(
-                                            &server,
-                                            tcp,
-                                            async move {
-                                                let _ = conn_shutdown.await;
-                                            },
-                                        )
-                                        .await;
+                                        if let Some(conn_shutdown) = conn_shutdown {
+                                            let _ = conn_mux::serve_io_with_shutdown(
+                                                &server,
+                                                tcp,
+                                                async move {
+                                                    let _ = conn_shutdown.await;
+                                                },
+                                            )
+                                            .await;
+                                        } else {
+                                            let _ = conn_mux::serve_io(&server, tcp).await;
+                                        }
                                     });
                                 }
                             });
                             let accept_fut = pin!(accept_fut);
                             matches!(select(&mut abort_rx, accept_fut).await, Either::Right(_))
                         };
-                        if should_drain && worker_graceful.await.is_ok() {
+                        if should_drain
+                            && let Some(graceful_rx) = worker_graceful
+                            && graceful_rx.await.is_ok()
+                        {
                             let drain_fut = pin!(local);
                             let _ = select(&mut abort_rx, drain_fut).await;
                         }
@@ -94,12 +103,16 @@ impl WorkerPool {
                     let _ = done_tx.send(());
                 })?;
             senders.push(tx);
+            if let Some(gtx) = graceful_tx {
+                graceful_txs.push(gtx);
+            }
+            abort_txs.push(abort_tx);
             done_rxs.push(done_rx);
         }
         Ok(Self {
             senders,
-            graceful_tx: Some(graceful_tx),
-            abort_tx: Some(abort_tx),
+            graceful_txs,
+            abort_txs,
             done_rxs,
             next: 0,
         })
@@ -126,16 +139,16 @@ impl WorkerPool {
     }
 
     async fn shutdown(mut self) {
-        // Send the graceful signal before closing `senders` so workers always
+        // Send every graceful signal before closing `senders` so workers always
         // observe `Ok(())` on `worker_graceful` once their queue closes.
-        if let Some(tx) = self.graceful_tx.take() {
+        for tx in self.graceful_txs.drain(..) {
             let _ = tx.send(());
         }
         self.senders.clear();
         for rx in self.done_rxs.drain(..) {
             let _ = rx.await;
         }
-        drop(self.abort_tx.take());
+        self.abort_txs.clear();
     }
 }
 
@@ -143,8 +156,8 @@ impl Drop for WorkerPool {
     fn drop(&mut self) {
         // Signal immediate abort first so workers cancel in-flight tasks and
         // exit even if dropped during accept or mid-drain.
-        drop(self.abort_tx.take());
-        drop(self.graceful_tx.take());
+        self.abort_txs.clear();
+        self.graceful_txs.clear();
         self.senders.clear();
     }
 }
@@ -193,7 +206,7 @@ where
     P: Send + Sync + 'static,
     S: DispatchService<P> + Send + Sync + ?Sized + 'static,
 {
-    serve_listener_with_shutdown(server, listener, pending()).await
+    serve_listener_inner(server, listener, None::<Pending<()>>).await
 }
 
 /// Bind `addr` and serve over HTTP/2 until `signal` resolves, then stop
@@ -220,8 +233,20 @@ where
 /// connections, and asynchronously wait for workers to drain and drop all
 /// local tasks before returning `Ok(())`.
 ///
-/// Dropping or aborting the returned future during accept or mid-drain signals
-/// workers to abort immediately and returns without blocking the caller.
+/// There is no built-in drain timeout: if a peer never replies to the shutdown
+/// `PING` or an active RPC never finishes, this waits indefinitely. Wrap the
+/// future in `tokio::time::timeout` and drop it on expiry to force an immediate
+/// abort.
+///
+/// Sockets accepted just before `signal` resolves whose HTTP/2 handshake has
+/// not yet completed on the worker thread are closed immediately without
+/// sending `GOAWAY`, preventing unhandshaked connections from stalling
+/// shutdown.
+///
+/// If `listener.accept()` returns an error, workers are aborted immediately
+/// rather than drained. Dropping or aborting the returned future during accept
+/// or mid-drain also signals workers to abort immediately and returns without
+/// blocking the caller.
 pub async fn serve_listener_with_shutdown<P, S, F>(
     server: Server<P, S>,
     listener: TcpListener,
@@ -232,20 +257,39 @@ where
     S: DispatchService<P> + Send + Sync + ?Sized + 'static,
     F: Future<Output = ()>,
 {
+    serve_listener_inner(server, listener, Some(signal)).await
+}
+
+async fn serve_listener_inner<P, S, F>(
+    server: Server<P, S>,
+    listener: TcpListener,
+    signal: Option<F>,
+) -> Result<(), Error>
+where
+    P: Send + Sync + 'static,
+    S: DispatchService<P> + Send + Sync + ?Sized + 'static,
+    F: Future<Output = ()>,
+{
+    let with_graceful = signal.is_some();
     let mut signal = pin!(signal);
-    if poll_fn(|cx| Poll::Ready(signal.as_mut().poll(cx).is_ready())).await {
+    if let Some(mut sig) = signal.as_mut().as_pin_mut()
+        && poll_fn(|cx| Poll::Ready(sig.as_mut().poll(cx).is_ready())).await
+    {
+        signal.set(None);
         drop(listener);
         return Ok(());
     }
 
-    let mut pool = WorkerPool::new(Arc::new(server))?;
+    let mut pool = WorkerPool::new(Arc::new(server), with_graceful)?;
     loop {
-        let accepted = {
+        let accepted = if let Some(sig) = signal.as_mut().as_pin_mut() {
             let accept = pin!(listener.accept());
-            match select(signal.as_mut(), accept).await {
+            match select(sig, accept).await {
                 Either::Left(((), _)) => break,
                 Either::Right((res, _)) => res?,
             }
+        } else {
+            listener.accept().await?
         };
         let (tcp, _) = accepted;
         let Ok(std_tcp) = tcp.into_std() else {
@@ -257,6 +301,7 @@ where
         pool.dispatch(std_tcp)?;
     }
 
+    signal.set(None);
     drop(listener);
     pool.shutdown().await;
     Ok(())

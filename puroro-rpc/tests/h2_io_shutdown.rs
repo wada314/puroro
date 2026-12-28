@@ -381,7 +381,7 @@ async fn serve_io_over_duplex_with_global_server() {
     let server_task = async move { h2::serve_io(&server, server_io).await };
     let client_task = async move {
         let (mut send_req, conn) = h2_client::handshake(client_io).await.expect("handshake");
-        let conn_task = tokio::spawn(async move {
+        let conn_task = ::tokio::spawn(async move {
             let _ = conn.await;
         });
 
@@ -403,7 +403,7 @@ async fn serve_io_over_duplex_with_global_server() {
         let _ = timeout(Duration::from_secs(5), conn_task).await;
     };
 
-    let (server_res, ()) = tokio::join!(
+    let (server_res, ()) = ::tokio::join!(
         async {
             timeout(Duration::from_secs(5), server_task)
                 .await
@@ -454,7 +454,7 @@ async fn serve_io_over_duplex_with_local_bump_server() {
                 let _ = timeout(Duration::from_secs(5), conn_task).await;
             };
 
-            let (server_res, ()) = tokio::join!(
+            let (server_res, ()) = ::tokio::join!(
                 async {
                     timeout(Duration::from_secs(5), server_task)
                         .await
@@ -478,7 +478,7 @@ async fn serve_listener_serves_prebound_ephemeral_port() {
         .add_service(GlobalService::plain())
         .build();
 
-    let serve_task = tokio::spawn(h2::serve_listener(server, listener));
+    let serve_task = ::tokio::spawn(h2::serve_listener(server, listener));
 
     let channel = Channel::connect(format!("http://{addr}"))
         .await
@@ -531,7 +531,7 @@ async fn serve_listener_with_shutdown_drains_inflight_and_idle_connections_and_s
         })
         .build();
 
-    let serve_task = tokio::spawn(h2::serve_listener_with_shutdown(
+    let serve_task = ::tokio::spawn(h2::serve_listener_with_shutdown(
         server,
         listener,
         async move {
@@ -559,7 +559,7 @@ async fn serve_listener_with_shutdown_drains_inflight_and_idle_connections_and_s
         .await
         .expect("connect active");
     let active_client = active_channel.clone();
-    let inflight_task = tokio::spawn(async move {
+    let inflight_task = ::tokio::spawn(async move {
         active_client
             .call_unary::<Task<Global>, Task<Global>>(
                 GATED_PATH,
@@ -585,10 +585,6 @@ async fn serve_listener_with_shutdown_drains_inflight_and_idle_connections_and_s
             Ok(stream) => {
                 drop(stream);
                 sleep(Duration::from_millis(10)).await;
-            }
-            Err(err) if err.kind() == ErrorKind::ConnectionRefused => {
-                rejected = true;
-                break;
             }
             Err(_) => {
                 rejected = true;
@@ -641,7 +637,7 @@ async fn serve_with_shutdown_exits_cleanly_after_handling_requests() {
             .request_allocator(Global)
             .add_service(GlobalService::plain())
             .build();
-        let handle = tokio::spawn(h2::serve_with_shutdown(server, addr, async move {
+        let handle = ::tokio::spawn(h2::serve_with_shutdown(server, addr, async move {
             let _ = shutdown_rx.await;
         }));
         let mut ready = false;
@@ -729,7 +725,7 @@ async fn serve_listener_with_shutdown_does_not_hang_on_unhandshaked_tcp() {
         .add_service(GlobalService::plain())
         .build();
 
-    let serve_task = tokio::spawn(h2::serve_listener_with_shutdown(
+    let serve_task = ::tokio::spawn(h2::serve_listener_with_shutdown(
         server,
         listener,
         async move {
@@ -783,7 +779,7 @@ async fn serve_listener_with_shutdown_abort_during_drain_cancels_workers() {
         ))
         .build();
 
-    let serve_task = tokio::spawn(h2::serve_listener_with_shutdown(
+    let serve_task = ::tokio::spawn(h2::serve_listener_with_shutdown(
         server,
         listener,
         async move {
@@ -794,7 +790,7 @@ async fn serve_listener_with_shutdown_abort_during_drain_cancels_workers() {
     let channel = Channel::connect(format!("http://{addr}"))
         .await
         .expect("connect");
-    let call_task = tokio::spawn(async move {
+    let call_task = ::tokio::spawn(async move {
         let _ = channel
             .call_unary::<Task<Global>, Task<Global>>(
                 GATED_PATH,
