@@ -799,6 +799,7 @@ dependencies = [
  "allocator-api2",
  "bytes",
  "cached-pair",
+ "futures-core",
  "protobuf-core",
  "tonic",
  "unmanaged",
