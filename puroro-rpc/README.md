@@ -39,6 +39,8 @@ Generate a crate with `--puroro_opt=rpc=true` (see root [`README.md`](https://gi
 
 ### Service implementation
 
+The bidi handler below uses `futures::stream::unfold` from the `futures` crate.
+
 ```rust,ignore
 use bumpalo::Bump;
 use greeter::helloworld::{Greeter, HelloReply, HelloRequest};

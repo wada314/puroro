@@ -298,7 +298,8 @@ Assuming `service Greeter` defines unary `SayHello` and bidi `Chat`, implement
 the generated trait generically over the per-RPC arena allocator, wrap it with
 `GreeterServer::with_request_alloc` so requests and responses share each RPC's
 arena, and pick `ArenaPool` (multi-threaded) or `LocalArenaPool` (`!Send` /
-single-threaded):
+single-threaded). Streaming handlers in this example use `futures::stream::unfold`
+from the `futures` crate:
 
 ```rust,ignore
 use std::sync::Arc;

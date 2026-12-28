@@ -20,6 +20,9 @@ impl Wake for ThreadWaker {
 }
 
 /// Polls `fut` to completion on the current thread, parking until woken.
+///
+/// Must not be nested with itself or other [`thread::park`] callers on the
+/// same thread because park tokens are per-thread.
 pub(crate) fn block_on<F: Future>(fut: F) -> F::Output {
     let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
     let mut cx = Context::from_waker(&waker);
