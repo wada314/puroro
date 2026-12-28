@@ -26,7 +26,7 @@ mod writer;
 
 pub use call::{BidiResponse, BidiSender};
 pub use client::Channel;
-pub use error::Error;
+pub use error::{Error, H2Error};
 pub use server::{
     serve, serve_connection, serve_connection_with_shutdown, serve_io, serve_io_with_shutdown,
     serve_listener, serve_listener_with_shutdown, serve_with_shutdown,
