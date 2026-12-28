@@ -904,8 +904,8 @@ async fn serve_io_with_shutdown_local_arena_pool_and_channel_from_io() {
                 "serve_io_with_shutdown exited before in-flight RPC completed"
             );
 
-            // Wait for GOAWAY to reach the client so new streams are rejected,
-            // while the in-flight RPC finishes draining.
+            // Release the in-flight RPC and verify graceful shutdown drains it
+            // cleanly before exiting.
             release_tx.send(()).expect("release");
             let reply = timeout(Duration::from_secs(5), inflight)
                 .await

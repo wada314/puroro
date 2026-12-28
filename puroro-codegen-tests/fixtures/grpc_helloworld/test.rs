@@ -996,7 +996,7 @@ mod rpc_stubs {
             .await
             .expect("serve join")
             .expect("serve_listener_with_shutdown");
-        assert!(resets.load(Ordering::Acquire) >= 1);
+        assert_eq!(resets.load(Ordering::Acquire), 1);
         assert_eq!(pool_check.idle_len(), 1);
     }
 }

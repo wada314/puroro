@@ -366,6 +366,7 @@ impl Channel {
     {
         enum SendError {
             RequestStream(Status),
+            Encode(Status),
             Transport(H2CrateError),
         }
 
@@ -383,7 +384,7 @@ impl Channel {
                 // and local resources are not held across the suspension point.
                 let framed = {
                     let msg = item.map_err(SendError::RequestStream)?;
-                    encode_message_frame(&msg).map_err(SendError::RequestStream)?
+                    encode_message_frame(&msg).map_err(SendError::Encode)?
                 };
                 send_data_when_capacity(&mut send_stream, framed, false)
                     .await
@@ -408,7 +409,10 @@ impl Channel {
             let mut recv_fut = pin!(recv_fut);
             match select(send_fut.as_mut(), recv_fut.as_mut()).await {
                 Either::Left((Ok(()), recv_fut)) => recv_fut.await?,
-                Either::Left((Err(SendError::RequestStream(status)), _recv_fut)) => {
+                Either::Left((
+                    Err(SendError::RequestStream(status) | SendError::Encode(status)),
+                    _recv_fut,
+                )) => {
                     return Err(status);
                 }
                 Either::Left((Err(SendError::Transport(send_err)), recv_fut)) => {

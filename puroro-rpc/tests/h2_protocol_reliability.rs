@@ -1614,7 +1614,56 @@ async fn single_frame_rejects_trailing_bytes_without_end_stream() {
             held_sends.push(send);
         }
 
-        // Confirm `unary_raw` stays multi-frame capable.
+        // 3. Same-chunk frame 1 + trailing bytes (no END_STREAM).
+        {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            let mut combined = Vec::with_capacity(server_framed.len() + 6);
+            combined.extend_from_slice(&server_framed);
+            combined.extend_from_slice(&[0_u8, 0, 0, 0, 10, 0xdd]);
+            send.send_data(Bytes::from(combined), false).unwrap();
+            held_sends.push(send);
+        }
+
+        // 4. Split zero-length frame (2 + 3) + trailing bytes in completion chunk.
+        {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            send.send_data(Bytes::from_static(&[0_u8, 0]), false)
+                .unwrap();
+            sleep(Duration::from_millis(20)).await;
+            send.send_data(Bytes::from_static(&[0_u8, 0, 0, 0]), false)
+                .unwrap();
+            held_sends.push(send);
+        }
+
+        // 5. Valid single frame followed by an empty DATA chunk and OK trailer.
+        {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            send.send_data(server_framed.clone(), false).unwrap();
+            send.send_data(Bytes::new(), false).unwrap();
+            let mut trailers = HeaderMap::new();
+            trailers.insert("grpc-status", HeaderValue::from_static("0"));
+            send.send_trailers(trailers).unwrap();
+        }
+
+        // 6. Confirm `unary_raw` stays multi-frame capable.
         {
             let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
             let resp = HttpResponse::builder()
@@ -1673,6 +1722,54 @@ async fn single_frame_rejects_trailing_bytes_without_end_stream() {
         .expect_err("call_client_streaming should reject trailing bytes");
         assert_eq!(cs_err.code(), Code::Internal);
         assert!(cs_err.message().contains("trailing bytes"), "{cs_err}");
+
+        let same_chunk_err = timeout(
+            Duration::from_secs(2),
+            channel.call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title("req")),
+                Global,
+            ),
+        )
+        .await
+        .expect("same-chunk trailing bytes hung")
+        .expect_err("same-chunk trailing bytes should fail");
+        assert_eq!(same_chunk_err.code(), Code::Internal);
+        assert!(
+            same_chunk_err.message().contains("trailing bytes"),
+            "{same_chunk_err}"
+        );
+
+        let zero_split_err = timeout(
+            Duration::from_secs(2),
+            channel.call_unary::<Point<Global>, Point<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(point(1, 2)),
+                Global,
+            ),
+        )
+        .await
+        .expect("split zero-length trailing bytes hung")
+        .expect_err("split zero-length trailing bytes should fail");
+        assert_eq!(zero_split_err.code(), Code::Internal);
+        assert!(
+            zero_split_err.message().contains("trailing bytes"),
+            "{zero_split_err}"
+        );
+
+        let empty_chunk_ok = timeout(
+            Duration::from_secs(2),
+            channel.call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title("req")),
+                Global,
+            ),
+        )
+        .await
+        .expect("empty chunk unary timeout")
+        .expect("empty chunk before trailers should succeed")
+        .into_body();
+        assert_eq!(empty_chunk_ok.title().get(), "first-only");
 
         let raw = timeout(
             Duration::from_secs(2),

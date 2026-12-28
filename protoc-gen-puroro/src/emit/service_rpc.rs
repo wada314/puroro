@@ -18,15 +18,6 @@ use ::quote::quote;
 use ::std::vec::Vec;
 use ::syn::{Attribute, ItemMod, parse_quote};
 
-const RESERVED_CLIENT_METHODS: &[&str] = &[
-    "connect",
-    "new",
-    "max_decoding_message_size",
-    "into_inner",
-    "get_ref",
-    "get_mut",
-];
-
 enum MethodKind {
     Unary,
     ServerStreaming,
@@ -77,9 +68,11 @@ pub(super) fn render_rpc_service_items(
         format!("{package}.{}", service.name())
     };
     let mut method_names = Vec::new();
-    for method in service.methods() {
-        let rust_name = method.name().to_ident(RustIdentKind::Method)?.to_string();
-        method_names.push((method.name().as_str().to_owned(), rust_name));
+    if build_client {
+        for method in service.methods() {
+            let rust_name = method.name().to_ident(RustIdentKind::Method)?.to_string();
+            method_names.push((method.name().as_str().to_owned(), rust_name));
+        }
     }
 
     let mut trait_methods = Vec::new();
@@ -121,11 +114,12 @@ pub(super) fn render_rpc_service_items(
         let server_doc_head = format!(
             "Router that implements [`::puroro_rpc::codegen::Service`] for `{service_ident}`."
         );
-        let server_doc_aresp = format!(
-            "`AResp` is carried on the wrapper so `T: {service_ident}<AReq, AResp>` \
-             keeps `AReq` and `AResp` independent without an unconstrained \
-             type parameter on the `Service` impl. Prefer [`Self::new`] \
-             when responses use [`::allocator_api2::alloc::Global`]; use \
+        let server_doc_mode = format!(
+            "`Mode` selects the response allocator resolved via \
+             [`::puroro_rpc::codegen::ResponseAlloc`] so `T: {service_ident}<AReq, Mode::Alloc>` \
+             supports both fixed allocators ([`::puroro_rpc::codegen::FixedAlloc`]) and \
+             per-RPC arena reuse ([`::puroro_rpc::codegen::SameAsRequest`]). Prefer \
+             [`Self::new`] when responses use [`::allocator_api2::alloc::Global`]; use \
              [`Self::with_request_alloc`] with [`::puroro_rpc::ArenaPool`] or \
              [`::puroro_rpc::LocalArenaPool`] so both requests and responses share \
              the per-RPC arena; use [`Self::with_response_alloc`] for a different \
@@ -203,14 +197,14 @@ pub(super) fn render_rpc_service_items(
                 #service_doc_sep
                 #[doc = #server_doc_head]
                 ///
-                #[doc = #server_doc_aresp]
+                #[doc = #server_doc_mode]
                 #[derive(::core::clone::Clone, ::core::fmt::Debug)]
                 pub struct #server_ident <
                     T,
-                    AResp = ::puroro_rpc::codegen::FixedAlloc<::allocator_api2::alloc::Global>,
+                    Mode = ::puroro_rpc::codegen::FixedAlloc<::allocator_api2::alloc::Global>,
                 > {
                     inner: T,
-                    _response_alloc: ::core::marker::PhantomData<fn() -> AResp>,
+                    _response_alloc: ::core::marker::PhantomData<fn() -> Mode>,
                 }
 
                 impl<T> #server_ident <T> {
@@ -243,7 +237,7 @@ pub(super) fn render_rpc_service_items(
                     }
                 }
 
-                impl<T, AResp> #server_ident <T, AResp> {
+                impl<T, Mode> #server_ident <T, Mode> {
                     /// Fully-qualified protobuf service name.
                     pub const SERVICE_NAME: &'static str = #full_service_name;
 
@@ -260,7 +254,7 @@ pub(super) fn render_rpc_service_items(
                 where
                     AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
                     Mode: ::puroro_rpc::codegen::ResponseAlloc<AReq>,
-                    T: #service_ident <AReq, Mode::Alloc>,
+                    T: self::#service_ident <AReq, Mode::Alloc>,
                 {
                     fn handles_path(&self, #handles_path_param: &str) -> bool {
                         #handles_path_body
@@ -405,7 +399,7 @@ fn push_method(
                         metadata,
                         chunks,
                         writer,
-                        |request| <T as #service_ident <AReq, Mode::Alloc>>::#fn_name(&self.inner, request),
+                        |request| <T as self::#service_ident <AReq, Mode::Alloc>>::#fn_name(&self.inner, request),
                     )
                     .await,
                 });
@@ -455,7 +449,7 @@ fn push_method(
                         metadata,
                         chunks,
                         writer,
-                        |request| <T as #service_ident <AReq, Mode::Alloc>>::#fn_name(&self.inner, request),
+                        |request| <T as self::#service_ident <AReq, Mode::Alloc>>::#fn_name(&self.inner, request),
                     )
                     .await,
                 });
@@ -515,7 +509,7 @@ fn push_method(
                         metadata,
                         chunks,
                         writer,
-                        |request| <T as #service_ident <AReq, Mode::Alloc>>::#fn_name(&self.inner, request),
+                        |request| <T as self::#service_ident <AReq, Mode::Alloc>>::#fn_name(&self.inner, request),
                     )
                     .await,
                 });
@@ -533,13 +527,6 @@ fn push_method(
                     return Err(Error::Codegen(format!(
                         "service `{full_service_name}`: generated bidi helper `{open_fn_str}` \
                          for RPC `{}` collides with RPC `{other_proto_name}`",
-                        method.name()
-                    )));
-                }
-                if RESERVED_CLIENT_METHODS.contains(&open_fn_str.as_str()) {
-                    return Err(Error::Codegen(format!(
-                        "service `{full_service_name}`: generated bidi helper `{open_fn_str}` \
-                         for RPC `{}` collides with reserved client method `{open_fn_str}`",
                         method.name()
                     )));
                 }
@@ -622,7 +609,7 @@ fn push_method(
                         metadata,
                         chunks,
                         writer,
-                        |request| <T as #service_ident <AReq, Mode::Alloc>>::#fn_name(&self.inner, request),
+                        |request| <T as self::#service_ident <AReq, Mode::Alloc>>::#fn_name(&self.inner, request),
                     )
                     .await,
                 });
@@ -953,7 +940,7 @@ mod tests {
         assert!(
             server_docs
                 .iter()
-                .any(|d| d.contains("`T: Greeter<AReq, AResp>`"))
+                .any(|d| d.contains("`T: Greeter<AReq, Mode::Alloc>`"))
         );
         assert!(!server_docs.iter().any(|d| d.contains("#service_ident")));
 
@@ -1202,7 +1189,8 @@ mod tests {
             ":: puroro_rpc :: transport :: ResponseWriter",
             "pub fn with_request_alloc",
             "pub fn with_response_alloc < AResp >",
-            "< T as Echo < AReq , Mode :: Alloc > > :: ping",
+            "T : self :: Echo < AReq , Mode :: Alloc >",
+            "< T as self :: Echo < AReq , Mode :: Alloc > > :: ping",
         ] {
             assert!(
                 server_tokens.contains(expected),
@@ -1220,5 +1208,32 @@ mod tests {
                 "found stale root path `{stale}` in:\n{server_tokens}"
             );
         }
+    }
+
+    #[test]
+    fn service_named_mode_uses_self_qualified_trait_path() {
+        let req_fqn = ProtoFqn::parse(".example.Req");
+        let resp_fqn = ProtoFqn::parse(".example.Resp");
+        let file = ProtoFile {
+            messages: vec![desc::message("Req"), desc::message("Resp")],
+            services: vec![desc::service(
+                "Mode",
+                vec![desc::method("Ping", req_fqn, resp_fqn)],
+            )],
+            ..desc::proto_file("mode.proto", "example")
+        };
+        let arena = Arena::new();
+        let set = resolve(&arena, &[file]).unwrap();
+        let svc = set.files().next().unwrap().services().next().unwrap();
+        let modules = render_rpc_service_items(svc, "example", false, true).unwrap();
+        let server_tokens = quote!(#(#modules)*).to_string();
+        assert!(
+            server_tokens.contains("T : self :: Mode < AReq , Mode :: Alloc >"),
+            "missing self-qualified trait bound in:\n{server_tokens}"
+        );
+        assert!(
+            server_tokens.contains("< T as self :: Mode < AReq , Mode :: Alloc > > :: ping"),
+            "missing self-qualified UFCS call in:\n{server_tokens}"
+        );
     }
 }

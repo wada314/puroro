@@ -101,8 +101,9 @@ where
     /// Checks that no further frame follows on this stream without allocating
     /// or decoding `M`. Still enforces compression and size limits on a
     /// subsequent frame, drains its payload without buffering it into
-    /// `self.buf`, and rejects truncated trailing bytes with
-    /// [`Code::Internal`].
+    /// `self.buf` (O(1) memory; transport-level read timeouts are responsible
+    /// for peers that send a valid header and stall), and rejects truncated
+    /// trailing bytes with [`Code::Internal`].
     async fn reject_extra_frame(&mut self, call_kind: &str) -> Result<(), Status> {
         match poll_fn(|cx| self.poll_next_header_inner(cx)).await {
             None => Ok(()),
@@ -140,6 +141,7 @@ where
                     Err(status) => {
                         self.done = true;
                         self.pending = Bytes::new();
+                        self.buf.clear();
                         return Poll::Ready(Some(Err(status)));
                     }
                 }
@@ -157,6 +159,7 @@ where
                 Poll::Ready(Some(Err(status))) => {
                     self.done = true;
                     self.pending = Bytes::new();
+                    self.buf.clear();
                     return Poll::Ready(Some(Err(status)));
                 }
                 Poll::Ready(None) => {
@@ -164,6 +167,7 @@ where
                     if self.buf.is_empty() {
                         return Poll::Ready(None);
                     }
+                    self.buf.clear();
                     return Poll::Ready(Some(Err(Status::new(
                         Code::Internal,
                         "truncated gRPC frame at end of stream",
@@ -1088,5 +1092,67 @@ mod tests {
         assert!(stream.pending.is_empty());
         assert!(stream.done);
         assert!(block_on(stream.message()).expect("after error").is_none());
+    }
+
+    #[test]
+    fn reject_extra_frame_edge_cases() {
+        // 1. Split 2nd frame header followed by valid zero-length payload.
+        let (tx, chunks) = byte_chunk_channel();
+        tx.send_chunk(Bytes::from(frame_msg(&Point::new())))
+            .expect("frame 1");
+        tx.send_chunk(Bytes::from_static(&[0_u8, 0]))
+            .expect("header 2 part 1");
+        tx.send_chunk(Bytes::from_static(&[0_u8, 0, 0]))
+            .expect("header 2 part 2");
+        tx.close();
+        let mut stream = Streaming::<Point<Global>>::new(chunks, Global);
+        assert!(block_on(stream.message()).unwrap().is_some());
+        let err = block_on(stream.reject_extra_frame("unary")).expect_err("zero-len 2nd frame");
+        assert_eq!(err.code(), Code::Unimplemented);
+        assert!(stream.done && stream.buf.is_empty() && stream.pending.is_empty());
+
+        // 2. Compressed 2nd frame header clears buf and fails with Internal.
+        let (tx, chunks) = byte_chunk_channel();
+        tx.send_chunk(Bytes::from(frame_msg(&Point::new())))
+            .expect("frame 1");
+        tx.send_chunk(Bytes::from_static(&[1_u8, 0, 0, 0, 4, 0, 0, 0, 0]))
+            .expect("compressed 2nd frame");
+        tx.close();
+        let mut stream = Streaming::<Point<Global>>::new(chunks, Global);
+        assert!(block_on(stream.message()).unwrap().is_some());
+        let err = block_on(stream.reject_extra_frame("unary")).expect_err("compressed 2nd frame");
+        assert_eq!(err.code(), Code::Internal);
+        assert!(stream.done && stream.buf.is_empty() && stream.pending.is_empty());
+
+        // 3. Oversized 2nd frame header clears buf and fails with ResourceExhausted.
+        let (tx, chunks) = byte_chunk_channel();
+        tx.send_chunk(Bytes::from(frame_msg(&Point::new())))
+            .expect("frame 1");
+        let mut huge = vec![0_u8];
+        huge.extend_from_slice(&128_u32.to_be_bytes());
+        tx.send_chunk(Bytes::from(huge))
+            .expect("oversized 2nd header");
+        tx.close();
+        let mut stream =
+            Streaming::<Point<Global>>::new(chunks, Global).max_decoding_message_size(64);
+        assert!(block_on(stream.message()).unwrap().is_some());
+        let err = block_on(stream.reject_extra_frame("unary")).expect_err("oversized 2nd frame");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+        assert!(stream.done && stream.buf.is_empty() && stream.pending.is_empty());
+
+        // 4. Multi-chunk truncated 2nd frame returns Internal without buffering payload.
+        let (tx, chunks) = byte_chunk_channel();
+        tx.send_chunk(Bytes::from(frame_msg(&Point::new())))
+            .expect("frame 1");
+        let mut hdr = vec![0_u8];
+        hdr.extend_from_slice(&100_u32.to_be_bytes());
+        tx.send_chunk(Bytes::from(hdr)).expect("hdr");
+        tx.send_chunk(Bytes::from(vec![0xaa; 20])).expect("partial");
+        tx.close();
+        let mut stream = Streaming::<Point<Global>>::new(chunks, Global);
+        assert!(block_on(stream.message()).unwrap().is_some());
+        let err = block_on(stream.reject_extra_frame("unary")).expect_err("truncated 2nd frame");
+        assert_eq!(err.code(), Code::Internal);
+        assert!(stream.done && stream.buf.is_empty() && stream.pending.is_empty());
     }
 }

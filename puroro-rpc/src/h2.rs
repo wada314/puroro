@@ -66,7 +66,7 @@ fn is_grpc_content_type(headers: &HeaderMap) -> bool {
     let Ok(raw) = value.to_str() else {
         return false;
     };
-    let media_type = raw.split(';').next().unwrap_or("").trim();
+    let media_type = raw.split(';').next().unwrap_or("").trim_ascii();
     let Some(prefix) = media_type.get(..GRPC_CONTENT_TYPE.len()) else {
         return false;
     };
