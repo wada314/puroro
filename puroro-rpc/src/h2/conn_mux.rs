@@ -6,6 +6,7 @@
 
 use super::error::Error;
 use super::flow::into_flow_controlled_bytes;
+use super::is_grpc_content_type;
 use super::writer::H2GrpcWriter;
 use crate::byte_chunks::{ByteChunkSender, byte_chunk_channel};
 use crate::grpc_write::ResponseWriter;
@@ -21,13 +22,11 @@ use ::futures_util::future::{Either, select};
 use ::futures_util::stream::{FuturesUnordered, StreamExt as _};
 use ::h2::server::{self as h2_server, Connection, SendResponse};
 use ::h2::{Error as H2CrateError, RecvStream};
-use ::http::{HeaderMap, Method, Request, Response, StatusCode, header};
+use ::http::{Method, Request, Response, StatusCode, header};
 use ::std::boxed::Box;
 use ::std::future::poll_fn;
 use ::std::vec::Vec;
 use ::tokio::io::{AsyncRead, AsyncWrite};
-
-const GRPC_CONTENT_TYPE: &str = "application/grpc";
 
 struct OpenBody {
     body: RecvStream,
@@ -217,55 +216,6 @@ fn fail_open_bodies(open_bodies: &mut Vec<OpenBody>) {
     }
 }
 
-fn is_http_token_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric()
-        || matches!(
-            byte,
-            b'!' | b'#'
-                | b'$'
-                | b'%'
-                | b'&'
-                | b'\''
-                | b'*'
-                | b'+'
-                | b'-'
-                | b'.'
-                | b'^'
-                | b'_'
-                | b'`'
-                | b'|'
-                | b'~'
-        )
-}
-
-/// Accept a single `content-type` header matching `application/grpc` or
-/// `application/grpc+<tchar+>` (RFC 9110 token). Parameters after `;` are
-/// ignored, matching standard gRPC over HTTP/2 server behavior.
-fn is_grpc_content_type(headers: &HeaderMap) -> bool {
-    let mut values = headers.get_all(header::CONTENT_TYPE).iter();
-    let (Some(value), None) = (values.next(), values.next()) else {
-        return false;
-    };
-    let Ok(raw) = value.to_str() else {
-        return false;
-    };
-    let media_type = raw.split(';').next().unwrap_or("").trim();
-    let Some(prefix) = media_type.get(..GRPC_CONTENT_TYPE.len()) else {
-        return false;
-    };
-    if !prefix.eq_ignore_ascii_case(GRPC_CONTENT_TYPE) {
-        return false;
-    }
-    let suffix = &media_type[GRPC_CONTENT_TYPE.len()..];
-    if suffix.is_empty() {
-        return true;
-    }
-    let Some(subtype) = suffix.strip_prefix('+') else {
-        return false;
-    };
-    !subtype.is_empty() && subtype.bytes().all(is_http_token_byte)
-}
-
 fn send_http_error(mut respond: SendResponse<Bytes>, status: StatusCode, allow_post: bool) {
     let mut builder = Response::builder().status(status);
     if allow_post {
@@ -429,7 +379,6 @@ mod tests {
     use ::allocator_api2::alloc::Global;
     use ::core::time::Duration;
     use ::h2::client as h2_client;
-    use ::http::HeaderValue;
     use ::std::sync::Mutex;
     use ::std::vec;
     use ::tokio::io::duplex;
@@ -479,66 +428,6 @@ mod tests {
             writer.send_message_payload(&self.payload).await?;
             writer.send_status(&Status::ok())
         }
-    }
-
-    #[test]
-    fn is_grpc_content_type_cases() {
-        let valid = [
-            "application/grpc",
-            "application/grpc+proto",
-            "application/grpc+PROTO",
-            "application/grpc+json",
-            "application/grpc; charset=utf-8",
-            "application/grpc ; charset=utf-8",
-            "application/grpc+proto;charset=utf-8",
-            "application/grpc+proto; charset=utf-8",
-            "APPLICATION/GRPC",
-            " application/grpc ",
-            "application/grpc\t",
-        ];
-        for raw in valid {
-            let mut headers = HeaderMap::new();
-            headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(raw).unwrap());
-            assert!(is_grpc_content_type(&headers), "expected valid: {raw:?}");
-        }
-
-        let invalid = [
-            "",
-            "text/plain",
-            "application/grpc-web",
-            "application/grpcfoo",
-            "application/grpc foo",
-            "application/grpc+",
-            "application/grpc+;",
-        ];
-        for raw in invalid {
-            let mut headers = HeaderMap::new();
-            headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(raw).unwrap());
-            assert!(!is_grpc_content_type(&headers), "expected invalid: {raw:?}");
-        }
-
-        // Non-UTF-8 content-type
-        let mut non_utf8 = HeaderMap::new();
-        non_utf8.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_bytes(b"application/grpc\xff").unwrap(),
-        );
-        assert!(!is_grpc_content_type(&non_utf8));
-
-        // Missing content-type
-        assert!(!is_grpc_content_type(&HeaderMap::new()));
-
-        // Duplicate content-type headers
-        let mut dup = HeaderMap::new();
-        dup.append(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/grpc"),
-        );
-        dup.append(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/grpc"),
-        );
-        assert!(!is_grpc_content_type(&dup));
     }
 
     /// Directly enters `ConnPhase::Draining` because `h2` 0.4.21 couples

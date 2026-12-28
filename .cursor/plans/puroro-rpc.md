@@ -8,18 +8,20 @@ Status: **design locked**; **phases 2–5 + bidi + client-streaming on master** 
 [`invoke_server_streaming`](../../puroro-rpc/src/service.rs) /
 [`invoke_bidi`](../../puroro-rpc/src/service.rs) /
 [`invoke_client_streaming`](../../puroro-rpc/src/service.rs) /
-[`invoke_unimplemented`](../../puroro-rpc/src/service.rs). Buffered
+[`invoke_unimplemented`](../../puroro-rpc/src/service.rs) (re-exported under
+[`puroro_rpc::codegen`](../../puroro-rpc/src/codegen.rs)). Buffered
 [`Server::handle`](../../puroro-rpc/src/server.rs) /
 [`Server::serve`](../../puroro-rpc/src/server.rs) /
 [`BufferedIncoming`](../../puroro-rpc/src/transport.rs) feed a complete body into
 the same `call`. Convenience feature `h2`
 ([`serve_connection`](../../puroro-rpc/src/h2/server.rs) /
-[`Channel::connect`](../../puroro-rpc/src/h2/client.rs)) calls `call` so unary,
+[`serve_io_with_shutdown`](../../puroro-rpc/src/h2/server.rs) /
+[`Channel::connect`](../../puroro-rpc/src/h2/client.rs) /
+[`Channel::from_io`](../../puroro-rpc/src/h2/client.rs)) calls `call` so unary,
 server-streaming, client-streaming, and **bidi** interleave without freezing the
 accept loop;
-typed `{service}_client` over `h2::Channel` with `tonic`/`rpc` parent modules +
-package globs. Generated manifests inject a git `puroro-rpc` dep (feature
-`h2`). Next: user-facing docs.
+typed `{service}_client` over `h2::Channel` (gated behind `rpc-h2`) with
+`tonic`/`rpc` parent modules + package globs. Next: user-facing docs.
 
 Depends on: [service-rpc-stub-codegen.md — tonic vs allocator-first](service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).
 
@@ -360,14 +362,15 @@ paths.
 
 - **`Server::handle` / `Server::serve` use `futures_executor::block_on`.**
   Ready / iterator-backed streams work on that buffered mock path; live HTTP/2
-  polls [`Service::call`](../../puroro-rpc/src/service.rs) directly.
+  polls [`Service::call`](../../puroro-rpc/src/service.rs) (re-exported at
+  [`puroro_rpc::codegen::Service`](../../puroro-rpc/src/codegen.rs)) directly.
 - **RPITIT response `Stream` has no lifetime / GAT.** Borrowing `&Bump` or
   request data into the returned stream is awkward today (owned streams work).
   Precise capturing / a GAT may be needed later.
-- **Generate-time clash guard for parent / leaf stub modules.** `pub mod tonic`
-  / `pub mod rpc` (and leaf `{service}_client` / `{service}_server`) can collide
-  with a message companion of the same snake name. README warns; a codegen error
-  naming both entities is still deferred (same class as the tonic stub clash).
+- ~~**Generate-time clash guard for parent / leaf stub modules.**~~ **Done** —
+  `ModuleForest` rejects parent (`tonic` / `rpc`) and leaf
+  (`{service}_client` / `{service}_server`) stub collisions with message
+  companion modules, naming both entities in the codegen error.
 - **Trailers-only OK unary responses.** `Channel::call_unary` assumes a
   length-prefixed response frame after `grpc-status: 0` (payload may be empty).
   A peer that sends trailers-only / zero DATA on OK surfaces as `Internal` from

@@ -2,6 +2,7 @@
 
 use super::error::Error;
 use super::flow::{into_flow_controlled_bytes, send_data_when_capacity};
+use super::{GRPC_CONTENT_TYPE, is_grpc_content_type};
 use crate::byte_chunks::ByteChunkSender;
 use crate::frame::{DEFAULT_MAX_DECODING_MESSAGE_SIZE, HEADER_LEN, inspect_frame_header};
 use crate::metadata::Metadata;
@@ -18,9 +19,8 @@ use ::http::{
     HeaderMap, HeaderName, Method, Request, Response as HttpResponse, StatusCode, Uri, header,
 };
 use ::std::future::poll_fn;
+use ::tokio::io::{AsyncRead, AsyncWrite};
 use ::tokio::net::TcpStream;
-
-const GRPC_CONTENT_TYPE: &str = "application/grpc";
 
 mod sealed {
     use super::Error;
@@ -59,7 +59,7 @@ where
     }
 }
 
-/// Convenience client over one HTTP/2 TCP connection.
+/// Convenience client over one HTTP/2 connection.
 ///
 /// Not the first-class transport surface — dial/`h2` only. Speaks framed bytes;
 /// choose `A` when encoding the request and when decoding responses.
@@ -70,6 +70,23 @@ pub struct Channel {
 }
 
 impl Channel {
+    /// Perform an HTTP/2 client handshake over an arbitrary async stream
+    /// (`TcpStream`, TLS stream, Unix domain socket, `tokio::io::duplex`, …)
+    /// and spawn the connection driver task.
+    pub async fn from_io<T>(io: T) -> Result<Self, Error>
+    where
+        T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let (sender, conn) = h2_client::handshake(io).await?;
+        ::tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        Ok(Self {
+            sender,
+            max_decoding_message_size: DEFAULT_MAX_DECODING_MESSAGE_SIZE,
+        })
+    }
+
     /// Dial `uri` (`http://host:port/...`; TLS is not supported yet).
     ///
     /// Accepts [`Uri`], `&Uri`, `&str`, `String`, `&String`, or any other
@@ -87,14 +104,7 @@ impl Channel {
             .ok_or_else(|| Error::message("uri missing host"))?;
         let port = uri.port_u16().unwrap_or(80);
         let tcp = TcpStream::connect((host, port)).await?;
-        let (sender, conn) = h2_client::handshake(tcp).await?;
-        ::tokio::spawn(async move {
-            let _ = conn.await;
-        });
-        Ok(Self {
-            sender,
-            max_decoding_message_size: DEFAULT_MAX_DECODING_MESSAGE_SIZE,
-        })
+        Self::from_io(tcp).await
     }
 
     /// Sets the maximum inbound gRPC message payload size accepted by this
@@ -118,12 +128,23 @@ impl Channel {
         request_headers: Metadata,
         framed_request: Bytes,
     ) -> Result<CallOutcome, Error> {
+        self.unary_raw_with_mode(path, request_headers, framed_request, false)
+            .await
+    }
+
+    pub(super) async fn unary_raw_with_mode(
+        &self,
+        path: &str,
+        request_headers: Metadata,
+        framed_request: Bytes,
+        single_frame: bool,
+    ) -> Result<CallOutcome, Error> {
         let (mut send_stream, response_fut) = self.open_stream_early(path, request_headers).await?;
         let max_decoding_message_size = self.max_decoding_message_size;
         let send_fut = send_data_when_capacity(&mut send_stream, framed_request, true);
         let recv_fut = async move {
             let http_response = response_fut.await?;
-            read_unary_outcome(http_response, max_decoding_message_size).await
+            read_unary_outcome(http_response, max_decoding_message_size, single_frame).await
         };
 
         let mut send_fut = pin!(send_fut);
@@ -182,26 +203,6 @@ impl Channel {
     }
 }
 
-fn is_grpc_content_type(headers: &HeaderMap) -> bool {
-    let Some(value) = headers.get(header::CONTENT_TYPE) else {
-        return false;
-    };
-    let Ok(s) = value.to_str() else {
-        return false;
-    };
-    let s = s.trim();
-    let Some(prefix) = s.get(..GRPC_CONTENT_TYPE.len()) else {
-        return false;
-    };
-    if !prefix.eq_ignore_ascii_case(GRPC_CONTENT_TYPE) {
-        return false;
-    }
-    matches!(
-        s.as_bytes().get(GRPC_CONTENT_TYPE.len()),
-        None | Some(b'+' | b';' | b' ' | b'\t')
-    )
-}
-
 fn status_from_http_status(status: StatusCode) -> Status {
     let code = match status {
         StatusCode::BAD_REQUEST => Code::Internal,
@@ -256,6 +257,7 @@ pub(super) fn classify_streaming_response(
 pub(super) async fn read_unary_outcome(
     http_response: HttpResponse<RecvStream>,
     max_decoding_message_size: usize,
+    single_frame: bool,
 ) -> Result<CallOutcome, Error> {
     let (mut parts, mut body) = http_response.into_parts();
     let http_status = parts.status;
@@ -290,6 +292,7 @@ pub(super) async fn read_unary_outcome(
     let mut buf = BytesMut::new();
     let mut scan_offset: usize = 0;
     let mut current_frame_total: Option<usize> = None;
+    let mut completed_first_frame = false;
     let max_non_grpc_body = max_decoding_message_size.saturating_add(HEADER_LEN);
 
     while let Some(chunk) = body.data().await {
@@ -306,6 +309,12 @@ pub(super) async fn read_unary_outcome(
                 // before buffering a large chunk or releasing window capacity.
                 let mut rest = &chunk[..];
                 while !rest.is_empty() {
+                    if single_frame && completed_first_frame {
+                        return Ok(CallOutcome::from_status(Status::new(
+                            Code::Internal,
+                            "decode response frame: unexpected trailing bytes after unary frame",
+                        )));
+                    }
                     if let Some(frame_total) = current_frame_total {
                         let need = frame_total - (buf.len() - scan_offset);
                         let take = rest.len().min(need);
@@ -314,6 +323,7 @@ pub(super) async fn read_unary_outcome(
                         if buf.len() - scan_offset >= frame_total {
                             scan_offset += frame_total;
                             current_frame_total = None;
+                            completed_first_frame = true;
                         }
                         continue;
                     }
@@ -327,6 +337,7 @@ pub(super) async fn read_unary_outcome(
                                 rest = &rest[take..];
                                 if take == frame_total {
                                     scan_offset += frame_total;
+                                    completed_first_frame = true;
                                 } else {
                                     current_frame_total = Some(frame_total);
                                 }
@@ -347,6 +358,7 @@ pub(super) async fn read_unary_outcome(
                     match inspect_frame_header(&buf[scan_offset..], max_decoding_message_size) {
                         Ok(Some(frame_total)) if frame_total == HEADER_LEN => {
                             scan_offset += HEADER_LEN;
+                            completed_first_frame = true;
                         }
                         Ok(Some(frame_total)) => current_frame_total = Some(frame_total),
                         Ok(None) => break,

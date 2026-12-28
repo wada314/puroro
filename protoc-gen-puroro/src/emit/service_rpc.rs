@@ -10,14 +10,13 @@
 use super::docs;
 use super::type_path::fqn_to_message_root_path;
 use crate::descriptor::Comments;
-use crate::error::Result;
-use crate::module_tree::layout::nested_root_alias;
+use crate::error::{Error, Result};
 use crate::proto_ident::RustIdentKind;
 use crate::resolved::{Method, Service};
-use ::proc_macro2::{Ident, TokenStream};
+use ::proc_macro2::TokenStream;
 use ::quote::quote;
 use ::std::vec::Vec;
-use ::syn::{Attribute, Item, parse_quote};
+use ::syn::{Attribute, ItemMod, parse_quote};
 
 enum MethodKind {
     Unary,
@@ -39,9 +38,9 @@ pub(super) fn render_rpc_service_items(
     package: &str,
     build_client: bool,
     build_server: bool,
-) -> Result<(Vec<Item>, Vec<Ident>)> {
+) -> Result<Vec<ItemMod>> {
     if !build_client && !build_server {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(Vec::new());
     }
     let service_ident = service.name().to_ident(RustIdentKind::Type)?;
     let server_mod = service
@@ -60,7 +59,6 @@ pub(super) fn render_rpc_service_items(
         .name()
         .with_suffix("Client")
         .to_ident(RustIdentKind::Type)?;
-    let root = nested_root_alias();
 
     let (service_doc, service_doc_sep) = doc_with_separator(service.comments());
 
@@ -69,6 +67,14 @@ pub(super) fn render_rpc_service_items(
     } else {
         format!("{package}.{}", service.name())
     };
+    let mut method_names = Vec::new();
+    if build_client {
+        for method in service.methods() {
+            let rust_name = method.name().to_ident(RustIdentKind::Method)?.to_string();
+            method_names.push((method.name().as_str().to_owned(), rust_name));
+        }
+    }
+
     let mut trait_methods = Vec::new();
     let mut call_arms = Vec::new();
     let mut grpc_paths = Vec::new();
@@ -86,9 +92,12 @@ pub(super) fn render_rpc_service_items(
         };
         let path = push_method(
             package,
+            &full_service_name,
             service.name().as_str(),
+            &service_ident,
             method,
             kind,
+            &method_names,
             build_server.then_some(&mut trait_methods),
             build_server.then_some(&mut call_arms),
             build_client.then_some(&mut client_methods),
@@ -98,20 +107,29 @@ pub(super) fn render_rpc_service_items(
         }
     }
 
-    let mut items = Vec::new();
-    let mut mod_names = Vec::new();
+    let mut modules = Vec::new();
 
     if build_server {
         let trait_doc_head = format!("Generated service trait for `{service_ident}`.");
         let server_doc_head = format!(
             "Router that implements [`::puroro_rpc::codegen::Service`] for `{service_ident}`."
         );
-        let server_doc_aresp = format!(
-            "`AResp` is carried on the wrapper so `T: {service_ident}<AReq, AResp>` \
-             keeps `AReq` and `AResp` independent without an unconstrained \
-             type parameter on the `Service` impl. Prefer [`Self::new`] \
-             when responses use [`::allocator_api2::alloc::Global`]; use \
-             [`Self::with_response_alloc`] for a different `AResp`."
+        let server_doc_mode = format!(
+            "`Mode` selects the response allocator resolved via \
+             [`::puroro_rpc::codegen::ResponseAlloc`] so `T: {service_ident}<AReq, Mode::Alloc>` \
+             supports both fixed allocators ([`::puroro_rpc::codegen::FixedAlloc`]) and \
+             per-RPC arena reuse ([`::puroro_rpc::codegen::SameAsRequest`]). Prefer \
+             [`Self::new`] when responses use [`::allocator_api2::alloc::Global`]; use \
+             [`Self::with_request_alloc`] with [`::puroro_rpc::ArenaPool`] or \
+             [`::puroro_rpc::LocalArenaPool`] so both requests and responses share \
+             the per-RPC arena; use [`Self::with_response_alloc`] for a different \
+             fixed `AResp`."
+        );
+        let with_request_alloc_doc = format!(
+            "Use this with [`::puroro_rpc::ArenaPool`] or \
+             [`::puroro_rpc::LocalArenaPool`] when `T` implements \
+             `for<'a> {service_ident}<&'a Bump>` so both requests and responses live in \
+             the per-RPC arena."
         );
         let (
             handles_path_param,
@@ -145,10 +163,8 @@ pub(super) fn render_rpc_service_items(
             )
         };
 
-        let server_module: Item = parse_quote! {
+        let server_module: ItemMod = parse_quote! {
             pub mod #server_mod {
-                #root
-
                 #service_doc
                 #service_doc_sep
                 #[doc = #trait_doc_head]
@@ -181,29 +197,49 @@ pub(super) fn render_rpc_service_items(
                 #service_doc_sep
                 #[doc = #server_doc_head]
                 ///
-                #[doc = #server_doc_aresp]
+                #[doc = #server_doc_mode]
                 #[derive(::core::clone::Clone, ::core::fmt::Debug)]
-                pub struct #server_ident <T, AResp = ::allocator_api2::alloc::Global> {
+                pub struct #server_ident <
+                    T,
+                    Mode = ::puroro_rpc::codegen::FixedAlloc<::allocator_api2::alloc::Global>,
+                > {
                     inner: T,
-                    _response_alloc: ::core::marker::PhantomData<fn() -> AResp>,
+                    _response_alloc: ::core::marker::PhantomData<fn() -> Mode>,
                 }
 
-                impl<T> #server_ident <T, ::allocator_api2::alloc::Global> {
+                impl<T> #server_ident <T> {
+                    /// Wraps `inner` with [`::allocator_api2::alloc::Global`] response messages.
                     pub fn new(inner: T) -> Self {
                         Self::with_response_alloc(inner)
                     }
-                }
 
-                impl<T, AResp> #server_ident <T, AResp> {
-                    /// Fully-qualified protobuf service name.
-                    pub const SERVICE_NAME: &'static str = #full_service_name;
-
-                    pub fn with_response_alloc(inner: T) -> Self {
-                        Self {
+                    /// Wraps `inner` using each RPC's request allocator for responses as well
+                    /// (`AResp = AReq`).
+                    ///
+                    #[doc = #with_request_alloc_doc]
+                    pub fn with_request_alloc(
+                        inner: T,
+                    ) -> #server_ident <T, ::puroro_rpc::codegen::SameAsRequest> {
+                        #server_ident {
                             inner,
                             _response_alloc: ::core::marker::PhantomData,
                         }
                     }
+
+                    /// Wraps `inner` with an explicit fixed response allocator `AResp`.
+                    pub fn with_response_alloc<AResp>(
+                        inner: T,
+                    ) -> #server_ident <T, ::puroro_rpc::codegen::FixedAlloc<AResp>> {
+                        #server_ident {
+                            inner,
+                            _response_alloc: ::core::marker::PhantomData,
+                        }
+                    }
+                }
+
+                impl<T, Mode> #server_ident <T, Mode> {
+                    /// Fully-qualified protobuf service name.
+                    pub const SERVICE_NAME: &'static str = #full_service_name;
 
                     pub fn into_inner(self) -> T {
                         self.inner
@@ -214,11 +250,11 @@ pub(super) fn render_rpc_service_items(
                     }
                 }
 
-                impl<AReq, AResp, T> ::puroro_rpc::codegen::Service<AReq> for #server_ident <T, AResp>
+                impl<AReq, Mode, T> ::puroro_rpc::codegen::Service<AReq> for #server_ident <T, Mode>
                 where
                     AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
-                    AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
-                    T: #service_ident <AReq, AResp>,
+                    Mode: ::puroro_rpc::codegen::ResponseAlloc<AReq>,
+                    T: self::#service_ident <AReq, Mode::Alloc>,
                 {
                     fn handles_path(&self, #handles_path_param: &str) -> bool {
                         #handles_path_body
@@ -240,8 +276,7 @@ pub(super) fn render_rpc_service_items(
                 }
             }
         };
-        items.push(server_module);
-        mod_names.push(server_mod);
+        modules.push(server_module);
     }
 
     if build_client {
@@ -258,11 +293,9 @@ pub(super) fn render_rpc_service_items(
         } else {
             None
         };
-        let client_module: Item = parse_quote! {
+        let client_module: ItemMod = parse_quote! {
             #client_cfg
             pub mod #client_mod {
-                #root
-
                 #service_doc
                 #service_doc_sep
                 #[doc = #client_doc_head]
@@ -310,18 +343,21 @@ pub(super) fn render_rpc_service_items(
                 }
             }
         };
-        items.push(client_module);
-        mod_names.push(client_mod);
+        modules.push(client_module);
     }
 
-    Ok((items, mod_names))
+    Ok(modules)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_method(
     package: &str,
+    full_service_name: &str,
     service_name: &str,
+    service_ident: &::proc_macro2::Ident,
     method: &Method<'_>,
     kind: MethodKind,
+    method_names: &[(String, String)],
     trait_methods: Option<&mut Vec<TokenStream>>,
     call_arms: Option<&mut Vec<TokenStream>>,
     client_methods: Option<&mut Vec<TokenStream>>,
@@ -363,7 +399,7 @@ fn push_method(
                         metadata,
                         chunks,
                         writer,
-                        |request| self.inner.#fn_name(request),
+                        |request| <T as self::#service_ident <AReq, Mode::Alloc>>::#fn_name(&self.inner, request),
                     )
                     .await,
                 });
@@ -413,7 +449,7 @@ fn push_method(
                         metadata,
                         chunks,
                         writer,
-                        |request| self.inner.#fn_name(request),
+                        |request| <T as self::#service_ident <AReq, Mode::Alloc>>::#fn_name(&self.inner, request),
                     )
                     .await,
                 });
@@ -473,17 +509,39 @@ fn push_method(
                         metadata,
                         chunks,
                         writer,
-                        |request| self.inner.#fn_name(request),
+                        |request| <T as self::#service_ident <AReq, Mode::Alloc>>::#fn_name(&self.inner, request),
                     )
                     .await,
                 });
             }
             if let Some(client_methods) = client_methods {
+                let open_fn_name = method
+                    .name()
+                    .with_prefix("open_")
+                    .to_ident(RustIdentKind::Method)?;
+                let open_fn_str = open_fn_name.to_string();
+                if let Some((other_proto_name, _)) = method_names
+                    .iter()
+                    .find(|(_, rust_name)| rust_name == &open_fn_str)
+                {
+                    return Err(Error::Codegen(format!(
+                        "service `{full_service_name}`: generated bidi helper `{open_fn_str}` \
+                         for RPC `{}` collides with RPC `{other_proto_name}`",
+                        method.name()
+                    )));
+                }
+                let open_doc = format!(
+                    "For `!Send` or non-`'static` outbound requests (such as `&Bump`), \
+                     call [`Self::{open_fn_name}`] directly."
+                );
+                let open_method_doc = format!(
+                    "Opens the `{}` bidirectional stream with `!Send`-friendly handles.",
+                    method.name()
+                );
                 client_methods.push(quote! {
                     #method_doc
                     #method_doc_sep
-                    /// For `!Send` or non-`'static` outbound requests (such as
-                    /// `&Bump`), call `self.get_ref().open_bidi(...)` directly.
+                    #[doc = #open_doc]
                     pub async fn #fn_name <ReqStream, AReq, AResp>(
                         &self,
                         request: ::puroro_rpc::Request<ReqStream>,
@@ -503,6 +561,26 @@ fn push_method(
                     {
                         self.channel
                             .call_bidi(#grpc_path, request, response_alloc)
+                            .await
+                    }
+
+                    #[doc = #open_method_doc]
+                    pub async fn #open_fn_name <AResp>(
+                        &self,
+                        metadata: ::puroro_rpc::Metadata,
+                        response_alloc: AResp,
+                    ) -> ::core::result::Result<
+                        (
+                            ::puroro_rpc::h2::BidiSender,
+                            ::puroro_rpc::h2::BidiResponse<#resp_path <AResp>>,
+                        ),
+                        ::puroro_rpc::Status,
+                    >
+                    where
+                        AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
+                    {
+                        self.channel
+                            .open_bidi(#grpc_path, metadata, response_alloc)
                             .await
                     }
                 });
@@ -531,7 +609,7 @@ fn push_method(
                         metadata,
                         chunks,
                         writer,
-                        |request| self.inner.#fn_name(request),
+                        |request| <T as self::#service_ident <AReq, Mode::Alloc>>::#fn_name(&self.inner, request),
                     )
                     .await,
                 });
@@ -576,7 +654,7 @@ mod tests {
     use crate::descriptor::test_helpers as desc;
     use crate::descriptor::{MethodDesc, ProtoFile, ProtoFqn, ServiceDesc};
     use crate::resolved::{Arena, resolve};
-    use ::syn::{Expr, Lit, Meta};
+    use ::syn::{Expr, Item, Lit, Meta};
 
     fn doc_strings(attrs: &[Attribute]) -> Vec<String> {
         attrs
@@ -624,11 +702,8 @@ mod tests {
         let arena = Arena::new();
         let set = resolve(&arena, &[file]).unwrap();
         let svc = set.files().next().unwrap().services().next().unwrap();
-        let (items, _) = render_rpc_service_items(svc, "example", true, true).unwrap();
-        let client_mod = match &items[1] {
-            Item::Mod(m) => m,
-            other => panic!("expected client module, got {other:?}"),
-        };
+        let modules = render_rpc_service_items(svc, "example", true, true).unwrap();
+        let client_mod = &modules[1];
         let impl_block = client_mod
             .content
             .as_ref()
@@ -677,6 +752,59 @@ mod tests {
             2,
             "bidi client method should retain Send + 'static on both ReqStream and Req<AReq>: {send_static_predicates:?}"
         );
+
+        let open_chat = find_method("open_chat");
+        let open_chat_where = open_chat.sig.generics.where_clause.as_ref().unwrap();
+        let open_chat_where_str = quote!(#open_chat_where).to_string();
+        assert!(
+            !open_chat_where_str.contains("Send"),
+            "open_chat must not require Send: {open_chat_where_str}"
+        );
+        assert!(
+            !open_chat_where_str.contains("'static"),
+            "open_chat must not require 'static: {open_chat_where_str}"
+        );
+        let open_chat_str = quote!(#open_chat).to_string();
+        assert!(
+            open_chat_str
+                .contains("open_bidi (\"/example.Echo/Chat\" , metadata , response_alloc)"),
+            "open_chat should delegate to Channel::open_bidi: {open_chat_str}"
+        );
+        let chat_docs = doc_strings(&chat.attrs);
+        assert!(
+            chat_docs.iter().any(|d| d.contains("[`Self::open_chat`]")),
+            "chat docs should point to Self::open_chat: {chat_docs:?}"
+        );
+    }
+
+    #[test]
+    fn open_bidi_helper_collision_returns_codegen_error() {
+        let req_fqn = ProtoFqn::parse(".example.Req");
+        let resp_fqn = ProtoFqn::parse(".example.Resp");
+        let file = ProtoFile {
+            messages: vec![desc::message("Req"), desc::message("Resp")],
+            services: vec![desc::service(
+                "Echo",
+                vec![
+                    MethodDesc {
+                        client_streaming: true,
+                        server_streaming: true,
+                        ..desc::method("Chat", req_fqn.clone(), resp_fqn.clone())
+                    },
+                    desc::method("OpenChat", req_fqn, resp_fqn),
+                ],
+            )],
+            ..desc::proto_file("echo.proto", "example")
+        };
+        let arena = Arena::new();
+        let set = resolve(&arena, &[file]).unwrap();
+        let svc = set.files().next().unwrap().services().next().unwrap();
+        let err = render_rpc_service_items(svc, "example", true, false)
+            .expect_err("expected open_chat collision error");
+        let msg = err.to_string();
+        assert!(msg.contains("open_chat"), "{msg}");
+        assert!(msg.contains("Chat"), "{msg}");
+        assert!(msg.contains("OpenChat"), "{msg}");
     }
 
     #[test]
@@ -695,49 +823,30 @@ mod tests {
         let set = resolve(&arena, &[file]).unwrap();
         let svc = set.files().next().unwrap().services().next().unwrap();
 
-        let (items, names) = render_rpc_service_items(svc, "example", false, false).unwrap();
-        assert!(items.is_empty() && names.is_empty());
+        let modules = render_rpc_service_items(svc, "example", false, false).unwrap();
+        assert!(modules.is_empty());
 
-        let (items, names) = render_rpc_service_items(svc, "example", false, true).unwrap();
-        assert_eq!(items.len(), 1);
-        assert_eq!(
-            names.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            vec!["echo_server"]
-        );
-        let Item::Mod(server_mod) = &items[0] else {
-            panic!("expected server module");
-        };
-        assert!(server_mod.attrs.is_empty());
+        let modules = render_rpc_service_items(svc, "example", false, true).unwrap();
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].ident, "echo_server");
+        assert!(modules[0].attrs.is_empty());
 
-        let (items, names) = render_rpc_service_items(svc, "example", true, false).unwrap();
-        assert_eq!(items.len(), 1);
-        assert_eq!(
-            names.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            vec!["echo_client"]
-        );
-        let Item::Mod(client_mod) = &items[0] else {
-            panic!("expected client module");
-        };
+        let modules = render_rpc_service_items(svc, "example", true, false).unwrap();
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].ident, "echo_client");
         assert!(
-            client_mod.attrs.is_empty(),
+            modules[0].attrs.is_empty(),
             "client-only module must not duplicate parent #[cfg(feature = \"rpc-h2\")]: {:?}",
-            client_mod.attrs
+            modules[0].attrs
         );
 
-        let (items, names) = render_rpc_service_items(svc, "example", true, true).unwrap();
-        assert_eq!(items.len(), 2);
-        assert_eq!(
-            names.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            vec!["echo_server", "echo_client"]
-        );
-        let Item::Mod(server_mod) = &items[0] else {
-            panic!("expected server module");
-        };
-        let Item::Mod(client_mod) = &items[1] else {
-            panic!("expected client module");
-        };
-        assert!(server_mod.attrs.is_empty());
-        assert_eq!(client_mod.attrs.len(), 1);
+        let modules = render_rpc_service_items(svc, "example", true, true).unwrap();
+        assert_eq!(modules.len(), 2);
+        assert_eq!(modules[0].ident, "echo_server");
+        assert_eq!(modules[1].ident, "echo_client");
+        assert!(modules[0].attrs.is_empty());
+        assert_eq!(modules[1].attrs.len(), 1);
+        let client_mod = &modules[1];
         let cfg_str = quote!(#client_mod).to_string();
         assert!(cfg_str.contains("feature = \"rpc-h2\""), "{cfg_str}");
     }
@@ -797,12 +906,9 @@ mod tests {
         let arena = Arena::new();
         let set = resolve(&arena, &[file]).unwrap();
         let svc = set.files().next().unwrap().services().next().unwrap();
-        let (items, _) = render_rpc_service_items(svc, "example", true, true).unwrap();
+        let modules = render_rpc_service_items(svc, "example", true, true).unwrap();
 
-        let Item::Mod(server_mod) = &items[0] else {
-            panic!("expected server mod");
-        };
-        let server_items = &server_mod.content.as_ref().unwrap().1;
+        let server_items = &modules[0].content.as_ref().unwrap().1;
         let trait_item = server_items
             .iter()
             .find_map(|item| match item {
@@ -834,7 +940,7 @@ mod tests {
         assert!(
             server_docs
                 .iter()
-                .any(|d| d.contains("`T: Greeter<AReq, AResp>`"))
+                .any(|d| d.contains("`T: Greeter<AReq, Mode::Alloc>`"))
         );
         assert!(!server_docs.iter().any(|d| d.contains("#service_ident")));
 
@@ -869,10 +975,7 @@ mod tests {
             }
         }
 
-        let Item::Mod(client_mod) = &items[1] else {
-            panic!("expected client mod");
-        };
-        let client_items = &client_mod.content.as_ref().unwrap().1;
+        let client_items = &modules[1].content.as_ref().unwrap().1;
         let client_struct = client_items
             .iter()
             .find_map(|item| match item {
@@ -957,10 +1060,8 @@ mod tests {
         let arena = Arena::new();
         let set = resolve(&arena, &[file]).unwrap();
         let svc = set.files().next().unwrap().services().next().unwrap();
-        let (items, _) = render_rpc_service_items(svc, "example", true, false).unwrap();
-        let Item::Mod(client_mod) = &items[0] else {
-            panic!("expected client module");
-        };
+        let modules = render_rpc_service_items(svc, "example", true, false).unwrap();
+        let client_mod = &modules[0];
         let client_mod_tokens = quote!(#client_mod).to_string();
         assert!(
             !client_mod_tokens.contains("http ::"),
@@ -1071,11 +1172,14 @@ mod tests {
         let arena = Arena::new();
         let set = resolve(&arena, &[file]).unwrap();
         let svc = set.files().next().unwrap().services().next().unwrap();
-        let (items, _) = render_rpc_service_items(svc, "example", false, true).unwrap();
-        let server_tokens = quote!(#(#items)*).to_string();
+        let modules = render_rpc_service_items(svc, "example", false, true).unwrap();
+        let server_tokens = quote!(#(#modules)*).to_string();
 
         for expected in [
             ":: puroro_rpc :: codegen :: Service",
+            ":: puroro_rpc :: codegen :: ResponseAlloc",
+            ":: puroro_rpc :: codegen :: SameAsRequest",
+            ":: puroro_rpc :: codegen :: FixedAlloc",
             ":: puroro_rpc :: codegen :: invoke_unary",
             ":: puroro_rpc :: codegen :: invoke_server_streaming",
             ":: puroro_rpc :: codegen :: invoke_client_streaming",
@@ -1083,6 +1187,10 @@ mod tests {
             ":: puroro_rpc :: codegen :: invoke_unimplemented",
             ":: puroro_rpc :: transport :: ByteChunkStream",
             ":: puroro_rpc :: transport :: ResponseWriter",
+            "pub fn with_request_alloc",
+            "pub fn with_response_alloc < AResp >",
+            "T : self :: Echo < AReq , Mode :: Alloc >",
+            "< T as self :: Echo < AReq , Mode :: Alloc > > :: ping",
         ] {
             assert!(
                 server_tokens.contains(expected),
@@ -1100,5 +1208,32 @@ mod tests {
                 "found stale root path `{stale}` in:\n{server_tokens}"
             );
         }
+    }
+
+    #[test]
+    fn service_named_mode_uses_self_qualified_trait_path() {
+        let req_fqn = ProtoFqn::parse(".example.Req");
+        let resp_fqn = ProtoFqn::parse(".example.Resp");
+        let file = ProtoFile {
+            messages: vec![desc::message("Req"), desc::message("Resp")],
+            services: vec![desc::service(
+                "Mode",
+                vec![desc::method("Ping", req_fqn, resp_fqn)],
+            )],
+            ..desc::proto_file("mode.proto", "example")
+        };
+        let arena = Arena::new();
+        let set = resolve(&arena, &[file]).unwrap();
+        let svc = set.files().next().unwrap().services().next().unwrap();
+        let modules = render_rpc_service_items(svc, "example", false, true).unwrap();
+        let server_tokens = quote!(#(#modules)*).to_string();
+        assert!(
+            server_tokens.contains("T : self :: Mode < AReq , Mode :: Alloc >"),
+            "missing self-qualified trait bound in:\n{server_tokens}"
+        );
+        assert!(
+            server_tokens.contains("< T as self :: Mode < AReq , Mode :: Alloc > > :: ping"),
+            "missing self-qualified UFCS call in:\n{server_tokens}"
+        );
     }
 }

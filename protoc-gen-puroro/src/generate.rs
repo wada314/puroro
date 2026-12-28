@@ -2933,8 +2933,8 @@ mod tests {
             );
             assert!(
                 lib.content
-                    .contains(&format!("self.inner.{method}(request)")),
-                "expected escaped dispatch `self.inner.{method}(request)`: {}",
+                    .contains(&format!(">::{method}(&self.inner, request)")),
+                "expected escaped UFCS dispatch `>::{method}(&self.inner, request)`: {}",
                 lib.content
             );
         }

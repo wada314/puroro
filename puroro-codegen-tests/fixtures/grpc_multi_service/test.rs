@@ -216,7 +216,7 @@ mod rpc_multi_service {
             .local()
             .request_allocator(&req_alloc)
             .add_service(AlphaServer::new(TestAlpha::default()))
-            .add_service(BetaServer::<_, &LocalAlloc>::with_response_alloc(
+            .add_service(BetaServer::with_response_alloc::<&LocalAlloc>(
                 TestBetaLocal { alloc: &resp_alloc },
             ))
             .build();

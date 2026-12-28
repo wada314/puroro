@@ -7,10 +7,10 @@
 
 use crate::descriptor::{ProtoFqn, UnknownFieldsPolicy};
 use crate::error::{Error, Result};
+#[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
+use crate::module_tree::ServiceStubKind;
 use crate::module_tree::layout::RESERVED_ROOT_NAMES;
 use crate::module_tree::{ModuleForest, ModuleNode, ModuleOrigin};
-#[cfg(any(feature = "tonic", feature = "puroro-rpc"))]
-use crate::module_tree::{ServiceStubKind, nested_root_alias};
 use crate::resolved::{Enum, File, Message};
 use ::proc_macro2::{Ident, TokenStream};
 use ::quote::quote;
@@ -213,7 +213,7 @@ pub(crate) fn prepare_file<'a>(file: &'a File<'a>, ctx: &EmitContext<'a>) -> Res
     for service in file.services() {
         #[cfg(feature = "tonic")]
         if let Some(tonic) = tonic {
-            let (items, _names) = service::render_service_items(
+            let modules = service::render_service_items(
                 service,
                 file.package(),
                 tonic.build_client,
@@ -225,7 +225,7 @@ pub(crate) fn prepare_file<'a>(file: &'a File<'a>, ctx: &EmitContext<'a>) -> Res
                 file.package(),
                 service.name().as_str(),
                 file.name(),
-                items,
+                modules,
                 &mut service_stubs,
             )?;
         }
@@ -242,7 +242,7 @@ pub(crate) fn prepare_file<'a>(file: &'a File<'a>, ctx: &EmitContext<'a>) -> Res
         #[cfg(feature = "puroro-rpc")]
         if let Some(rpc) = rpc {
             let container_feature = if rpc.build_server { "rpc" } else { "rpc-h2" };
-            let (items, _names) = service_rpc::render_rpc_service_items(
+            let modules = service_rpc::render_rpc_service_items(
                 service,
                 file.package(),
                 rpc.build_client,
@@ -254,7 +254,7 @@ pub(crate) fn prepare_file<'a>(file: &'a File<'a>, ctx: &EmitContext<'a>) -> Res
                 file.package(),
                 service.name().as_str(),
                 file.name(),
-                items,
+                modules,
                 &mut service_stubs,
             )?;
         }
@@ -289,18 +289,12 @@ fn prepare_service_stubs(
     package: &str,
     service_name: &str,
     proto_file: &str,
-    rendered_items: Vec<Item>,
+    rendered_modules: Vec<::syn::ItemMod>,
     out: &mut Vec<PreparedServiceStub>,
 ) -> Result<()> {
     let service_fqn = ProtoFqn::from_package_path(package, &[service_name]);
-    for item in rendered_items {
-        let Item::Mod(item_mod) = item else {
-            return Err(Error::internal(format!(
-                "{} service `{service_fqn}` emitted a non-module item",
-                kind.label()
-            )));
-        };
-        let Some((_, body_items)) = item_mod.content else {
+    for item_mod in rendered_modules {
+        let Some((_, items)) = item_mod.content else {
             return Err(Error::internal(format!(
                 "{} service `{service_fqn}` module `{}` has no body",
                 kind.label(),
@@ -315,13 +309,6 @@ fn prepare_service_stubs(
                 AttrStyle::Inner(_) => inner_attrs.push(attr),
             }
         }
-        // `layout::render_child_mod` inserts `nested_root_alias()` on every child
-        // module, so drop the exact `_root` alias already emitted by service{,_rpc}.rs.
-        let root_alias = nested_root_alias();
-        let items = body_items
-            .into_iter()
-            .filter(|item| item != &root_alias)
-            .collect();
         out.push(PreparedServiceStub {
             kind,
             container_feature,

@@ -5,7 +5,7 @@ use super::client::{classify_streaming_response, pipe_recv_to_chunks, read_unary
 use super::error::Error;
 use super::flow::send_data_when_capacity;
 use crate::byte_chunks::byte_chunk_channel;
-use crate::frame::{decode_frame, decode_message_payload, encode_frame};
+use crate::frame::{decode_frame, decode_message_payload, encode_message_frame};
 use crate::metadata::Metadata;
 use crate::request::Request;
 use crate::response::Response;
@@ -29,7 +29,6 @@ use ::http::Response as HttpResponse;
 use ::puroro::Message;
 use ::std::future::poll_fn;
 use ::std::sync::Arc;
-use ::std::vec::Vec;
 use ::tokio::task::JoinHandle;
 
 /// Bounded buffer passed to `mpsc::channel` for [`Channel::open_bidi`].
@@ -77,7 +76,7 @@ impl BidiSender {
         if self.aborted.load(Ordering::Acquire) {
             return Err(self.closed_error().await);
         }
-        let framed = encode_framed_message(message);
+        let framed = encode_message_frame(message)?;
         if self.tx.start_send(framed).is_err() {
             return Err(self.closed_error().await);
         }
@@ -264,8 +263,10 @@ impl Channel {
         Resp: Message,
         Resp::Alloc: Clone,
     {
+        let (metadata, message) = request.into_parts();
+        let framed = encode_message_frame(&message)?;
         let outcome = self
-            .exchange(path, request)
+            .unary_raw_with_mode(path, metadata, framed, true)
             .await
             .map_err(transport_status)?;
         decode_unary_response(outcome, response_alloc)
@@ -288,7 +289,7 @@ impl Channel {
         Resp::Alloc: Clone,
     {
         let (metadata, message) = request.into_parts();
-        let framed = encode_framed_message(&message);
+        let framed = encode_message_frame(&message)?;
 
         let (mut send_stream, response_fut) = self
             .open_stream_early(path, metadata)
@@ -365,6 +366,7 @@ impl Channel {
     {
         enum SendError {
             RequestStream(Status),
+            Encode(Status),
             Transport(H2CrateError),
         }
 
@@ -382,7 +384,7 @@ impl Channel {
                 // and local resources are not held across the suspension point.
                 let framed = {
                     let msg = item.map_err(SendError::RequestStream)?;
-                    encode_framed_message(&msg)
+                    encode_message_frame(&msg).map_err(SendError::Encode)?
                 };
                 send_data_when_capacity(&mut send_stream, framed, false)
                     .await
@@ -397,7 +399,7 @@ impl Channel {
         let max_decoding_message_size = self.decoding_limit();
         let recv_fut = async move {
             let http_response = response_fut.await.map_err(|e| transport_status(e.into()))?;
-            read_unary_outcome(http_response, max_decoding_message_size)
+            read_unary_outcome(http_response, max_decoding_message_size, true)
                 .await
                 .map_err(transport_status)
         };
@@ -407,7 +409,10 @@ impl Channel {
             let mut recv_fut = pin!(recv_fut);
             match select(send_fut.as_mut(), recv_fut.as_mut()).await {
                 Either::Left((Ok(()), recv_fut)) => recv_fut.await?,
-                Either::Left((Err(SendError::RequestStream(status)), _recv_fut)) => {
+                Either::Left((
+                    Err(SendError::RequestStream(status) | SendError::Encode(status)),
+                    _recv_fut,
+                )) => {
                     return Err(status);
                 }
                 Either::Left((Err(SendError::Transport(send_err)), recv_fut)) => {
@@ -541,7 +546,7 @@ impl Channel {
             let send_result: Result<(), Status> = async {
                 while let Some(item) = requests.next().await {
                     let msg = item?;
-                    let framed = encode_framed_message(&msg);
+                    let framed = encode_message_frame(&msg)?;
                     send_data_when_capacity(&mut send_stream, framed, false)
                         .await
                         .map_err(|e| Status::new(Code::Unavailable, e.to_string()))?;
@@ -586,24 +591,6 @@ impl Channel {
 
         Ok(Response::from_parts(headers, streaming))
     }
-
-    async fn exchange<Req>(&self, path: &str, request: Request<Req>) -> Result<CallOutcome, Error>
-    where
-        Req: Message,
-        Req::Alloc: Clone,
-    {
-        let (metadata, message) = request.into_parts();
-        let framed = encode_framed_message(&message);
-        self.unary_raw(path, metadata, framed).await
-    }
-}
-
-fn encode_framed_message<M: Message>(message: &M) -> Bytes {
-    let mut payload = Vec::new();
-    Message::encode(message, &mut payload);
-    let mut framed = Vec::new();
-    encode_frame(&payload, &mut framed);
-    Bytes::from(framed)
 }
 
 fn decode_unary_response<Resp>(
