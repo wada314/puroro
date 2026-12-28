@@ -813,12 +813,16 @@ dependencies = [
  "bumpalo",
  "bytes",
  "criterion",
+ "futures",
  "protobuf-core",
  "puroro",
+ "puroro-rpc",
  "puroro-rt",
  "puroro-sample-generated",
  "rand",
  "rand_distr",
+ "tokio",
+ "tonic",
  "unmanaged",
 ]
 
