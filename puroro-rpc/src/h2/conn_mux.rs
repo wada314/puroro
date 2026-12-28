@@ -14,9 +14,10 @@ use crate::server::Server;
 use crate::service::DispatchService;
 use crate::status::{Code, Status};
 use ::bytes::Bytes;
-use ::core::future::Future;
-use ::core::pin::Pin;
+use ::core::future::{Future, Pending};
+use ::core::pin::{Pin, pin};
 use ::core::task::Poll;
+use ::futures_util::future::{Either, select};
 use ::futures_util::stream::{FuturesUnordered, StreamExt as _};
 use ::h2::server::{self as h2_server, Connection, SendResponse};
 use ::h2::{Error as H2CrateError, RecvStream};
@@ -25,7 +26,6 @@ use ::std::boxed::Box;
 use ::std::future::poll_fn;
 use ::std::vec::Vec;
 use ::tokio::io::{AsyncRead, AsyncWrite};
-use ::tokio::net::TcpStream;
 
 const GRPC_CONTENT_TYPE: &str = "application/grpc";
 
@@ -46,45 +46,95 @@ enum ConnPhase {
     Closed,
 }
 
-/// Handshake and serve one TCP connection with concurrent open-stream calls.
-pub(super) async fn serve_connection<P, S>(
-    server: &Server<P, S>,
-    tcp: TcpStream,
-) -> Result<(), Error>
+/// Handshake and serve one HTTP/2 transport stream with concurrent open-stream calls.
+pub(super) async fn serve_io<P, S, T>(server: &Server<P, S>, io: T) -> Result<(), Error>
 where
     S: DispatchService<P> + ?Sized,
-{
-    let conn = h2_server::handshake(tcp).await?;
-    run(server, conn).await
-}
-
-async fn run<'a, P, S, T>(server: &'a Server<P, S>, conn: Connection<T, Bytes>) -> Result<(), Error>
-where
-    P: 'a,
-    S: DispatchService<P> + ?Sized + 'a,
     T: AsyncRead + AsyncWrite + Unpin,
 {
-    run_loop(
+    let conn = h2_server::handshake(io).await?;
+    run_loop_with_shutdown(
         server,
         conn,
         Vec::new(),
         FuturesUnordered::new(),
         ConnPhase::Accepting,
+        None::<Pin<&mut Pending<()>>>,
     )
     .await
 }
 
+/// Handshake and serve one HTTP/2 transport stream, initiating graceful GOAWAY
+/// shutdown when `shutdown` resolves.
+///
+/// If `shutdown` resolves before the HTTP/2 handshake completes, returns
+/// `Ok(())` immediately without waiting for peer preface bytes.
+pub(super) async fn serve_io_with_shutdown<P, S, T, F>(
+    server: &Server<P, S>,
+    io: T,
+    shutdown: F,
+) -> Result<(), Error>
+where
+    S: DispatchService<P> + ?Sized,
+    T: AsyncRead + AsyncWrite + Unpin,
+    F: Future<Output = ()>,
+{
+    let mut shutdown = pin!(shutdown);
+    let conn = {
+        let handshake = pin!(h2_server::handshake(io));
+        match select(shutdown.as_mut(), handshake).await {
+            Either::Left(((), _)) => return Ok(()),
+            Either::Right((res, _)) => res?,
+        }
+    };
+    run_loop_with_shutdown(
+        server,
+        conn,
+        Vec::new(),
+        FuturesUnordered::new(),
+        ConnPhase::Accepting,
+        Some(shutdown),
+    )
+    .await
+}
+
+#[cfg(test)]
 async fn run_loop<'a, P, S, T>(
     server: &'a Server<P, S>,
-    mut conn: Connection<T, Bytes>,
-    mut open_bodies: Vec<OpenBody>,
-    mut handlers: FuturesUnordered<Pin<Box<dyn Future<Output = ()> + 'a>>>,
-    mut phase: ConnPhase,
+    conn: Connection<T, Bytes>,
+    open_bodies: Vec<OpenBody>,
+    handlers: FuturesUnordered<Pin<Box<dyn Future<Output = ()> + 'a>>>,
+    phase: ConnPhase,
 ) -> Result<(), Error>
 where
     P: 'a,
     S: DispatchService<P> + ?Sized + 'a,
     T: AsyncRead + AsyncWrite + Unpin,
+{
+    run_loop_with_shutdown(
+        server,
+        conn,
+        open_bodies,
+        handlers,
+        phase,
+        None::<Pin<&mut Pending<()>>>,
+    )
+    .await
+}
+
+async fn run_loop_with_shutdown<'a, P, S, T, F>(
+    server: &'a Server<P, S>,
+    mut conn: Connection<T, Bytes>,
+    mut open_bodies: Vec<OpenBody>,
+    mut handlers: FuturesUnordered<Pin<Box<dyn Future<Output = ()> + 'a>>>,
+    mut phase: ConnPhase,
+    mut shutdown: Option<Pin<&mut F>>,
+) -> Result<(), Error>
+where
+    P: 'a,
+    S: DispatchService<P> + ?Sized + 'a,
+    T: AsyncRead + AsyncWrite + Unpin,
+    F: Future<Output = ()>,
 {
     loop {
         // Stay alive while `Draining` even if no bodies or handlers remain so
@@ -93,7 +143,26 @@ where
             return Ok(());
         }
 
-        match next_event(&mut conn, &mut open_bodies, &mut handlers, phase).await {
+        match next_event(
+            &mut conn,
+            &mut open_bodies,
+            &mut handlers,
+            phase,
+            shutdown.as_mut().map(Pin::as_mut),
+        )
+        .await
+        {
+            ConnEvent::Shutdown => {
+                shutdown = None;
+                // Stay in `ConnPhase::Accepting` after starting `graceful_shutdown()`:
+                // `h2`'s RFC 7540 two-phase GOAWAY + PING can still accept in-flight
+                // streams during the 1-RTT window, and `poll_closed` queues them for
+                // `poll_accept`. Switching to `Draining` early would leave them
+                // unaccepted and stall shutdown.
+                if phase == ConnPhase::Accepting {
+                    conn.graceful_shutdown();
+                }
+            }
             ConnEvent::Accepted(accepted) => {
                 let (request, respond) = *accepted;
                 start_open_call(server, request, respond, &mut open_bodies, &mut handlers);
@@ -245,6 +314,7 @@ fn start_open_call<'a, P, S>(
 }
 
 enum ConnEvent {
+    Shutdown,
     Accepted(Box<(Request<RecvStream>, SendResponse<Bytes>)>),
     BodyChunk {
         index: usize,
@@ -269,16 +339,25 @@ enum ConnEvent {
     Closed,
 }
 
-async fn next_event<'a, T>(
+async fn next_event<'a, T, F>(
     conn: &mut Connection<T, Bytes>,
     open_bodies: &mut [OpenBody],
     handlers: &mut FuturesUnordered<Pin<Box<dyn Future<Output = ()> + 'a>>>,
     phase: ConnPhase,
+    mut shutdown: Option<Pin<&mut F>>,
 ) -> ConnEvent
 where
     T: AsyncRead + AsyncWrite + Unpin,
+    F: Future<Output = ()>,
 {
     poll_fn(|cx| {
+        if phase == ConnPhase::Accepting
+            && let Some(sig) = shutdown.as_mut()
+            && sig.as_mut().poll(cx).is_ready()
+        {
+            return Poll::Ready(ConnEvent::Shutdown);
+        }
+
         // Reap abandoned request streams and feed active ones. Each DATA chunk
         // carries a flow-control drop guard so capacity is released when the
         // consumer finishes with it or drops `ByteChunkStream`.
@@ -723,5 +802,128 @@ mod tests {
             .expect_err("expected Unavailable");
         assert_eq!(status.code(), Code::Unavailable);
         assert!(chunks.next().await.is_none(), "stream should be closed");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn serve_io_with_shutdown_drains_inflight_large_response_while_client_stays_open() {
+        const PAYLOAD_LEN: usize = 128 * 1024;
+        let payload = vec![0xcd; PAYLOAD_LEN];
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let server = Server::builder()
+            .request_allocator(Global)
+            .add_service(LargeGatedService {
+                entered: Mutex::new(Some(entered_tx)),
+                release: Mutex::new(Some(release_rx)),
+                payload: payload.clone(),
+            })
+            .build();
+
+        let (client_io, server_io) = duplex(64 * 1024);
+
+        let server_task = async move {
+            serve_io_with_shutdown(&server, server_io, async move {
+                let _ = shutdown_rx.await;
+            })
+            .await
+        };
+
+        let client_task = async move {
+            let (mut send_req, conn) = h2_client::handshake(client_io).await.expect("handshake");
+            let conn_task = ::tokio::spawn(async move {
+                let _ = conn.await;
+            });
+            poll_fn(|cx| send_req.poll_ready(cx)).await.expect("ready");
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/test.Svc/Large")
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .header("te", "trailers")
+                .body(())
+                .expect("req");
+            let (resp_fut, send_stream) = send_req.send_request(req, true).expect("send");
+            timeout(Duration::from_secs(5), entered_rx)
+                .await
+                .expect("entered timeout")
+                .expect("entered");
+            drop(send_stream);
+
+            // Trigger graceful shutdown while the handler is still gated and
+            // while `send_req` remains open on the client side.
+            shutdown_tx.send(()).expect("shutdown");
+            let _ = release_tx.send(());
+
+            let resp = timeout(Duration::from_secs(5), resp_fut)
+                .await
+                .expect("response timeout")
+                .expect("response");
+            assert_eq!(resp.status(), StatusCode::OK);
+            let mut body = resp.into_body();
+            let mut received = Vec::new();
+            while let Some(chunk) = timeout(Duration::from_secs(5), body.data())
+                .await
+                .expect("data timeout")
+            {
+                let chunk = chunk.expect("chunk");
+                let len = chunk.len();
+                received.extend_from_slice(&chunk);
+                body.flow_control().release_capacity(len).unwrap();
+            }
+            let trailers = body.trailers().await.expect("trailers").expect("some");
+            assert_eq!(trailers.get("grpc-status").unwrap(), "0");
+            assert_eq!(received.len(), 5 + PAYLOAD_LEN);
+            assert_eq!(&received[5..], payload.as_slice());
+            drop(body);
+
+            // Keep `send_req` alive until after `server_task` exits cleanly.
+            (send_req, conn_task)
+        };
+
+        let (server_res, (_keep_send_req, conn_task)) = ::tokio::join!(
+            async {
+                timeout(Duration::from_secs(5), server_task)
+                    .await
+                    .expect("server graceful shutdown timeout")
+            },
+            client_task,
+        );
+        server_res.expect("serve_io_with_shutdown should exit cleanly while client stays open");
+        let _ = timeout(Duration::from_secs(5), conn_task).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn serve_io_with_shutdown_cancels_pending_handshake_cleanly() {
+        let server = Server::builder()
+            .request_allocator(Global)
+            .add_service(LargeGatedService {
+                entered: Mutex::new(None),
+                release: Mutex::new(None),
+                payload: Vec::new(),
+            })
+            .build();
+        let (_client_io, server_io) = duplex(1024);
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+
+        let server_task = async move {
+            serve_io_with_shutdown(&server, server_io, async move {
+                let _ = shutdown_rx.await;
+            })
+            .await
+        };
+
+        let trigger = async move {
+            shutdown_tx.send(()).expect("shutdown");
+        };
+
+        let (server_res, ()) = ::tokio::join!(
+            async {
+                timeout(Duration::from_secs(5), server_task)
+                    .await
+                    .expect("pending handshake shutdown timeout")
+            },
+            trigger,
+        );
+        server_res.expect("pending handshake should exit Ok(()) on shutdown");
     }
 }
