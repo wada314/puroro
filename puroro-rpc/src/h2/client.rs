@@ -22,6 +22,43 @@ use ::tokio::net::TcpStream;
 
 const GRPC_CONTENT_TYPE: &str = "application/grpc";
 
+mod sealed {
+    use super::Error;
+    use ::http::Uri;
+
+    pub trait Sealed {}
+
+    impl<T> Sealed for T
+    where
+        T: TryInto<Uri>,
+        T::Error: Into<Error>,
+    {
+    }
+}
+
+/// Target URI conversions accepted by [`Channel::connect`] and generated
+/// client `connect` methods (for example `&str`, `String`, `&String`,
+/// [`Uri`], and `&Uri`).
+///
+/// Blanket-implemented for every `T: TryInto<Uri>` whose error converts
+/// into [`Error`], so generated client crates can reference this bound via
+/// `puroro_rpc::h2::TryIntoUri` without depending on the `http` crate
+/// directly.
+pub trait TryIntoUri: sealed::Sealed {
+    /// Converts `self` into an HTTP [`Uri`].
+    fn try_into_uri(self) -> Result<Uri, Error>;
+}
+
+impl<T> TryIntoUri for T
+where
+    T: TryInto<Uri>,
+    T::Error: Into<Error>,
+{
+    fn try_into_uri(self) -> Result<Uri, Error> {
+        self.try_into().map_err(Into::into)
+    }
+}
+
 /// Convenience client over one HTTP/2 TCP connection.
 ///
 /// Not the first-class transport surface — dial/`h2` only. Speaks framed bytes;
@@ -35,9 +72,10 @@ pub struct Channel {
 impl Channel {
     /// Dial `uri` (`http://host:port/...`; TLS is not supported yet).
     ///
-    /// Accepts [`Uri`] or anything [`TryInto`] it (e.g. `&str`, `String`).
-    pub async fn connect(uri: impl TryInto<Uri, Error: Into<Error>>) -> Result<Self, Error> {
-        let uri = uri.try_into().map_err(Into::into)?;
+    /// Accepts [`Uri`], `&Uri`, `&str`, `String`, `&String`, or any other
+    /// [`TryIntoUri`] input.
+    pub async fn connect(uri: impl TryIntoUri) -> Result<Self, Error> {
+        let uri = uri.try_into_uri()?;
         let scheme = uri.scheme_str().unwrap_or("http");
         if scheme != "http" {
             return Err(Error::message(format!(
@@ -436,4 +474,73 @@ pub(super) async fn pipe_recv_to_chunks(
     }
     tx.close();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Channel, Error, TryIntoUri};
+    use ::http::Uri;
+    use ::http::uri::InvalidUri;
+
+    struct CustomTarget(&'static str);
+
+    impl TryFrom<CustomTarget> for Uri {
+        type Error = InvalidUri;
+
+        fn try_from(value: CustomTarget) -> Result<Self, Self::Error> {
+            value.0.parse()
+        }
+    }
+
+    #[test]
+    fn try_into_uri_accepts_common_and_custom_types() {
+        let raw = "http://127.0.0.1:50051";
+        let expected = Uri::from_static(raw);
+        let owned = String::from(raw);
+        let borrowed_string = &owned;
+        let uri = expected.clone();
+        let uri_ref = &uri;
+        let byte_slice = raw.as_bytes();
+        let byte_vec = raw.as_bytes().to_vec();
+
+        assert_eq!(raw.try_into_uri().unwrap(), expected);
+        assert_eq!(borrowed_string.try_into_uri().unwrap(), expected);
+        assert_eq!(owned.try_into_uri().unwrap(), expected);
+        assert_eq!(uri_ref.try_into_uri().unwrap(), expected);
+        assert_eq!(uri.try_into_uri().unwrap(), expected);
+        assert_eq!(byte_slice.try_into_uri().unwrap(), expected);
+        assert_eq!(byte_vec.try_into_uri().unwrap(), expected);
+        assert_eq!(CustomTarget(raw).try_into_uri().unwrap(), expected);
+    }
+
+    #[test]
+    fn try_into_uri_maps_invalid_uri() {
+        let err = "not a valid uri".try_into_uri().unwrap_err();
+        assert!(matches!(err, Error::InvalidUri(_)), "got {err:?}");
+    }
+
+    #[::tokio::test]
+    async fn channel_connect_accepts_str_string_uri_and_uri_ref() {
+        let unsupported = "https://127.0.0.1:80";
+        let owned = String::from(unsupported);
+        let uri = Uri::from_static(unsupported);
+
+        for res in [
+            Channel::connect(unsupported).await,
+            Channel::connect(owned).await,
+            Channel::connect(uri.clone()).await,
+            Channel::connect(&uri).await,
+        ] {
+            let err = res.expect_err("https scheme should be rejected");
+            assert!(
+                matches!(err, Error::Message(ref msg) if msg.contains("unsupported uri scheme")),
+                "got {err:?}"
+            );
+        }
+
+        let err = Channel::connect("not a valid uri")
+            .await
+            .expect_err("invalid uri should fail");
+        assert!(matches!(err, Error::InvalidUri(_)), "got {err:?}");
+    }
 }
