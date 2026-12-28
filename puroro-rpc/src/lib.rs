@@ -58,6 +58,7 @@ pub use crate::streaming::Streaming;
 pub use ::futures_core::stream::Stream;
 
 mod alloc_pool;
+mod block_on;
 mod byte_chunks;
 mod frame;
 mod grpc_write;

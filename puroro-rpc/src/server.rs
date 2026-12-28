@@ -1,6 +1,7 @@
 //! Multi-service server builder, router, and buffered test helpers over [`DispatchService`].
 
 use crate::alloc_pool::{RequestAllocFamily, RequestAllocProvider};
+use crate::block_on::block_on;
 use crate::byte_chunks::{ByteChunkStream, byte_chunk_channel};
 use crate::frame::DEFAULT_MAX_DECODING_MESSAGE_SIZE;
 use crate::grpc_write::{self, ResponseWriteFuture, ResponseWriter};
@@ -624,15 +625,25 @@ impl<P, S: ?Sized> Server<P, S>
 where
     S: DispatchService<P>,
 {
-    /// Dispatch one open RPC to the first registered service whose
-    /// [`DispatchService::handles_path`] returns `true`, or reply `Unimplemented`.
-    pub(crate) async fn dispatch<'a>(
+    /// Dispatches one open RPC to the first registered service whose
+    /// [`DispatchService::handles_path`] returns `true`, or replies
+    /// `Unimplemented`.
+    ///
+    /// Custom transports pass an inbound [`ByteChunkStream`] and a
+    /// [`ResponseWriter`] implementation directly to drive the same dispatch
+    /// path used by `h2` and [`handle`](Self::handle).
+    ///
+    /// Unless `chunks` already has an explicit override set via
+    /// [`ByteChunkStream::with_max_decoding_message_size`], this applies
+    /// [`self.max_decoding_message_size()`](Self::max_decoding_message_size).
+    pub async fn dispatch<'a>(
         &'a self,
         path: &'a str,
         metadata: Metadata,
-        chunks: ByteChunkStream,
+        mut chunks: ByteChunkStream,
         writer: Box<dyn ResponseWriter + 'a>,
     ) -> Result<(), Status> {
+        chunks.apply_default_max_decoding_message_size(self.max_decoding_message_size);
         for service in &self.services {
             if service.handles_path(path) {
                 return service
@@ -661,11 +672,10 @@ where
 
     /// Buffered test helper: complete request frame in, [`CallOutcome`] out.
     ///
-    /// Runs the open-stream dispatcher to completion via
-    /// [`futures_executor::block_on`]. Prefer live `h2` for incremental I/O.
+    /// Runs [`dispatch`](Self::dispatch) to completion on the current thread.
+    /// Prefer live `h2` for incremental I/O.
     pub fn handle(&self, path: &str, metadata: Metadata, framed_request: &[u8]) -> CallOutcome {
         let (tx, chunks) = byte_chunk_channel();
-        let chunks = chunks.with_max_decoding_message_size(self.max_decoding_message_size);
         if !framed_request.is_empty() {
             let _ = tx.send_chunk(Bytes::copy_from_slice(framed_request));
         }
@@ -676,7 +686,7 @@ where
             inner: Rc::clone(&shared),
         });
         let fut = self.dispatch(path, metadata, chunks, writer);
-        let _ = ::futures_executor::block_on(fut);
+        let _ = block_on(fut);
         match Rc::try_unwrap(shared) {
             Ok(cell) => cell.into_inner().into_outcome(),
             Err(shared) => shared.borrow().clone_outcome(),
