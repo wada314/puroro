@@ -157,6 +157,7 @@ pub(super) fn render_rpc_service_items(
     let mut call_arms = Vec::new();
     let mut grpc_paths = Vec::new();
     let mut client_methods = Vec::new();
+    let mut client_bidi_items = Vec::new();
 
     for method in service.methods() {
         let kind = if method.client_streaming() && method.server_streaming() {
@@ -172,11 +173,13 @@ pub(super) fn render_rpc_service_items(
             package,
             service.name().as_str(),
             &service_ident,
+            &client_mod,
             method,
             kind,
             build_server.then_some(&mut trait_methods),
             build_server.then_some(&mut call_arms),
             build_client.then_some(&mut client_methods),
+            build_client.then_some(&mut client_bidi_items),
         )?;
         if build_server {
             grpc_paths.push(path);
@@ -417,6 +420,8 @@ pub(super) fn render_rpc_service_items(
 
                     #(#client_methods)*
                 }
+
+                #(#client_bidi_items)*
             }
         };
         modules.push(client_module);
@@ -425,16 +430,29 @@ pub(super) fn render_rpc_service_items(
     Ok(modules)
 }
 
+fn bidi_tag_ident(
+    client_mod: &::proc_macro2::Ident,
+    open_fn_name: &::proc_macro2::Ident,
+) -> ::proc_macro2::Ident {
+    let client_mod_str = client_mod.to_string();
+    let client_mod_name = client_mod_str.strip_prefix("r#").unwrap_or(&client_mod_str);
+    let open_fn_str = open_fn_name.to_string();
+    let open_fn = open_fn_str.strip_prefix("r#").unwrap_or(&open_fn_str);
+    ::quote::format_ident!("__puroro_bidi_{client_mod_name}_{open_fn}")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_method(
     package: &str,
     service_name: &str,
     service_ident: &::proc_macro2::Ident,
+    client_mod: &::proc_macro2::Ident,
     method: &Method<'_>,
     kind: MethodKind,
     trait_methods: Option<&mut Vec<TokenStream>>,
     call_arms: Option<&mut Vec<TokenStream>>,
     client_methods: Option<&mut Vec<TokenStream>>,
+    client_bidi_items: Option<&mut Vec<TokenStream>>,
 ) -> Result<String> {
     let fn_name = method.name().to_ident(RustIdentKind::Method)?;
     let req_path = fqn_to_message_root_path(method.input())?;
@@ -593,6 +611,7 @@ fn push_method(
                     .name()
                     .with_prefix("open_")
                     .to_ident(RustIdentKind::Method)?;
+                let tag_ident = bidi_tag_ident(client_mod, &open_fn_name);
                 let open_doc = format!(
                     "For `!Send` or non-`'static` outbound requests (such as `&Bump`), \
                      call [`Self::{open_fn_name}`] directly."
@@ -601,6 +620,20 @@ fn push_method(
                     "Opens the `{}` bidirectional stream with `!Send`-friendly handles.",
                     method.name()
                 );
+                if let Some(client_bidi_items) = client_bidi_items {
+                    client_bidi_items.push(quote! {
+                        #[doc(hidden)]
+                        #[allow(non_camel_case_types)]
+                        #[derive(::core::fmt::Debug)]
+                        pub struct #tag_ident;
+
+                        impl<A> ::puroro_rpc::h2::BidiRequest<#tag_ident> for #req_path <A>
+                        where
+                            A: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
+                        {
+                        }
+                    });
+                }
                 client_methods.push(quote! {
                     #method_doc
                     #method_doc_sep
@@ -634,7 +667,7 @@ fn push_method(
                         response_alloc: AResp,
                     ) -> ::core::result::Result<
                         (
-                            ::puroro_rpc::h2::BidiSender,
+                            ::puroro_rpc::h2::TypedBidiSender<#tag_ident>,
                             ::puroro_rpc::h2::BidiResponse<#resp_path <AResp>>,
                         ),
                         ::puroro_rpc::Status,
@@ -642,9 +675,11 @@ fn push_method(
                     where
                         AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
                     {
-                        self.channel
+                        let (tx, resp) = self
+                            .channel
                             .open_bidi(#grpc_path, metadata, response_alloc)
-                            .await
+                            .await?;
+                        ::core::result::Result::Ok((::puroro_rpc::h2::TypedBidiSender::new(tx), resp))
                     }
                 });
             }
@@ -1497,6 +1532,184 @@ mod tests {
         assert!(
             server_tokens.contains("< T as self :: Mode < AReq , Mode :: Alloc > > :: ping"),
             "missing self-qualified UFCS call in:\n{server_tokens}"
+        );
+    }
+
+    #[test]
+    fn open_bidi_emits_typed_bidi_sender_tag_and_bidi_request_impl() {
+        let req_fqn = ProtoFqn::parse(".example.Req");
+        let resp_fqn = ProtoFqn::parse(".example.Resp");
+        let file = ProtoFile {
+            messages: vec![desc::message("Req"), desc::message("Resp")],
+            services: vec![desc::service(
+                "Echo",
+                vec![MethodDesc {
+                    client_streaming: true,
+                    server_streaming: true,
+                    ..desc::method("Chat", req_fqn, resp_fqn)
+                }],
+            )],
+            ..desc::proto_file("echo.proto", "example")
+        };
+        let arena = Arena::new();
+        let set = resolve(&arena, &[file]).unwrap();
+        let svc = set.files().next().unwrap().services().next().unwrap();
+        let modules = render_rpc_service_items(svc, "example", true, false).unwrap();
+        let client_tokens = quote!(#(#modules)*).to_string();
+
+        for expected in [
+            "pub struct __puroro_bidi_echo_client_open_chat ;",
+            "impl < A > :: puroro_rpc :: h2 :: BidiRequest < __puroro_bidi_echo_client_open_chat > for self :: _root :: example :: Req < A >",
+            "A : :: allocator_api2 :: alloc :: Allocator + :: core :: clone :: Clone",
+            ":: puroro_rpc :: h2 :: TypedBidiSender < __puroro_bidi_echo_client_open_chat >",
+            ":: puroro_rpc :: h2 :: TypedBidiSender :: new (tx)",
+            "# [doc (hidden)]",
+            "# [allow (non_camel_case_types)]",
+            "# [derive (:: core :: fmt :: Debug)]",
+        ] {
+            assert!(
+                client_tokens.contains(expected),
+                "missing `{expected}` in:\n{client_tokens}"
+            );
+        }
+        assert!(
+            !client_tokens
+                .contains("-> :: core :: result :: Result < (:: puroro_rpc :: h2 :: BidiSender"),
+            "open_chat must return TypedBidiSender rather than bare BidiSender:\n{client_tokens}"
+        );
+    }
+
+    #[test]
+    fn two_services_with_same_bidi_method_emit_distinct_tags() {
+        let req_fqn = ProtoFqn::parse(".example.Req");
+        let resp_fqn = ProtoFqn::parse(".example.Resp");
+        let file = ProtoFile {
+            messages: vec![desc::message("Req"), desc::message("Resp")],
+            services: vec![
+                desc::service(
+                    "Alpha",
+                    vec![MethodDesc {
+                        client_streaming: true,
+                        server_streaming: true,
+                        ..desc::method("Chat", req_fqn.clone(), resp_fqn.clone())
+                    }],
+                ),
+                desc::service(
+                    "Beta",
+                    vec![MethodDesc {
+                        client_streaming: true,
+                        server_streaming: true,
+                        ..desc::method("Chat", req_fqn, resp_fqn)
+                    }],
+                ),
+            ],
+            ..desc::proto_file("dual.proto", "example")
+        };
+        let arena = Arena::new();
+        let set = resolve(&arena, &[file]).unwrap();
+        let mut services = set.files().next().unwrap().services();
+        let alpha = services.next().unwrap();
+        let beta = services.next().unwrap();
+
+        let alpha_modules = render_rpc_service_items(alpha, "example", true, false).unwrap();
+        let beta_modules = render_rpc_service_items(beta, "example", true, false).unwrap();
+        let alpha_tokens = quote!(#(#alpha_modules)*).to_string();
+        let beta_tokens = quote!(#(#beta_modules)*).to_string();
+
+        let extract_tag_structs = |modules: &[ItemMod]| -> Vec<String> {
+            modules[0]
+                .content
+                .as_ref()
+                .unwrap()
+                .1
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Struct(s) if s.ident.to_string().starts_with("__puroro_bidi_") => {
+                        Some(s.ident.to_string())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let alpha_tags = extract_tag_structs(&alpha_modules);
+        let beta_tags = extract_tag_structs(&beta_modules);
+        assert_eq!(alpha_tags, vec!["__puroro_bidi_alpha_client_open_chat"]);
+        assert_eq!(beta_tags, vec!["__puroro_bidi_beta_client_open_chat"]);
+        assert_ne!(alpha_tags, beta_tags);
+        assert!(alpha_tokens.contains("BidiRequest < __puroro_bidi_alpha_client_open_chat >"));
+        assert!(beta_tokens.contains("BidiRequest < __puroro_bidi_beta_client_open_chat >"));
+    }
+
+    #[test]
+    fn two_bidi_methods_sharing_request_type_emit_distinct_tags_and_impls() {
+        let req_fqn = ProtoFqn::parse(".example.Req");
+        let resp_fqn = ProtoFqn::parse(".example.Resp");
+        let file = ProtoFile {
+            messages: vec![desc::message("Req"), desc::message("Resp")],
+            services: vec![desc::service(
+                "Echo",
+                vec![
+                    MethodDesc {
+                        client_streaming: true,
+                        server_streaming: true,
+                        ..desc::method("ChatFirst", req_fqn.clone(), resp_fqn.clone())
+                    },
+                    MethodDesc {
+                        client_streaming: true,
+                        server_streaming: true,
+                        ..desc::method("ChatSecond", req_fqn, resp_fqn)
+                    },
+                ],
+            )],
+            ..desc::proto_file("echo.proto", "example")
+        };
+        let arena = Arena::new();
+        let set = resolve(&arena, &[file]).unwrap();
+        let svc = set.files().next().unwrap().services().next().unwrap();
+        let modules = render_rpc_service_items(svc, "example", true, false).unwrap();
+        let items = &modules[0].content.as_ref().unwrap().1;
+
+        let tag_structs: Vec<String> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Struct(s) if s.ident.to_string().starts_with("__puroro_bidi_") => {
+                    Some(s.ident.to_string())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tag_structs,
+            vec![
+                "__puroro_bidi_echo_client_open_chat_first",
+                "__puroro_bidi_echo_client_open_chat_second",
+            ]
+        );
+
+        let bidi_impls: Vec<String> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Impl(i) => i
+                    .trait_
+                    .as_ref()
+                    .map(|(_, path, _)| quote!(#path).to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bidi_impls.len(), 2);
+        assert_ne!(bidi_impls[0], bidi_impls[1]);
+        assert!(bidi_impls[0].contains("__puroro_bidi_echo_client_open_chat_first"));
+        assert!(bidi_impls[1].contains("__puroro_bidi_echo_client_open_chat_second"));
+    }
+
+    #[test]
+    fn bidi_tag_ident_strips_raw_prefix() {
+        let client_mod = ::syn::parse_str::<::proc_macro2::Ident>("r#match").unwrap();
+        let open_fn = ::syn::parse_str::<::proc_macro2::Ident>("r#type").unwrap();
+        assert_eq!(
+            bidi_tag_ident(&client_mod, &open_fn).to_string(),
+            "__puroro_bidi_match_type"
         );
     }
 }

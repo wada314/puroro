@@ -904,10 +904,17 @@ mod rpc_stubs {
                 req_bump.reset();
 
                 // Typed `!Send` bidi helper with arena reset between sends
+                fn assert_send_sync_static<T: Send + Sync + 'static>(_: &T) {}
+                fn _assert_into_inner<Tag>(tx: h2::TypedBidiSender<Tag>) -> h2::BidiSender {
+                    tx.into_inner()
+                }
                 let (mut tx, resp) = client
                     .open_chat(Metadata::new(), &resp_bump)
                     .await
                     .expect("open_chat");
+                assert_send_sync_static(&tx);
+                assert!(format!("{tx:?}").contains("TypedBidiSender"));
+                let _: &h2::BidiSender = tx.get_ref();
                 let mut first = HelloRequest::new_in(&req_bump);
                 first.name_mut().push_str("ping-1");
                 tx.send(&first).await.expect("send 1");

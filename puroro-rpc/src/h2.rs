@@ -6,7 +6,7 @@
 //!
 //! - [`serve`] / [`serve_connection`] / [`serve_io`] (and `*_with_shutdown`): accept HTTP/2 streams and drive
 //! - [`Channel`]: dial or wrap an async stream + unary / server-streaming / client-streaming / bidi
-//! - [`BidiSender`] / [`BidiResponse`]: `!Send`-request-friendly bidi handles
+//! - [`BidiSender`] / [`TypedBidiSender`] / [`BidiRequest`] / [`BidiResponse`]: `!Send`-request-friendly bidi handles
 //!
 //! Concurrent stream body feeding for the in-task (`!Send`) path lives in
 //! `conn_mux`.
@@ -24,7 +24,7 @@ mod flow;
 mod server;
 mod writer;
 
-pub use call::{BidiResponse, BidiSender};
+pub use call::{BidiRequest, BidiResponse, BidiSender, TypedBidiSender};
 pub use client::Channel;
 pub use error::{Error, H2Error};
 pub use server::{
