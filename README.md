@@ -279,7 +279,7 @@ and bidi are emitted.
 - **`puroro_rpc::h2`** (Cargo feature `h2`) — HTTP/2 server/client adapter
   (`serve`, `serve_with_shutdown`, `serve_listener`,
   `serve_listener_with_shutdown`, `serve_io`, `serve_connection`, `Channel`,
-  `BidiSender`, `BidiResponse`, `TryIntoUri`, `Error`).
+  `BidiSender`, `BidiResponse`, `TryIntoUri`, `Uri`, `Error`).
 - **`puroro_rpc::codegen`** — generated-code and router dispatch plumbing
   (`Service`, `DynService`, `DynScopedService`, `DispatchService`, `invoke_*`,
   `RequestBody`).

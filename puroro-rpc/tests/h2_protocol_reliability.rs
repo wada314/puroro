@@ -1344,7 +1344,18 @@ async fn client_unary_and_client_streaming_validate_may_have_required() {
         assert_eq!(ok.title().get(), "ok");
     };
 
-    let ((), ()) = tokio::join!(raw_server, client_task);
+    let ((), ()) = tokio::join!(
+        async {
+            timeout(Duration::from_secs(5), raw_server)
+                .await
+                .expect("raw_server timed out");
+        },
+        async {
+            timeout(Duration::from_secs(5), client_task)
+                .await
+                .expect("client_task timed out");
+        },
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1352,6 +1363,8 @@ async fn read_unary_outcome_handles_split_frame_headers() {
     use ::http::{HeaderMap, HeaderValue};
 
     let valid_framed = frame_task("split-ok");
+    let valid_framed_1_4 = valid_framed.clone();
+    let valid_framed_4_1 = valid_framed.clone();
     let (listener, addr) = bind_loopback().await;
     let raw_server = async move {
         let (tcp, _) = listener.accept().await.expect("accept");
@@ -1416,6 +1429,57 @@ async fn read_unary_outcome_handles_split_frame_headers() {
             held_sends.push(send);
         }
 
+        // 4. Valid Task frame split 4 + 1 (completion chunk includes payload).
+        {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            send.send_data(valid_framed_4_1.slice(..4), false).unwrap();
+            sleep(Duration::from_millis(20)).await;
+            send.send_data(valid_framed_4_1.slice(4..), false).unwrap();
+            let mut trailers = HeaderMap::new();
+            trailers.insert("grpc-status", HeaderValue::from_static("0"));
+            send.send_trailers(trailers).unwrap();
+        }
+
+        // 5. Split 1 + (rest of frame 1 + frame 2 in one chunk): unary rejects trailing frame.
+        {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            let mut two_frames = Vec::with_capacity(valid_framed_1_4.len() * 2);
+            two_frames.extend_from_slice(&valid_framed_1_4);
+            two_frames.extend_from_slice(&valid_framed_1_4);
+            let two_frames = Bytes::from(two_frames);
+            send.send_data(two_frames.slice(..1), false).unwrap();
+            sleep(Duration::from_millis(20)).await;
+            send.send_data(two_frames.slice(1..), false).unwrap();
+            let mut trailers = HeaderMap::new();
+            trailers.insert("grpc-status", HeaderValue::from_static("0"));
+            send.send_trailers(trailers).unwrap();
+        }
+
+        // 6. Partial 1-byte compressed header `[1]`, stream kept open (no END_STREAM).
+        {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            send.send_data(Bytes::from_static(&[1_u8]), false).unwrap();
+            held_sends.push(send);
+        }
+
         while let Some(res) = conn.accept().await {
             if res.is_err() {
                 break;
@@ -1470,6 +1534,49 @@ async fn read_unary_outcome_handles_split_frame_headers() {
         .expect("split oversized unary hung")
         .expect_err("expected ResourceExhausted");
         assert_eq!(err.code(), Code::ResourceExhausted);
+
+        let task = timeout(
+            Duration::from_secs(2),
+            channel.call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title("req")),
+                Global,
+            ),
+        )
+        .await
+        .expect("split 4+1 unary timeout")
+        .expect("split 4+1 unary")
+        .into_body();
+        assert_eq!(task.owner_id().get(), "owner");
+        assert_eq!(task.title().get(), "split-ok");
+
+        let err = timeout(
+            Duration::from_secs(2),
+            channel.call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title("req")),
+                Global,
+            ),
+        )
+        .await
+        .expect("split 1+multi-frame unary timeout")
+        .expect_err("expected trailing bytes error");
+        assert_eq!(err.code(), Code::Internal);
+        assert!(err.message().contains("trailing bytes"), "{err}");
+
+        let err = timeout(
+            Duration::from_secs(2),
+            channel.call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title("req")),
+                Global,
+            ),
+        )
+        .await
+        .expect("partial compressed unary hung")
+        .expect_err("expected compressed frame error");
+        assert_eq!(err.code(), Code::Internal);
+        assert!(err.message().contains("compressed"), "{err}");
     };
 
     tokio::join!(raw_server, client_task);

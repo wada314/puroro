@@ -319,22 +319,25 @@ pub(super) async fn read_unary_outcome(
                     }
 
                     let available = buf.len() - scan_offset;
-                    if available == 0 && rest.len() >= HEADER_LEN {
-                        let frame_total =
-                            match inspect_frame_header(rest, max_decoding_message_size) {
-                                Ok(Some(total)) => total,
-                                Ok(None) => unreachable!("rest has at least HEADER_LEN bytes"),
-                                Err(status) => return Ok(CallOutcome::from_status(status)),
-                            };
-                        let take = rest.len().min(frame_total);
-                        buf.extend_from_slice(&rest[..take]);
-                        rest = &rest[take..];
-                        if take == frame_total {
-                            scan_offset += frame_total;
-                        } else {
-                            current_frame_total = Some(frame_total);
+                    if available == 0 {
+                        match inspect_frame_header(rest, max_decoding_message_size) {
+                            Ok(Some(frame_total)) => {
+                                let take = rest.len().min(frame_total);
+                                buf.extend_from_slice(&rest[..take]);
+                                rest = &rest[take..];
+                                if take == frame_total {
+                                    scan_offset += frame_total;
+                                } else {
+                                    current_frame_total = Some(frame_total);
+                                }
+                                continue;
+                            }
+                            Ok(None) => {
+                                buf.extend_from_slice(rest);
+                                break;
+                            }
+                            Err(status) => return Ok(CallOutcome::from_status(status)),
                         }
-                        continue;
                     }
 
                     let take = rest.len().min(HEADER_LEN - available);
