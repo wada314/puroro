@@ -4,7 +4,10 @@ use super::error::Error;
 use super::flow::{into_flow_controlled_bytes, send_data_when_capacity};
 use super::{GRPC_CONTENT_TYPE, is_grpc_content_type};
 use crate::byte_chunks::ByteChunkSender;
-use crate::frame::{DEFAULT_MAX_DECODING_MESSAGE_SIZE, HEADER_LEN, inspect_frame_header};
+use crate::frame::{
+    DEFAULT_MAX_DECODING_MESSAGE_SIZE, DEFAULT_MAX_ENCODING_MESSAGE_SIZE, HEADER_LEN,
+    inspect_frame_header,
+};
 use crate::metadata::Metadata;
 use crate::status::{Code, Status, status_from_header_map, status_trailers};
 use crate::transport::CallOutcome;
@@ -67,6 +70,7 @@ where
 pub struct Channel {
     sender: SendRequest<Bytes>,
     max_decoding_message_size: usize,
+    max_encoding_message_size: usize,
 }
 
 impl Channel {
@@ -84,6 +88,7 @@ impl Channel {
         Ok(Self {
             sender,
             max_decoding_message_size: DEFAULT_MAX_DECODING_MESSAGE_SIZE,
+            max_encoding_message_size: DEFAULT_MAX_ENCODING_MESSAGE_SIZE,
         })
     }
 
@@ -114,8 +119,19 @@ impl Channel {
         self
     }
 
+    /// Sets the maximum outbound gRPC message payload size encoded by this
+    /// channel (defaults to [`DEFAULT_MAX_ENCODING_MESSAGE_SIZE`]).
+    pub fn max_encoding_message_size(mut self, limit: usize) -> Self {
+        self.max_encoding_message_size = limit;
+        self
+    }
+
     pub(super) fn decoding_limit(&self) -> usize {
         self.max_decoding_message_size
+    }
+
+    pub(super) fn encoding_limit(&self) -> usize {
+        self.max_encoding_message_size
     }
 
     /// Send one raw RPC with a complete request body: gRPC-framed bytes in,

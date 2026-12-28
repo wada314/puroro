@@ -19,6 +19,9 @@ const INITIAL_FRAME_CAPACITY: usize = 64;
 /// Default maximum inbound gRPC message payload size (4 MiB).
 pub const DEFAULT_MAX_DECODING_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
 
+/// Default maximum outbound gRPC message payload size (unlimited up to framing limit `u32::MAX`).
+pub const DEFAULT_MAX_ENCODING_MESSAGE_SIZE: usize = usize::MAX;
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum FrameError {
@@ -36,6 +39,21 @@ impl From<FrameError> for Status {
     fn from(value: FrameError) -> Self {
         Status::new(Code::Internal, value.to_string())
     }
+}
+
+fn check_encoding_payload_len(
+    payload_len: usize,
+    max_encoding_message_size: usize,
+) -> Result<(), Status> {
+    if payload_len > max_encoding_message_size {
+        return Err(Status::new(
+            Code::ResourceExhausted,
+            format!(
+                "gRPC outbound message length {payload_len} exceeds maximum {max_encoding_message_size}"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn check_frame_payload_len(payload_len: usize) -> Result<u32, Status> {
@@ -85,9 +103,13 @@ pub fn encode_frame(payload: &[u8], dst: &mut impl BufMut) {
 }
 
 /// Frames an already-encoded protobuf payload into a single owned [`Bytes`],
-/// rejecting payloads whose length exceeds `u32::MAX` or overflows `usize`
-/// with the frame header before allocating.
-pub(crate) fn encode_payload_frame(payload: &[u8]) -> Result<Bytes, Status> {
+/// rejecting payloads whose length exceeds `max_encoding_message_size`,
+/// `u32::MAX`, or overflows `usize` with the frame header before allocating.
+pub(crate) fn encode_payload_frame_with_limit(
+    payload: &[u8],
+    max_encoding_message_size: usize,
+) -> Result<Bytes, Status> {
+    check_encoding_payload_len(payload.len(), max_encoding_message_size)?;
     let (len, total) = frame_buffer_len(payload.len())?;
     let mut buf = BytesMut::with_capacity(total);
     buf.put_u8(0);
@@ -96,17 +118,29 @@ pub(crate) fn encode_payload_frame(payload: &[u8]) -> Result<Bytes, Status> {
     Ok(buf.freeze())
 }
 
-/// Encodes `msg` directly into a single gRPC-framed [`Bytes`] buffer.
+/// Frames an already-encoded protobuf payload into a single owned [`Bytes`],
+/// rejecting payloads whose length exceeds `u32::MAX` or overflows `usize`
+/// with the frame header before allocating.
+pub(crate) fn encode_payload_frame(payload: &[u8]) -> Result<Bytes, Status> {
+    encode_payload_frame_with_limit(payload, DEFAULT_MAX_ENCODING_MESSAGE_SIZE)
+}
+
+/// Encodes `msg` directly into a single gRPC-framed [`Bytes`] buffer, enforcing
+/// `max_encoding_message_size` and the `u32::MAX` framing limit.
 ///
 /// Reserves the 5-byte frame header upfront, encodes via [`Message::encode_in`]
-/// using `msg.allocator()`, checks `u32::try_from` on the payload length, and
-/// patches the big-endian length prefix in place before freezing.
+/// using `msg.allocator()`, checks `max_encoding_message_size` and
+/// `u32::try_from` on the payload length, and patches the big-endian length
+/// prefix in place before freezing.
 ///
 /// Uses a single allocation with no copy for payloads fitting in
 /// `INITIAL_FRAME_CAPACITY` (59 bytes). Larger messages grow the `BytesMut` in
 /// place without a double traversal because [`Message`] does not expose
-/// `encoded_len`, and the `u32::MAX` guard runs after encoding.
-pub(crate) fn encode_message_frame<M>(msg: &M) -> Result<Bytes, Status>
+/// `encoded_len`, so both size guards run after encoding.
+pub(crate) fn encode_message_frame_with_limit<M>(
+    msg: &M,
+    max_encoding_message_size: usize,
+) -> Result<Bytes, Status>
 where
     M: Message,
     M::Alloc: Clone,
@@ -115,9 +149,21 @@ where
     buf.put_slice(&[0_u8; HEADER_LEN]);
     Message::encode_in(msg, msg.allocator().clone(), &mut buf);
     let payload_len = buf.len() - HEADER_LEN;
+    check_encoding_payload_len(payload_len, max_encoding_message_size)?;
     let len = check_frame_payload_len(payload_len)?;
     buf[1..HEADER_LEN].copy_from_slice(&len.to_be_bytes());
     Ok(buf.freeze())
+}
+
+/// Encodes `msg` directly into a single gRPC-framed [`Bytes`] buffer using
+/// [`DEFAULT_MAX_ENCODING_MESSAGE_SIZE`].
+#[cfg(test)]
+pub(crate) fn encode_message_frame<M>(msg: &M) -> Result<Bytes, Status>
+where
+    M: Message,
+    M::Alloc: Clone,
+{
+    encode_message_frame_with_limit(msg, DEFAULT_MAX_ENCODING_MESSAGE_SIZE)
 }
 
 /// Unwraps exactly one uncompressed gRPC data frame from `src`.
@@ -232,9 +278,11 @@ fn decode_next_frame<'a>(src: &mut &'a [u8]) -> Result<&'a [u8], FrameError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        FrameError, FrameHeader, HEADER_LEN, check_frame_payload_len, decode_frame,
-        decode_message_payload, encode_frame, encode_message_frame, encode_payload_frame,
-        frame_buffer_len, inspect_frame_header, parse_frame_header, try_encode_frame,
+        DEFAULT_MAX_ENCODING_MESSAGE_SIZE, FrameError, FrameHeader, HEADER_LEN,
+        check_frame_payload_len, decode_frame, decode_message_payload, encode_frame,
+        encode_message_frame, encode_message_frame_with_limit, encode_payload_frame,
+        encode_payload_frame_with_limit, frame_buffer_len, inspect_frame_header,
+        parse_frame_header, try_encode_frame,
     };
     use crate::status::Code;
     use ::bumpalo::Bump;
@@ -292,6 +340,59 @@ mod tests {
 
         let payload = decode_frame(&framed).expect("decode frame");
         assert_eq!(payload, Message::encode_to_vec(&task).as_slice());
+    }
+
+    #[test]
+    fn encode_with_limit_enforces_exact_over_and_zero_limits() {
+        assert_eq!(DEFAULT_MAX_ENCODING_MESSAGE_SIZE, usize::MAX);
+
+        // encode_payload_frame_with_limit: limit 0 allows empty and rejects 1 byte.
+        let empty = encode_payload_frame_with_limit(b"", 0).expect("empty fits limit 0");
+        assert_eq!(&empty[..], &[0_u8, 0, 0, 0, 0]);
+        let err = encode_payload_frame_with_limit(b"a", 0).expect_err("1 byte exceeds limit 0");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+        assert!(err.message().contains('1'), "{err}");
+        assert!(err.message().contains('0'), "{err}");
+
+        // encode_payload_frame_with_limit: exact limit succeeds, limit + 1 fails.
+        let payload = b"hello";
+        let framed = encode_payload_frame_with_limit(payload, payload.len()).expect("exact limit");
+        assert_eq!(decode_frame(&framed).expect("decode frame"), payload);
+        let err = encode_payload_frame_with_limit(b"hello!", payload.len())
+            .expect_err("payload len + 1 should fail");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+        assert!(err.message().contains('6'), "{err}");
+        assert!(err.message().contains('5'), "{err}");
+
+        // encode_message_frame_with_limit: limit 0 allows empty message and rejects non-empty.
+        let empty_point = Point::new();
+        let framed_empty =
+            encode_message_frame_with_limit(&empty_point, 0).expect("empty message fits limit 0");
+        assert_eq!(&framed_empty[..], &[0_u8, 0, 0, 0, 0]);
+
+        let mut pt = Point::new();
+        *pt.x_mut() = 1;
+        let pt_bytes = Message::encode_to_vec(&pt);
+        assert!(!pt_bytes.is_empty());
+        let err = encode_message_frame_with_limit(&pt, 0).expect_err("non-empty exceeds limit 0");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+        assert!(err.message().contains(&pt_bytes.len().to_string()), "{err}");
+        assert!(err.message().contains('0'), "{err}");
+
+        // encode_message_frame_with_limit: exact limit succeeds, limit - 1 fails.
+        let framed_pt = encode_message_frame_with_limit(&pt, pt_bytes.len()).expect("exact limit");
+        assert_eq!(
+            decode_frame(&framed_pt).expect("decode frame"),
+            pt_bytes.as_slice()
+        );
+        let err = encode_message_frame_with_limit(&pt, pt_bytes.len() - 1)
+            .expect_err("message len exceeds limit - 1");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+        assert!(err.message().contains(&pt_bytes.len().to_string()), "{err}");
+        assert!(
+            err.message().contains(&(pt_bytes.len() - 1).to_string()),
+            "{err}"
+        );
     }
 
     #[test]

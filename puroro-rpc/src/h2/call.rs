@@ -5,7 +5,7 @@ use super::client::{classify_streaming_response, pipe_recv_to_chunks, read_unary
 use super::error::Error;
 use super::flow::send_data_when_capacity;
 use crate::byte_chunks::byte_chunk_channel;
-use crate::frame::{decode_frame, decode_message_payload, encode_message_frame};
+use crate::frame::{decode_frame, decode_message_payload, encode_message_frame_with_limit};
 use crate::metadata::Metadata;
 use crate::request::Request;
 use crate::response::Response;
@@ -51,6 +51,7 @@ pub struct BidiSender {
     done_rx: Option<oneshot::Receiver<Result<(), Status>>>,
     closed_status: Option<Status>,
     aborted: Arc<AtomicBool>,
+    encoding_limit: usize,
 }
 
 impl BidiSender {
@@ -76,7 +77,7 @@ impl BidiSender {
         if self.aborted.load(Ordering::Acquire) {
             return Err(self.closed_error().await);
         }
-        let framed = encode_message_frame(message)?;
+        let framed = encode_message_frame_with_limit(message, self.encoding_limit)?;
         if self.tx.start_send(framed).is_err() {
             return Err(self.closed_error().await);
         }
@@ -94,6 +95,7 @@ impl BidiSender {
             done_rx,
             closed_status,
             aborted: _,
+            encoding_limit: _,
         } = self;
         drop(tx);
         if let Some(status) = closed_status {
@@ -334,7 +336,7 @@ impl Channel {
         Resp::Alloc: Clone,
     {
         let (metadata, message) = request.into_parts();
-        let framed = encode_message_frame(&message)?;
+        let framed = encode_message_frame_with_limit(&message, self.encoding_limit())?;
         let outcome = self
             .unary_raw_with_mode(path, metadata, framed, true)
             .await
@@ -359,7 +361,7 @@ impl Channel {
         Resp::Alloc: Clone,
     {
         let (metadata, message) = request.into_parts();
-        let framed = encode_message_frame(&message)?;
+        let framed = encode_message_frame_with_limit(&message, self.encoding_limit())?;
 
         let (mut send_stream, response_fut) = self
             .open_stream_early(path, metadata)
@@ -441,6 +443,7 @@ impl Channel {
         }
 
         let (metadata, requests) = request.into_parts();
+        let encoding_limit = self.encoding_limit();
 
         let (mut send_stream, response_fut) = self
             .open_stream_early(path, metadata)
@@ -454,7 +457,8 @@ impl Channel {
                 // and local resources are not held across the suspension point.
                 let framed = {
                     let msg = item.map_err(SendError::RequestStream)?;
-                    encode_message_frame(&msg).map_err(SendError::Encode)?
+                    encode_message_frame_with_limit(&msg, encoding_limit)
+                        .map_err(SendError::Encode)?
                 };
                 send_data_when_capacity(&mut send_stream, framed, false)
                     .await
@@ -531,6 +535,7 @@ impl Channel {
         let (tx, mut rx) = mpsc::channel::<Bytes>(BIDI_SEND_QUEUE_CAPACITY);
         let (done_tx, done_rx) = oneshot::channel::<Result<(), Status>>();
         let aborted = Arc::new(AtomicBool::new(false));
+        let encoding_limit = self.encoding_limit();
 
         let send_task = ::tokio::spawn(async move {
             let send_result: Result<(), Status> = async {
@@ -558,6 +563,7 @@ impl Channel {
                 done_rx: Some(done_rx),
                 closed_status: None,
                 aborted: Arc::clone(&aborted),
+                encoding_limit,
             },
             BidiResponse {
                 response_fut,
@@ -593,6 +599,7 @@ impl Channel {
         Resp::Alloc: Clone,
     {
         let (metadata, requests) = request.into_parts();
+        let encoding_limit = self.encoding_limit();
 
         let (mut send_stream, response_fut) = self
             .open_stream_early(path, metadata)
@@ -616,7 +623,7 @@ impl Channel {
             let send_result: Result<(), Status> = async {
                 while let Some(item) = requests.next().await {
                     let msg = item?;
-                    let framed = encode_message_frame(&msg)?;
+                    let framed = encode_message_frame_with_limit(&msg, encoding_limit)?;
                     send_data_when_capacity(&mut send_stream, framed, false)
                         .await
                         .map_err(|e| Status::new(Code::Unavailable, e.to_string()))?;

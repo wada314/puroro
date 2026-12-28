@@ -406,6 +406,13 @@ pub(super) fn render_rpc_service_items(
                         self
                     }
 
+                    /// Sets the maximum outbound gRPC message payload size encoded by this
+                    /// client (defaults to [`::puroro_rpc::DEFAULT_MAX_ENCODING_MESSAGE_SIZE`]).
+                    pub fn max_encoding_message_size(mut self, limit: usize) -> Self {
+                        self.channel = self.channel.max_encoding_message_size(limit);
+                        self
+                    }
+
                     pub fn into_inner(self) -> ::puroro_rpc::h2::Channel {
                         self.channel
                     }
@@ -1407,6 +1414,13 @@ mod tests {
         assert!(
             max_decoding_str.contains("self . channel . max_decoding_message_size (limit)"),
             "max_decoding_message_size should delegate to Channel: {max_decoding_str}"
+        );
+
+        let max_encoding = find_method("max_encoding_message_size");
+        let max_encoding_str = quote!(#max_encoding).to_string();
+        assert!(
+            max_encoding_str.contains("self . channel . max_encoding_message_size (limit)"),
+            "max_encoding_message_size should delegate to Channel: {max_encoding_str}"
         );
 
         let get_mut = find_method("get_mut");
