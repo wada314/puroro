@@ -273,8 +273,24 @@ pub(super) fn render_rpc_service_items(
                 }
 
                 impl #client_ident {
+                    /// Connects to `uri` over HTTP/2 and wraps the resulting
+                    /// [`::puroro_rpc::h2::Channel`].
+                    pub async fn connect(
+                        uri: impl ::puroro_rpc::h2::TryIntoUri,
+                    ) -> ::core::result::Result<Self, ::puroro_rpc::h2::Error> {
+                        let channel = ::puroro_rpc::h2::Channel::connect(uri).await?;
+                        ::core::result::Result::Ok(Self::new(channel))
+                    }
+
                     pub fn new(channel: ::puroro_rpc::h2::Channel) -> Self {
                         Self { channel }
+                    }
+
+                    /// Sets the maximum inbound gRPC message payload size accepted by this
+                    /// client (defaults to [`::puroro_rpc::DEFAULT_MAX_DECODING_MESSAGE_SIZE`]).
+                    pub fn max_decoding_message_size(mut self, limit: usize) -> Self {
+                        self.channel = self.channel.max_decoding_message_size(limit);
+                        self
                     }
 
                     pub fn into_inner(self) -> ::puroro_rpc::h2::Channel {
@@ -283,6 +299,10 @@ pub(super) fn render_rpc_service_items(
 
                     pub fn get_ref(&self) -> &::puroro_rpc::h2::Channel {
                         &self.channel
+                    }
+
+                    pub fn get_mut(&mut self) -> &mut ::puroro_rpc::h2::Channel {
+                        &mut self.channel
                     }
 
                     #(#client_methods)*
@@ -352,7 +372,7 @@ fn push_method(
                     #method_doc
                     pub async fn #fn_name <AReq, AResp>(
                         &self,
-                        request: ::puroro_rpc::Request<#req_path <AReq>>,
+                        request: impl ::core::convert::Into<::puroro_rpc::Request<#req_path <AReq>>>,
                         response_alloc: AResp,
                     ) -> ::core::result::Result<
                         ::puroro_rpc::Response<::puroro_rpc::Streaming<#resp_path <AResp>>>,
@@ -363,7 +383,7 @@ fn push_method(
                         AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
                     {
                         self.channel
-                            .call_server_streaming(#grpc_path, request, response_alloc)
+                            .call_server_streaming(#grpc_path, request.into(), response_alloc)
                             .await
                     }
                 });
@@ -520,7 +540,7 @@ fn push_method(
                     #method_doc
                     pub async fn #fn_name <AReq, AResp>(
                         &self,
-                        request: ::puroro_rpc::Request<#req_path <AReq>>,
+                        request: impl ::core::convert::Into<::puroro_rpc::Request<#req_path <AReq>>>,
                         response_alloc: AResp,
                     ) -> ::core::result::Result<
                         ::puroro_rpc::Response<#resp_path <AResp>>,
@@ -531,7 +551,7 @@ fn push_method(
                         AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
                     {
                         self.channel
-                            .call_unary(#grpc_path, request, response_alloc)
+                            .call_unary(#grpc_path, request.into(), response_alloc)
                             .await
                     }
                 });
@@ -903,6 +923,120 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn client_emits_connect_max_decoding_get_mut_and_into_request() {
+        let req_fqn = ProtoFqn::parse(".example.Req");
+        let resp_fqn = ProtoFqn::parse(".example.Resp");
+        let file = ProtoFile {
+            messages: vec![desc::message("Req"), desc::message("Resp")],
+            services: vec![desc::service(
+                "Echo",
+                vec![
+                    desc::method("Ping", req_fqn.clone(), resp_fqn.clone()),
+                    MethodDesc {
+                        server_streaming: true,
+                        ..desc::method("Watch", req_fqn.clone(), resp_fqn.clone())
+                    },
+                    MethodDesc {
+                        client_streaming: true,
+                        ..desc::method("Upload", req_fqn.clone(), resp_fqn.clone())
+                    },
+                    MethodDesc {
+                        client_streaming: true,
+                        server_streaming: true,
+                        ..desc::method("Chat", req_fqn, resp_fqn)
+                    },
+                ],
+            )],
+            ..desc::proto_file("echo.proto", "example")
+        };
+        let arena = Arena::new();
+        let set = resolve(&arena, &[file]).unwrap();
+        let svc = set.files().next().unwrap().services().next().unwrap();
+        let (items, _) = render_rpc_service_items(svc, "example", true, false).unwrap();
+        let Item::Mod(client_mod) = &items[0] else {
+            panic!("expected client module");
+        };
+        let client_mod_tokens = quote!(#client_mod).to_string();
+        assert!(
+            !client_mod_tokens.contains("http ::"),
+            "generated client module must not reference http:: directly: {client_mod_tokens}"
+        );
+        let client_impl = client_mod
+            .content
+            .as_ref()
+            .unwrap()
+            .1
+            .iter()
+            .find_map(|item| match item {
+                Item::Impl(i) => Some(i),
+                _ => None,
+            })
+            .expect("client impl block");
+        let find_method = |name: &str| {
+            client_impl
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    ::syn::ImplItem::Fn(f) if f.sig.ident == name => Some(f),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing method {name}"))
+        };
+
+        let connect = find_method("connect");
+        let connect_str = quote!(#connect).to_string();
+        assert!(
+            connect_str.contains(":: puroro_rpc :: h2 :: TryIntoUri"),
+            "connect should use TryIntoUri: {connect_str}"
+        );
+        assert!(
+            connect_str.contains(":: puroro_rpc :: h2 :: Error"),
+            "connect should return h2::Error: {connect_str}"
+        );
+        assert!(
+            connect_str.contains(":: puroro_rpc :: h2 :: Channel :: connect (uri)"),
+            "connect should delegate to Channel::connect: {connect_str}"
+        );
+
+        let max_decoding = find_method("max_decoding_message_size");
+        let max_decoding_str = quote!(#max_decoding).to_string();
+        assert!(
+            max_decoding_str.contains("self . channel . max_decoding_message_size (limit)"),
+            "max_decoding_message_size should delegate to Channel: {max_decoding_str}"
+        );
+
+        let get_mut = find_method("get_mut");
+        let get_mut_str = quote!(#get_mut).to_string();
+        assert!(
+            get_mut_str.contains("& mut :: puroro_rpc :: h2 :: Channel")
+                && get_mut_str.contains("& mut self . channel"),
+            "get_mut should return &mut Channel: {get_mut_str}"
+        );
+
+        for name in ["ping", "watch"] {
+            let method = find_method(name);
+            let method_str = quote!(#method).to_string();
+            assert!(
+                method_str.contains("impl :: core :: convert :: Into < :: puroro_rpc :: Request <"),
+                "{name} should accept impl Into<Request<...>>: {method_str}"
+            );
+            assert!(
+                method_str.contains("request . into ()"),
+                "{name} should pass request.into(): {method_str}"
+            );
+        }
+
+        for name in ["upload", "chat"] {
+            let method = find_method(name);
+            let method_str = quote!(#method).to_string();
+            assert!(
+                method_str.contains("request : :: puroro_rpc :: Request < ReqStream >"),
+                "{name} should keep Request<ReqStream>: {method_str}"
+            );
         }
     }
 }

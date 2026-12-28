@@ -11,6 +11,9 @@
 //! Concurrent stream body feeding for the in-task (`!Send`) path lives in
 //! `conn_mux`.
 
+pub use ::http::Uri;
+pub use client::TryIntoUri;
+
 mod call;
 mod client;
 mod conn_mux;
