@@ -130,6 +130,76 @@ impl BidiSender {
     }
 }
 
+/// Marker trait binding outbound request message types to a bidirectional
+/// streaming RPC tag used by [`TypedBidiSender`].
+///
+/// Parameterizing [`TypedBidiSender`] by a marker `Tag` rather than a GAT
+/// projection (such as `&<Tag as Family>::Message<A>`) lets Rust infer the
+/// message allocator `A` directly from `&message` without turbofish (for
+/// example `&Bump` across arena resets).
+pub trait BidiRequest<Tag>: Message
+where
+    Self::Alloc: Clone,
+{
+}
+
+/// Type-safe outbound request handle wrapping [`BidiSender`] for a generated
+/// bidirectional streaming RPC.
+///
+/// `Tag` is a zero-sized marker generated per RPC method, paired with
+/// [`BidiRequest<Tag>`] impls for that RPC's request message type across all
+/// cloneable allocators `A`. Because `PhantomData<fn() -> Tag>` does not own
+/// or borrow a `Tag` and carries no message type parameter or allocator
+/// lifetime, `TypedBidiSender<Tag>` is `Send`, `Sync`, and `Unpin` regardless
+/// of `Tag` and stays `'static` for `'static` marker tags (such as the structs
+/// emitted by codegen). Callers can therefore allocate a request message in a
+/// local arena (for example `&Bump`), call [`Self::send`] without turbofish,
+/// drop the message, and reset the arena before the next send.
+#[derive(Debug)]
+pub struct TypedBidiSender<Tag> {
+    inner: BidiSender,
+    _tag: PhantomData<fn() -> Tag>,
+}
+
+impl<Tag> TypedBidiSender<Tag> {
+    /// Wraps an untyped [`BidiSender`] with the RPC marker `Tag`.
+    pub fn new(inner: BidiSender) -> Self {
+        Self {
+            inner,
+            _tag: PhantomData,
+        }
+    }
+
+    /// Encodes `message` on the calling task and queues the framed bytes for
+    /// the background HTTP/2 send task.
+    ///
+    /// Delegates to [`BidiSender::send`] while restricting `Req` to types
+    /// implementing [`BidiRequest<Tag>`].
+    pub async fn send<Req>(&mut self, message: &Req) -> Result<(), Status>
+    where
+        Req: BidiRequest<Tag>,
+        Req::Alloc: Clone,
+    {
+        self.inner.send(message).await
+    }
+
+    /// Half-closes the outbound request stream and waits for the background
+    /// send task to flush all queued frames and send `END_STREAM`.
+    pub async fn close(self) -> Result<(), Status> {
+        self.inner.close().await
+    }
+
+    /// Unwraps this handle into the underlying untyped [`BidiSender`].
+    pub fn into_inner(self) -> BidiSender {
+        self.inner
+    }
+
+    /// Borrows the underlying untyped [`BidiSender`].
+    pub fn get_ref(&self) -> &BidiSender {
+        &self.inner
+    }
+}
+
 /// Pending response headers handle returned by [`Channel::open_bidi`].
 ///
 /// Resolves once response headers arrive (or immediately on a Trailers-Only

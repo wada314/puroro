@@ -5,6 +5,7 @@
 //! - Fail: `Server<&Bump, _>` is not `Send`.
 //! - Fail: convenience [`puroro_rpc::h2::serve`] rejects bump (`Send` required).
 //! - Fail: convenience [`puroro_rpc::h2::serve`] rejects `LocalArenaPool` (`Sync` required).
+//! - Fail: [`puroro_rpc::h2::TypedBidiSender`] rejects wrong message types via `BidiRequest`.
 
 #[test]
 fn ui() {
@@ -14,4 +15,5 @@ fn ui() {
     t.compile_fail("tests/ui/fail_bump_server_not_send.rs");
     t.compile_fail("tests/ui/fail_serve_h2_rejects_bump.rs");
     t.compile_fail("tests/ui/fail_serve_h2_rejects_local_arena_pool.rs");
+    t.compile_fail("tests/ui/fail_typed_bidi_sender_wrong_message.rs");
 }
