@@ -594,6 +594,21 @@ mod rpc_stubs {
                 .expect("oversized unary after raising limit")
                 .into_body();
             assert_eq!(retry_reply.message(), format!("Hello {big_name}"));
+
+            let mut retry_big_stream = HelloRequest::new();
+            retry_big_stream.name_mut().push_str(&big_name);
+            let mut retry_stream = client
+                .say_hello_stream(Request::new(retry_big_stream), Global)
+                .await
+                .expect("oversized stream after raising limit")
+                .into_body();
+            let first = retry_stream
+                .next()
+                .await
+                .expect("retry stream item")
+                .expect("retry stream frame ok");
+            assert_eq!(first.message(), format!("Hello {big_name} #1"));
+            drop(retry_stream);
             drop(client);
         };
 

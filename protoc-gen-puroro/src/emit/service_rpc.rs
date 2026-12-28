@@ -962,8 +962,8 @@ mod tests {
         };
         let client_mod_tokens = quote!(#client_mod).to_string();
         assert!(
-            !client_mod_tokens.contains(":: http ::"),
-            "generated client module must not reference ::http:: directly: {client_mod_tokens}"
+            !client_mod_tokens.contains("http ::"),
+            "generated client module must not reference http:: directly: {client_mod_tokens}"
         );
         let client_impl = client_mod
             .content
@@ -988,14 +988,18 @@ mod tests {
         };
 
         let connect = find_method("connect");
-        let connect_sig = quote!(#connect).to_string();
+        let connect_str = quote!(#connect).to_string();
         assert!(
-            connect_sig.contains(":: puroro_rpc :: h2 :: TryIntoUri"),
-            "connect should use TryIntoUri: {connect_sig}"
+            connect_str.contains(":: puroro_rpc :: h2 :: TryIntoUri"),
+            "connect should use TryIntoUri: {connect_str}"
         );
         assert!(
-            connect_sig.contains(":: puroro_rpc :: h2 :: Error"),
-            "connect should return h2::Error: {connect_sig}"
+            connect_str.contains(":: puroro_rpc :: h2 :: Error"),
+            "connect should return h2::Error: {connect_str}"
+        );
+        assert!(
+            connect_str.contains(":: puroro_rpc :: h2 :: Channel :: connect (uri)"),
+            "connect should delegate to Channel::connect: {connect_str}"
         );
 
         let max_decoding = find_method("max_decoding_message_size");
