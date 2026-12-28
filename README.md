@@ -271,25 +271,164 @@ and bidi are emitted.
 
 - **Crate root (`puroro_rpc::*`)** — application-facing types (`Request`,
   `Response`, `Status`, `Code`, `Metadata`, `InvalidMetadata`, `Streaming`,
-  `Stream`, `Server`, `ServerBuilder`, `ServerRouter`,
-  `DEFAULT_MAX_DECODING_MESSAGE_SIZE`, and per-RPC arena pools
+  `Stream`, `Server`, `ServerBuilder`, `ServerRouter` incl. `Server::dispatch`
+  for custom transports and `max_decoding_message_size` /
+  `max_encoding_message_size`, `DEFAULT_MAX_DECODING_MESSAGE_SIZE`,
+  `DEFAULT_MAX_ENCODING_MESSAGE_SIZE`, and per-RPC arena pools
   `RequestAllocProvider`, `RequestAllocFamily`, `BorrowedAlloc`,
   `LocalArenaPool`, `LocalArenaLease`, `ArenaPool`, `ArenaLease`,
   `DEFAULT_MAX_RETAINED_ARENAS`).
 - **`puroro_rpc::h2`** (Cargo feature `h2`) — HTTP/2 server/client adapter
   (`serve`, `serve_with_shutdown`, `serve_listener`,
-  `serve_listener_with_shutdown`, `serve_io`, `serve_connection`, `Channel`,
-  `BidiSender`, `BidiResponse`, `TryIntoUri`, `Uri`, `Error`).
+  `serve_listener_with_shutdown`, `serve_io`, `serve_io_with_shutdown`,
+  `serve_connection`, `serve_connection_with_shutdown`, `Channel` incl.
+  `Channel::from_io`, `BidiSender`, `TypedBidiSender`, `BidiRequest`,
+  `BidiResponse`, `TryIntoUri`, `Uri`, `Error` (`#[non_exhaustive]`),
+  `H2Error`).
 - **`puroro_rpc::codegen`** — generated-code and router dispatch plumbing
-  (`Service`, `DynService`, `DynScopedService`, `DispatchService`, `invoke_*`,
-  `RequestBody`).
+  (`Service`, `DynService`, `DynScopedService`, `DispatchService`,
+  `ResponseAlloc`, `SameAsRequest`, `FixedAlloc`, `invoke_*`, `RequestBody`).
 - **`puroro_rpc::transport`** — custom-transport, buffered mock, and gRPC
   wire-framing helpers (`ResponseWriter`, `ResponseWriteFuture`,
   `ByteChunkSender`, `ByteChunkStream`, `byte_chunk_channel`,
   `BufferedIncoming`, `CallOutcome`, `encode_frame`, `try_encode_frame`,
-  `decode_frame`, `decode_frames`, `FrameError`).
+  `decode_frame`, `decode_frames`, `FrameError` (`#[non_exhaustive]`)).
 
-Design notes:
+Assuming `service Greeter` defines unary `SayHello` and bidi `Chat`, implement
+the generated trait generically over the per-RPC arena allocator, wrap it with
+`GreeterServer::with_request_alloc` so requests and responses share each RPC's
+arena, and pick `ArenaPool` (multi-threaded) or `LocalArenaPool` (`!Send` /
+single-threaded):
+
+```rust,ignore
+use std::sync::Arc;
+use bumpalo::Bump;
+use greeter::helloworld::{Greeter, GreeterServer, HelloReply, HelloRequest};
+use greeter::puroro::StringMut;
+use puroro_rpc::{ArenaPool, LocalArenaPool, Request, Response, Server, Status, Stream, Streaming, h2};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+
+struct ArenaGreeter;
+
+impl<'a> Greeter<&'a Bump> for ArenaGreeter {
+    async fn say_hello(
+        &self,
+        request: Request<HelloRequest<&'a Bump>>,
+    ) -> Result<Response<HelloReply<&'a Bump>>, Status> {
+        let alloc = request.alloc();
+        let mut reply = HelloReply::new_in(alloc);
+        reply.message_mut().push_str("Hello ");
+        reply.message_mut().push_str(request.body().name());
+        Ok(Response::new(reply))
+    }
+
+    async fn chat(
+        &self,
+        request: Request<Streaming<HelloRequest<&'a Bump>>>,
+    ) -> Result<Response<impl Stream<Item = Result<HelloReply<&'a Bump>, Status>>>, Status> {
+        let alloc = request.alloc();
+        let inbound = request.into_body();
+        let out = futures::stream::unfold(inbound, move |mut inbound| async move {
+            match inbound.message().await {
+                Ok(Some(msg)) => {
+                    let mut reply = HelloReply::new_in(alloc);
+                    reply.message_mut().push_str("echo:");
+                    reply.message_mut().push_str(msg.name());
+                    Some((Ok(reply), inbound))
+                }
+                Ok(None) => None,
+                Err(status) => Some((Err(status), inbound)),
+            }
+        });
+        Ok(Response::new(out))
+    }
+}
+
+// Multi-threaded server with `ArenaPool` (`serve_listener_with_shutdown` takes `Server` by value):
+let pool = Arc::new(ArenaPool::new(Bump::new, |bump: &mut Bump| bump.reset()));
+let server = Server::builder()
+    .max_decoding_message_size(1024 * 1024)
+    .max_encoding_message_size(1024 * 1024)
+    .request_allocator_provider(pool)
+    .add_service(GreeterServer::with_request_alloc(ArenaGreeter))
+    .build();
+let listener = TcpListener::bind("127.0.0.1:50051").await?;
+// Trigger graceful shutdown with `let _ = shutdown_tx.send(());`.
+let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+h2::serve_listener_with_shutdown(server, listener, async move {
+    let _ = shutdown_rx.await;
+})
+.await?;
+
+// Single-threaded `!Send` server with `LocalArenaPool` (`serve_io_with_shutdown` borrows `&server`):
+let local_pool = std::rc::Rc::new(LocalArenaPool::new(Bump::new, |bump: &mut Bump| bump.reset()));
+let local_server = Server::builder()
+    .local()
+    .request_allocator_provider(local_pool)
+    .add_service(GreeterServer::with_request_alloc(ArenaGreeter))
+    .build();
+let (local_shutdown_tx, local_shutdown_rx) = oneshot::channel::<()>();
+h2::serve_io_with_shutdown(&local_server, stream, async move {
+    let _ = local_shutdown_rx.await;
+})
+.await?;
+```
+
+With the generated crate's `rpc-h2` feature enabled, call unary RPCs with an
+independent `&Bump` response allocator and use generated `open_<method>`
+(`TypedBidiSender` with no `Req` type parameter or arena lifetime) to reset the
+request arena between bidi sends without turbofish:
+
+```rust,ignore
+use bumpalo::Bump;
+use greeter::helloworld::{GreeterClient, HelloRequest};
+use greeter::puroro::StringMut;
+use puroro_rpc::Metadata;
+
+let client = GreeterClient::connect("http://127.0.0.1:50051")
+    .await?
+    .max_decoding_message_size(1024 * 1024)
+    .max_encoding_message_size(1024 * 1024);
+
+let mut req_bump = Bump::new();
+let mut resp_bump = Bump::new();
+
+let mut req = HelloRequest::new_in(&req_bump);
+req.name_mut().push_str("world");
+let reply = client.say_hello(req, &resp_bump).await?.into_body();
+assert_eq!(reply.message(), "Hello world");
+drop(reply);
+req_bump.reset();
+resp_bump.reset();
+
+let (mut tx, resp) = client.open_chat(Metadata::new(), &resp_bump).await?;
+let mut msg = HelloRequest::new_in(&req_bump);
+msg.name_mut().push_str("ping-1");
+tx.send(&msg).await?;
+drop(msg);
+req_bump.reset();
+
+let mut inbound = resp.response().await?.into_body();
+if let Some(reply) = inbound.message().await? {
+    assert_eq!(reply.message(), "echo:ping-1");
+}
+
+let mut msg = HelloRequest::new_in(&req_bump);
+msg.name_mut().push_str("ping-2");
+tx.send(&msg).await?;
+drop(msg);
+req_bump.reset();
+if let Some(reply) = inbound.message().await? {
+    assert_eq!(reply.message(), "echo:ping-2");
+}
+
+tx.close().await?;
+drop(inbound);
+resp_bump.reset();
+```
+
+Crate guide: [`puroro-rpc/README.md`](puroro-rpc/README.md). Design notes:
 [`.cursor/plans/puroro-rpc.md`](.cursor/plans/puroro-rpc.md).
 
 ## Build the plugin from a checkout

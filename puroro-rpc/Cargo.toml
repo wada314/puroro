@@ -6,6 +6,7 @@ edition = "2024"
 license = "Apache-2.0"
 description = "Allocator-aware gRPC companion for puroro (experimental)."
 repository = "https://github.com/wada314/puroro"
+readme = "README.md"
 publish = false
 
 [lints]
