@@ -1,7 +1,7 @@
 //! Convenience TCP / `h2` adapter onto open-stream gRPC dispatch.
 //!
-//! Core routing is [`crate::Service::call`] (incremental request bytes +
-//! [`crate::ResponseWriter`] responses). This module turns `TcpStream` / `Uri`
+//! Core routing is [`crate::codegen::Service::call`] (incremental request bytes +
+//! [`crate::transport::ResponseWriter`] responses). This module turns `TcpStream` / `Uri`
 //! into that shape:
 //!
 //! - [`serve`] / [`serve_connection`]: accept HTTP/2 streams and drive

@@ -38,10 +38,8 @@ mod rpc_stubs {
     use ::futures::StreamExt as _;
     #[cfg(feature = "rpc-h2")]
     use ::puroro_rpc::h2::{self, Channel};
-    use ::puroro_rpc::{
-        Code, Metadata, Request, Response, Server, Status, Stream, Streaming, decode_frame,
-        decode_frames, encode_frame,
-    };
+    use ::puroro_rpc::transport::{decode_frame, decode_frames, encode_frame};
+    use ::puroro_rpc::{Code, Metadata, Request, Response, Server, Status, Stream, Streaming};
     #[cfg(feature = "rpc-h2")]
     use ::std::net::SocketAddr;
     use ::std::vec::Vec;

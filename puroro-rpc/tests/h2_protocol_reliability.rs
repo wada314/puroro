@@ -12,11 +12,14 @@ use ::h2::client as h2_client;
 use ::h2::server as h2_server;
 use ::http::{Method, Request as HttpRequest, Response as HttpResponse, StatusCode, header};
 use ::puroro::{Message, StringMut as _};
+use ::puroro_rpc::codegen::{
+    Service, invoke_bidi, invoke_client_streaming, invoke_server_streaming, invoke_unary,
+    invoke_unimplemented,
+};
 use ::puroro_rpc::h2::{self, Channel};
+use ::puroro_rpc::transport::{ByteChunkStream, ResponseWriter, encode_frame};
 use ::puroro_rpc::{
-    ByteChunkStream, Code, DEFAULT_MAX_DECODING_MESSAGE_SIZE, Metadata, Request, Response,
-    ResponseWriter, Server, Service, Status, encode_frame, invoke_bidi, invoke_client_streaming,
-    invoke_server_streaming, invoke_unary, invoke_unimplemented,
+    Code, DEFAULT_MAX_DECODING_MESSAGE_SIZE, Metadata, Request, Response, Server, Status,
 };
 use ::puroro_sample_generated::{Point, Task};
 use ::std::boxed::Box;
@@ -1237,4 +1240,344 @@ async fn conn_mux_abandoned_streams_release_connection_window_and_exit_cleanly()
         },
         client_task,
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn client_unary_and_client_streaming_validate_may_have_required() {
+    use ::http::{HeaderMap, HeaderValue};
+
+    let mut missing_owner = Task::new();
+    missing_owner.title_mut().set("missing owner");
+    let mut missing_payload = Vec::new();
+    Message::encode(&missing_owner, &mut missing_payload);
+    let mut missing_framed = Vec::new();
+    encode_frame(&missing_payload, &mut missing_framed);
+    let missing_framed = Bytes::from(missing_framed);
+    let valid_framed = frame_task("ok");
+
+    let (listener, addr) = bind_loopback().await;
+    let raw_server = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut conn = h2_server::handshake(tcp).await.expect("handshake");
+        let responses = [
+            missing_framed.clone(),
+            valid_framed.clone(),
+            missing_framed,
+            valid_framed,
+        ];
+        for body in responses {
+            let (req, mut respond) = conn.accept().await.unwrap().unwrap();
+            tokio::spawn(async move {
+                let mut req_body = req.into_body();
+                while let Some(chunk) = req_body.data().await {
+                    let chunk = chunk.expect("req chunk");
+                    req_body.flow_control().release_capacity(chunk.len()).ok();
+                }
+                let resp = HttpResponse::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "application/grpc")
+                    .body(())
+                    .unwrap();
+                let mut send = respond.send_response(resp, false).unwrap();
+                send.send_data(body, false).unwrap();
+                let mut trailers = HeaderMap::new();
+                trailers.insert("grpc-status", HeaderValue::from_static("0"));
+                send.send_trailers(trailers).unwrap();
+            });
+        }
+        while let Some(res) = conn.accept().await {
+            if res.is_err() {
+                break;
+            }
+        }
+    };
+
+    let client_task = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+
+        let err = channel
+            .call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title("req")),
+                Global,
+            )
+            .await
+            .expect_err("unary missing required owner_id");
+        assert_eq!(err.code(), Code::Internal);
+        assert!(err.message().contains("required field"), "{err}");
+
+        let ok = channel
+            .call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title("req")),
+                Global,
+            )
+            .await
+            .expect("unary valid task")
+            .into_body();
+        assert_eq!(ok.owner_id().get(), "owner");
+        assert_eq!(ok.title().get(), "ok");
+
+        let err = channel
+            .call_client_streaming::<_, Task<Global>, Task<Global>>(
+                ECHO_CS_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title("req"))])),
+                Global,
+            )
+            .await
+            .expect_err("client-streaming missing required owner_id");
+        assert_eq!(err.code(), Code::Internal);
+        assert!(err.message().contains("required field"), "{err}");
+
+        let ok = channel
+            .call_client_streaming::<_, Task<Global>, Task<Global>>(
+                ECHO_CS_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title("req"))])),
+                Global,
+            )
+            .await
+            .expect("client-streaming valid task")
+            .into_body();
+        assert_eq!(ok.owner_id().get(), "owner");
+        assert_eq!(ok.title().get(), "ok");
+    };
+
+    let ((), ()) = tokio::join!(
+        async {
+            timeout(Duration::from_secs(5), raw_server)
+                .await
+                .expect("raw_server timed out");
+        },
+        async {
+            timeout(Duration::from_secs(5), client_task)
+                .await
+                .expect("client_task timed out");
+        },
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_unary_outcome_handles_split_frame_headers() {
+    use ::http::{HeaderMap, HeaderValue};
+
+    let valid_framed = frame_task("split-ok");
+    let valid_framed_1_4 = valid_framed.clone();
+    let valid_framed_4_1 = valid_framed.clone();
+    let (listener, addr) = bind_loopback().await;
+    let raw_server = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut conn = h2_server::handshake(tcp).await.expect("handshake");
+        let mut held_sends = Vec::new();
+
+        // 1. Valid Task frame with 5-byte header split 2 + 3 + payload.
+        {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            send.send_data(valid_framed.slice(..2), false).unwrap();
+            sleep(Duration::from_millis(20)).await;
+            send.send_data(valid_framed.slice(2..5), false).unwrap();
+            sleep(Duration::from_millis(20)).await;
+            send.send_data(valid_framed.slice(5..), false).unwrap();
+            let mut trailers = HeaderMap::new();
+            trailers.insert("grpc-status", HeaderValue::from_static("0"));
+            send.send_trailers(trailers).unwrap();
+        }
+
+        // 2. Zero-length Point frame with 5-byte header split 2 + 3.
+        {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            send.send_data(Bytes::from_static(&[0_u8, 0]), false)
+                .unwrap();
+            sleep(Duration::from_millis(20)).await;
+            send.send_data(Bytes::from_static(&[0_u8, 0, 0]), false)
+                .unwrap();
+            let mut trailers = HeaderMap::new();
+            trailers.insert("grpc-status", HeaderValue::from_static("0"));
+            send.send_trailers(trailers).unwrap();
+        }
+
+        // 3. Oversized 100 MiB frame header split 2 + 3, stream kept open (no END_STREAM).
+        {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            let mut header_bytes = Vec::with_capacity(15);
+            header_bytes.push(0_u8);
+            header_bytes.extend_from_slice(&(100_u32 * 1024 * 1024).to_be_bytes());
+            header_bytes.extend_from_slice(&[0xaa; 10]);
+            let header_bytes = Bytes::from(header_bytes);
+            send.send_data(header_bytes.slice(..2), false).unwrap();
+            sleep(Duration::from_millis(20)).await;
+            send.send_data(header_bytes.slice(2..), false).unwrap();
+            held_sends.push(send);
+        }
+
+        // 4. Valid Task frame split 4 + 1 (completion chunk includes payload).
+        {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            send.send_data(valid_framed_4_1.slice(..4), false).unwrap();
+            sleep(Duration::from_millis(20)).await;
+            send.send_data(valid_framed_4_1.slice(4..), false).unwrap();
+            let mut trailers = HeaderMap::new();
+            trailers.insert("grpc-status", HeaderValue::from_static("0"));
+            send.send_trailers(trailers).unwrap();
+        }
+
+        // 5. Split 1 + (rest of frame 1 + frame 2 in one chunk): unary rejects trailing frame.
+        {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            let mut two_frames = Vec::with_capacity(valid_framed_1_4.len() * 2);
+            two_frames.extend_from_slice(&valid_framed_1_4);
+            two_frames.extend_from_slice(&valid_framed_1_4);
+            let two_frames = Bytes::from(two_frames);
+            send.send_data(two_frames.slice(..1), false).unwrap();
+            sleep(Duration::from_millis(20)).await;
+            send.send_data(two_frames.slice(1..), false).unwrap();
+            let mut trailers = HeaderMap::new();
+            trailers.insert("grpc-status", HeaderValue::from_static("0"));
+            send.send_trailers(trailers).unwrap();
+        }
+
+        // 6. Partial 1-byte compressed header `[1]`, stream kept open (no END_STREAM).
+        {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            send.send_data(Bytes::from_static(&[1_u8]), false).unwrap();
+            held_sends.push(send);
+        }
+
+        while let Some(res) = conn.accept().await {
+            if res.is_err() {
+                break;
+            }
+        }
+        drop(held_sends);
+    };
+
+    let client_task = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+
+        let task = timeout(
+            Duration::from_secs(2),
+            channel.call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title("req")),
+                Global,
+            ),
+        )
+        .await
+        .expect("split valid unary timeout")
+        .expect("split valid unary")
+        .into_body();
+        assert_eq!(task.owner_id().get(), "owner");
+        assert_eq!(task.title().get(), "split-ok");
+
+        let pt = timeout(
+            Duration::from_secs(2),
+            channel.call_unary::<Point<Global>, Point<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(point(1, 2)),
+                Global,
+            ),
+        )
+        .await
+        .expect("split zero-length unary timeout")
+        .expect("split zero-length unary")
+        .into_body();
+        assert_eq!((pt.x(), pt.y()), (0, 0));
+
+        let err = timeout(
+            Duration::from_secs(2),
+            channel.call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title("req")),
+                Global,
+            ),
+        )
+        .await
+        .expect("split oversized unary hung")
+        .expect_err("expected ResourceExhausted");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+
+        let task = timeout(
+            Duration::from_secs(2),
+            channel.call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title("req")),
+                Global,
+            ),
+        )
+        .await
+        .expect("split 4+1 unary timeout")
+        .expect("split 4+1 unary")
+        .into_body();
+        assert_eq!(task.owner_id().get(), "owner");
+        assert_eq!(task.title().get(), "split-ok");
+
+        let err = timeout(
+            Duration::from_secs(2),
+            channel.call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title("req")),
+                Global,
+            ),
+        )
+        .await
+        .expect("split 1+multi-frame unary timeout")
+        .expect_err("expected trailing bytes error");
+        assert_eq!(err.code(), Code::Internal);
+        assert!(err.message().contains("trailing bytes"), "{err}");
+
+        let err = timeout(
+            Duration::from_secs(2),
+            channel.call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title("req")),
+                Global,
+            ),
+        )
+        .await
+        .expect("partial compressed unary hung")
+        .expect_err("expected compressed frame error");
+        assert_eq!(err.code(), Code::Internal);
+        assert!(err.message().contains("compressed"), "{err}");
+    };
+
+    tokio::join!(raw_server, client_task);
 }

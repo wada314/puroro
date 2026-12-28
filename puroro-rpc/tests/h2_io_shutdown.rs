@@ -14,12 +14,12 @@ use ::h2::RecvStream;
 use ::h2::client as h2_client;
 use ::http::{Method, Request as HttpRequest, Response as HttpResponse, StatusCode, header};
 use ::puroro::{Message, StringMut as _};
+use ::puroro_rpc::codegen::{Service, invoke_server_streaming, invoke_unary, invoke_unimplemented};
 use ::puroro_rpc::h2::{self, Channel};
-use ::puroro_rpc::{
-    ArenaPool, ByteChunkStream, Metadata, Request, Response, ResponseWriter, Server, Service,
-    Status, decode_frame, decode_frames, encode_frame, invoke_server_streaming, invoke_unary,
-    invoke_unimplemented,
+use ::puroro_rpc::transport::{
+    ByteChunkStream, ResponseWriter, decode_frame, decode_frames, encode_frame,
 };
+use ::puroro_rpc::{ArenaPool, Metadata, Request, Response, Server, Status};
 use ::puroro_sample_generated::Task;
 use ::std::boxed::Box;
 use ::std::io::ErrorKind;

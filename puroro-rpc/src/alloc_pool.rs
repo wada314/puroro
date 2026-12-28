@@ -30,7 +30,7 @@ pub const DEFAULT_MAX_RETAINED_ARENAS: usize = 64;
 /// `&LocalArenaPool<Bump>` or pools with local closures) still allow
 /// `for<'rpc> T: Service<F::Alloc<'rpc>>`. Because this trait requires
 /// `'static`, pooled arena types used with [`BorrowedAlloc<T>`] must also be
-/// `'static`. Note that [`crate::DynScopedService::handles_path`] invokes
+/// `'static`. Note that [`crate::codegen::DynScopedService::handles_path`] invokes
 /// `<T as Service<F::Alloc<'static>>>::handles_path` without acquiring a lease.
 pub trait RequestAllocFamily: 'static {
     /// Request allocator type for one RPC lifetime `'rpc`.
@@ -55,7 +55,7 @@ impl RequestAllocFamily for Global {
 
 /// Supplies an exclusive per-RPC request allocator lease for each inbound RPC.
 ///
-/// The lease is held for the lifetime of a single [`crate::Service::call`]
+/// The lease is held for the lifetime of a single [`crate::codegen::Service::call`]
 /// future and dropped strictly after that future is dropped, ensuring all
 /// request and response messages allocated from the lease are gone before the
 /// underlying arena is reset or recycled.

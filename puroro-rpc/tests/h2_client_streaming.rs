@@ -3,11 +3,10 @@
 use ::allocator_api2::alloc::Global;
 use ::futures::StreamExt as _;
 use ::futures::stream;
+use ::puroro_rpc::codegen::{Service, invoke_client_streaming, invoke_unimplemented};
 use ::puroro_rpc::h2::{self, Channel};
-use ::puroro_rpc::{
-    ByteChunkStream, Code, Metadata, Request, Response, ResponseWriter, Server, Service, Status,
-    Streaming, invoke_client_streaming, invoke_unimplemented,
-};
+use ::puroro_rpc::transport::{ByteChunkStream, ResponseWriter};
+use ::puroro_rpc::{Code, Metadata, Request, Response, Server, Status, Streaming};
 use ::puroro_sample_generated::Point;
 use ::std::boxed::Box;
 use ::std::net::SocketAddr;

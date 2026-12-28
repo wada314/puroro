@@ -1,7 +1,7 @@
 //! In-task HTTP/2 multiplexing: accept, feed request bodies, poll open handlers.
 //!
 //! One long-lived bidi (or slow handler) does not freeze accept or sibling
-//! streams: request DATA is pushed into [`crate::ByteChunkStream`] channels
+//! streams: request DATA is pushed into [`crate::transport::ByteChunkStream`] channels
 //! while handler futures are polled on the same task.
 
 use super::error::Error;

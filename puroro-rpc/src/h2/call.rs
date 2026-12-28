@@ -5,12 +5,13 @@ use super::client::{classify_streaming_response, pipe_recv_to_chunks, read_unary
 use super::error::Error;
 use super::flow::send_data_when_capacity;
 use crate::byte_chunks::byte_chunk_channel;
-use crate::frame::{decode_frame, decode_frames, encode_frame};
+use crate::frame::{decode_frame, decode_message_payload, encode_frame};
 use crate::metadata::Metadata;
 use crate::request::Request;
 use crate::response::Response;
 use crate::status::{Code, Status};
-use crate::streaming::{BufferedStream, Streaming};
+use crate::streaming::Streaming;
+use crate::transport::CallOutcome;
 use ::bytes::Bytes;
 use ::core::fmt;
 use ::core::future::Future;
@@ -267,14 +268,7 @@ impl Channel {
             .exchange(path, request)
             .await
             .map_err(transport_status)?;
-        ensure_ok(&outcome)?;
-        let payload = decode_frame(&outcome.body)
-            .map_err(|e| Status::new(Code::Internal, format!("decode response frame: {e}")))?;
-        let mut message = Resp::new_in(response_alloc);
-        message
-            .merge_from(&mut &payload[..])
-            .map_err(|e| Status::new(Code::Internal, e.to_string()))?;
-        Ok(Response::from_parts(outcome.headers, message))
+        decode_unary_response(outcome, response_alloc)
     }
 
     /// Encode `request`, send one RPC, decode response frames as they arrive.
@@ -342,40 +336,6 @@ impl Channel {
             }
         };
         Ok(Response::from_parts(headers, streaming))
-    }
-
-    /// Buffered server-streaming helper for tests that want [`BufferedStream`].
-    pub async fn call_server_streaming_buffered<Req, Resp>(
-        &self,
-        path: &str,
-        request: Request<Req>,
-        response_alloc: Resp::Alloc,
-    ) -> Result<Response<BufferedStream<Resp>>, Status>
-    where
-        Req: Message,
-        Req::Alloc: Clone,
-        Resp: Message,
-        Resp::Alloc: Clone,
-    {
-        let outcome = self
-            .exchange(path, request)
-            .await
-            .map_err(transport_status)?;
-        ensure_ok(&outcome)?;
-        let frames = decode_frames(&outcome.body)
-            .map_err(|e| Status::new(Code::Internal, format!("decode response frames: {e}")))?;
-        let mut messages = Vec::with_capacity(frames.len());
-        for payload in frames {
-            let mut message = Resp::new_in(response_alloc.clone());
-            message
-                .merge_from(&mut &payload[..])
-                .map_err(|e| Status::new(Code::Internal, e.to_string()))?;
-            messages.push(message);
-        }
-        Ok(Response::from_parts(
-            outcome.headers,
-            BufferedStream::from_vec(messages),
-        ))
     }
 
     /// Client-streaming: send each request message, half-close, then decode one
@@ -462,15 +422,7 @@ impl Channel {
             }
         };
 
-        ensure_ok(&outcome)?;
-
-        let payload = decode_frame(&outcome.body)
-            .map_err(|e| Status::new(Code::Internal, format!("decode response frame: {e}")))?;
-        let mut message = Resp::new_in(response_alloc);
-        message
-            .merge_from(&mut &payload[..])
-            .map_err(|e| Status::new(Code::Internal, e.to_string()))?;
-        Ok(Response::from_parts(outcome.headers, message))
+        decode_unary_response(outcome, response_alloc)
     }
 
     /// Opens a bidirectional streaming RPC whose outbound request messages do
@@ -635,11 +587,7 @@ impl Channel {
         Ok(Response::from_parts(headers, streaming))
     }
 
-    async fn exchange<Req>(
-        &self,
-        path: &str,
-        request: Request<Req>,
-    ) -> Result<crate::CallOutcome, Error>
+    async fn exchange<Req>(&self, path: &str, request: Request<Req>) -> Result<CallOutcome, Error>
     where
         Req: Message,
         Req::Alloc: Clone,
@@ -658,6 +606,21 @@ fn encode_framed_message<M: Message>(message: &M) -> Bytes {
     Bytes::from(framed)
 }
 
+fn decode_unary_response<Resp>(
+    outcome: CallOutcome,
+    response_alloc: Resp::Alloc,
+) -> Result<Response<Resp>, Status>
+where
+    Resp: Message,
+    Resp::Alloc: Clone,
+{
+    ensure_ok(&outcome)?;
+    let payload = decode_frame(&outcome.body)
+        .map_err(|e| Status::new(Code::Internal, format!("decode response frame: {e}")))?;
+    let message = decode_message_payload(payload, response_alloc)?;
+    Ok(Response::from_parts(outcome.headers, message))
+}
+
 fn bidi_stream_closed_status() -> Status {
     Status::new(Code::Unavailable, "bidi request stream closed")
 }
@@ -666,7 +629,7 @@ fn transport_status(err: Error) -> Status {
     Status::new(Code::Unavailable, err.to_string())
 }
 
-fn ensure_ok(outcome: &crate::CallOutcome) -> Result<(), Status> {
+fn ensure_ok(outcome: &CallOutcome) -> Result<(), Status> {
     let status = outcome.grpc_status();
     if status.code() == Code::Ok {
         Ok(())

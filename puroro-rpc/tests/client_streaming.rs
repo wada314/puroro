@@ -7,10 +7,9 @@ use ::allocator_api2::alloc::{Allocator, Global};
 use ::bumpalo::Bump;
 use ::futures::StreamExt as _;
 use ::puroro::Message;
-use ::puroro_rpc::{
-    ByteChunkStream, Code, Metadata, Request, Response, ResponseWriter, Server, Service, Status,
-    Streaming, decode_frame, encode_frame, invoke_client_streaming, invoke_unimplemented,
-};
+use ::puroro_rpc::codegen::{Service, invoke_client_streaming, invoke_unimplemented};
+use ::puroro_rpc::transport::{ByteChunkStream, ResponseWriter, decode_frame, encode_frame};
+use ::puroro_rpc::{Code, Metadata, Request, Response, Server, Status, Streaming};
 use ::puroro_sample_generated::Point;
 use ::std::boxed::Box;
 use ::std::vec::Vec;
@@ -187,7 +186,7 @@ fn client_streaming_bump_request_global_response() {
 #[test]
 fn client_streaming_request_and_stream_alloc_bump() {
     use ::core::ptr;
-    use ::puroro_rpc::byte_chunk_channel;
+    use ::puroro_rpc::transport::byte_chunk_channel;
 
     struct PointSumSameAllocService;
 
@@ -268,7 +267,7 @@ fn client_streaming_request_and_stream_alloc_bump() {
 fn streaming_message_reads_frames_and_ends_after_error() {
     use ::bytes::Bytes;
     use ::futures_executor::block_on;
-    use ::puroro_rpc::byte_chunk_channel;
+    use ::puroro_rpc::transport::byte_chunk_channel;
 
     // Normal EOF with `&Bump` decoding and no `StreamExt` / pinning.
     let bump = Bump::new();

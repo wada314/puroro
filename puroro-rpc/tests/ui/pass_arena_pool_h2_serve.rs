@@ -2,8 +2,10 @@
 //! compiles with multi-threaded [`puroro_rpc::h2::serve`].
 
 use ::bumpalo::Bump;
+use ::puroro_rpc::codegen::Service;
 use ::puroro_rpc::h2::serve;
-use ::puroro_rpc::{ArenaPool, ByteChunkStream, Metadata, ResponseWriter, Server, Service, Status};
+use ::puroro_rpc::transport::{ByteChunkStream, ResponseWriter};
+use ::puroro_rpc::{ArenaPool, Metadata, Server, Status};
 use ::std::boxed::Box;
 use ::std::net::SocketAddr;
 

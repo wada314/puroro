@@ -7,11 +7,10 @@
 use ::allocator_api2::alloc::Global;
 use ::bytes::Bytes;
 use ::puroro::Message;
+use ::puroro_rpc::codegen::{Service, invoke_unary, invoke_unimplemented};
 use ::puroro_rpc::h2::{self, Channel};
-use ::puroro_rpc::{
-    ByteChunkStream, Code, Metadata, Request, Response, ResponseWriter, Server, Service, Status,
-    decode_frame, encode_frame, invoke_unary, invoke_unimplemented,
-};
+use ::puroro_rpc::transport::{ByteChunkStream, ResponseWriter, decode_frame, encode_frame};
+use ::puroro_rpc::{Code, Metadata, Request, Response, Server, Status};
 use ::puroro_sample_generated::Point;
 use ::std::boxed::Box;
 use ::std::net::SocketAddr;

@@ -103,8 +103,9 @@ pub(super) fn render_rpc_service_items(
 
     if build_server {
         let trait_doc_head = format!("Generated service trait for `{service_ident}`.");
-        let server_doc_head =
-            format!("Router that implements [`::puroro_rpc::Service`] for `{service_ident}`.");
+        let server_doc_head = format!(
+            "Router that implements [`::puroro_rpc::codegen::Service`] for `{service_ident}`."
+        );
         let server_doc_aresp = format!(
             "`AResp` is carried on the wrapper so `T: {service_ident}<AReq, AResp>` \
              keeps `AReq` and `AResp` independent without an unconstrained \
@@ -126,7 +127,7 @@ pub(super) fn render_rpc_service_items(
                 quote! { _request_alloc },
                 quote! { _metadata },
                 quote! { _chunks },
-                quote! { ::puroro_rpc::invoke_unimplemented(path, writer).await },
+                quote! { ::puroro_rpc::codegen::invoke_unimplemented(path, writer).await },
             )
         } else {
             (
@@ -138,7 +139,7 @@ pub(super) fn render_rpc_service_items(
                 quote! {
                     match path {
                         #(#call_arms)*
-                        _ => ::puroro_rpc::invoke_unimplemented(path, writer).await,
+                        _ => ::puroro_rpc::codegen::invoke_unimplemented(path, writer).await,
                     }
                 },
             )
@@ -213,7 +214,7 @@ pub(super) fn render_rpc_service_items(
                     }
                 }
 
-                impl<AReq, AResp, T> ::puroro_rpc::Service<AReq> for #server_ident <T, AResp>
+                impl<AReq, AResp, T> ::puroro_rpc::codegen::Service<AReq> for #server_ident <T, AResp>
                 where
                     AReq: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
                     AResp: ::allocator_api2::alloc::Allocator + ::core::clone::Clone,
@@ -228,8 +229,8 @@ pub(super) fn render_rpc_service_items(
                         path: &'a str,
                         #req_alloc_param: AReq,
                         #metadata_param: ::puroro_rpc::Metadata,
-                        #chunks_param: ::puroro_rpc::ByteChunkStream,
-                        writer: ::std::boxed::Box<dyn ::puroro_rpc::ResponseWriter + 'a>,
+                        #chunks_param: ::puroro_rpc::transport::ByteChunkStream,
+                        writer: ::std::boxed::Box<dyn ::puroro_rpc::transport::ResponseWriter + 'a>,
                     ) -> ::core::result::Result<(), ::puroro_rpc::Status>
                     where
                         AReq: 'a,
@@ -357,7 +358,7 @@ fn push_method(
             }
             if let Some(call_arms) = call_arms {
                 call_arms.push(quote! {
-                    #grpc_path => ::puroro_rpc::invoke_server_streaming(
+                    #grpc_path => ::puroro_rpc::codegen::invoke_server_streaming(
                         request_alloc,
                         metadata,
                         chunks,
@@ -407,7 +408,7 @@ fn push_method(
             }
             if let Some(call_arms) = call_arms {
                 call_arms.push(quote! {
-                    #grpc_path => ::puroro_rpc::invoke_client_streaming(
+                    #grpc_path => ::puroro_rpc::codegen::invoke_client_streaming(
                         request_alloc,
                         metadata,
                         chunks,
@@ -467,7 +468,7 @@ fn push_method(
             }
             if let Some(call_arms) = call_arms {
                 call_arms.push(quote! {
-                    #grpc_path => ::puroro_rpc::invoke_bidi(
+                    #grpc_path => ::puroro_rpc::codegen::invoke_bidi(
                         request_alloc,
                         metadata,
                         chunks,
@@ -525,7 +526,7 @@ fn push_method(
             }
             if let Some(call_arms) = call_arms {
                 call_arms.push(quote! {
-                    #grpc_path => ::puroro_rpc::invoke_unary(
+                    #grpc_path => ::puroro_rpc::codegen::invoke_unary(
                         request_alloc,
                         metadata,
                         chunks,
@@ -1036,6 +1037,67 @@ mod tests {
             assert!(
                 method_str.contains("request : :: puroro_rpc :: Request < ReqStream >"),
                 "{name} should keep Request<ReqStream>: {method_str}"
+            );
+        }
+    }
+
+    #[test]
+    fn server_emits_codegen_and_transport_submodule_paths() {
+        let req_fqn = ProtoFqn::parse(".example.Req");
+        let resp_fqn = ProtoFqn::parse(".example.Resp");
+        let file = ProtoFile {
+            messages: vec![desc::message("Req"), desc::message("Resp")],
+            services: vec![desc::service(
+                "Echo",
+                vec![
+                    desc::method("Ping", req_fqn.clone(), resp_fqn.clone()),
+                    MethodDesc {
+                        server_streaming: true,
+                        ..desc::method("Watch", req_fqn.clone(), resp_fqn.clone())
+                    },
+                    MethodDesc {
+                        client_streaming: true,
+                        ..desc::method("Upload", req_fqn.clone(), resp_fqn.clone())
+                    },
+                    MethodDesc {
+                        client_streaming: true,
+                        server_streaming: true,
+                        ..desc::method("Chat", req_fqn, resp_fqn)
+                    },
+                ],
+            )],
+            ..desc::proto_file("echo.proto", "example")
+        };
+        let arena = Arena::new();
+        let set = resolve(&arena, &[file]).unwrap();
+        let svc = set.files().next().unwrap().services().next().unwrap();
+        let (items, _) = render_rpc_service_items(svc, "example", false, true).unwrap();
+        let server_tokens = quote!(#(#items)*).to_string();
+
+        for expected in [
+            ":: puroro_rpc :: codegen :: Service",
+            ":: puroro_rpc :: codegen :: invoke_unary",
+            ":: puroro_rpc :: codegen :: invoke_server_streaming",
+            ":: puroro_rpc :: codegen :: invoke_client_streaming",
+            ":: puroro_rpc :: codegen :: invoke_bidi",
+            ":: puroro_rpc :: codegen :: invoke_unimplemented",
+            ":: puroro_rpc :: transport :: ByteChunkStream",
+            ":: puroro_rpc :: transport :: ResponseWriter",
+        ] {
+            assert!(
+                server_tokens.contains(expected),
+                "missing expected path `{expected}` in:\n{server_tokens}"
+            );
+        }
+        for stale in [
+            ":: puroro_rpc :: Service",
+            ":: puroro_rpc :: invoke_",
+            ":: puroro_rpc :: ByteChunkStream",
+            ":: puroro_rpc :: ResponseWriter",
+        ] {
+            assert!(
+                !server_tokens.contains(stale),
+                "found stale root path `{stale}` in:\n{server_tokens}"
             );
         }
     }

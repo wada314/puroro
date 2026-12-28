@@ -24,10 +24,8 @@ mod rpc_server_only {
     };
     use crate::grpc_rpc_server_only::rpcserveronly::{CalcReply, Calculator, CalculatorServer};
     use ::futures::stream;
-    use ::puroro_rpc::{
-        Code, Metadata, Request, Response, Server, Status, Stream, Streaming, decode_frame,
-        decode_frames, encode_frame,
-    };
+    use ::puroro_rpc::transport::{decode_frame, decode_frames, encode_frame};
+    use ::puroro_rpc::{Code, Metadata, Request, Response, Server, Status, Stream, Streaming};
     use ::std::fs;
     use ::std::path::PathBuf;
     use ::std::vec::Vec;

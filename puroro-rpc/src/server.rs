@@ -5,13 +5,11 @@ use crate::byte_chunks::{ByteChunkStream, byte_chunk_channel};
 use crate::frame::DEFAULT_MAX_DECODING_MESSAGE_SIZE;
 use crate::grpc_write::{self, ResponseWriteFuture, ResponseWriter};
 use crate::metadata::Metadata;
-use crate::outcome_write::OutcomeWriter;
 use crate::service::{
     DispatchService, DynScopedService, DynService, Service, invoke_unimplemented,
 };
 use crate::status::Status;
-use crate::transport::BufferedIncoming;
-use crate::unary::CallOutcome;
+use crate::transport::{BufferedIncoming, CallOutcome, OutcomeWriter};
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bytes::Bytes;
 use ::core::fmt;

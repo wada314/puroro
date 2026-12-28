@@ -266,6 +266,29 @@ pointing `puroro` and `puroro-rt` at the same git repo (pinning a `rev` or
 add `[patch."https://github.com/wada314/puroro"]` for `puroro-rpc` so it does
 not pull a second copy of `puroro`. Unary, server-streaming, client-streaming,
 and bidi are emitted.
+
+`puroro-rpc` public module layout:
+
+- **Crate root (`puroro_rpc::*`)** — application-facing types (`Request`,
+  `Response`, `Status`, `Code`, `Metadata`, `InvalidMetadata`, `Streaming`,
+  `Stream`, `Server`, `ServerBuilder`, `ServerRouter`,
+  `DEFAULT_MAX_DECODING_MESSAGE_SIZE`, and per-RPC arena pools
+  `RequestAllocProvider`, `RequestAllocFamily`, `BorrowedAlloc`,
+  `LocalArenaPool`, `LocalArenaLease`, `ArenaPool`, `ArenaLease`,
+  `DEFAULT_MAX_RETAINED_ARENAS`).
+- **`puroro_rpc::h2`** (Cargo feature `h2`) — HTTP/2 server/client adapter
+  (`serve`, `serve_with_shutdown`, `serve_listener`,
+  `serve_listener_with_shutdown`, `serve_io`, `serve_connection`, `Channel`,
+  `BidiSender`, `BidiResponse`, `TryIntoUri`, `Uri`, `Error`).
+- **`puroro_rpc::codegen`** — generated-code and router dispatch plumbing
+  (`Service`, `DynService`, `DynScopedService`, `DispatchService`, `invoke_*`,
+  `RequestBody`).
+- **`puroro_rpc::transport`** — custom-transport, buffered mock, and gRPC
+  wire-framing helpers (`ResponseWriter`, `ResponseWriteFuture`,
+  `ByteChunkSender`, `ByteChunkStream`, `byte_chunk_channel`,
+  `BufferedIncoming`, `CallOutcome`, `encode_frame`, `try_encode_frame`,
+  `decode_frame`, `decode_frames`, `FrameError`).
+
 Design notes:
 [`.cursor/plans/puroro-rpc.md`](.cursor/plans/puroro-rpc.md).
 
