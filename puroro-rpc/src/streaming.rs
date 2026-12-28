@@ -100,17 +100,125 @@ where
 
     /// Checks that no further frame follows on this stream without allocating
     /// or decoding `M`. Still enforces compression and size limits on a
-    /// subsequent frame and rejects truncated trailing bytes with
+    /// subsequent frame, drains its payload without buffering it into
+    /// `self.buf`, and rejects truncated trailing bytes with
     /// [`Code::Internal`].
     async fn reject_extra_frame(&mut self, call_kind: &str) -> Result<(), Status> {
-        match poll_fn(|cx| self.poll_next_frame_inner(cx)).await {
+        match poll_fn(|cx| self.poll_next_header_inner(cx)).await {
             None => Ok(()),
             Some(Err(status)) => Err(status),
-            Some(Ok(_frame)) => Err(Status::new(
-                Code::Unimplemented,
-                format!("{call_kind} call received more than one request message"),
-            )),
+            Some(Ok(payload_len)) => {
+                self.drain_extra_payload(payload_len).await?;
+                Err(Status::new(
+                    Code::Unimplemented,
+                    format!("{call_kind} call received more than one request message"),
+                ))
+            }
         }
+    }
+
+    fn poll_next_header_inner(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<usize, Status>>> {
+        if self.done {
+            return Poll::Ready(None);
+        }
+        loop {
+            if !self.buf.is_empty() {
+                match self.inspect_header() {
+                    Ok(Some(total)) => {
+                        let _ = self.buf.split_to(HEADER_LEN);
+                        return Poll::Ready(Some(Ok(total - HEADER_LEN)));
+                    }
+                    Ok(None) if !self.pending.is_empty() => {
+                        let need = HEADER_LEN - self.buf.len();
+                        self.take_pending_into_buf(need);
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(status) => {
+                        self.done = true;
+                        self.pending = Bytes::new();
+                        return Poll::Ready(Some(Err(status)));
+                    }
+                }
+            } else if !self.pending.is_empty() {
+                self.take_pending_into_buf(HEADER_LEN);
+                continue;
+            }
+
+            match Pin::new(&mut self.chunks).poll_next(cx) {
+                Poll::Ready(Some(Ok(chunk))) => {
+                    if !chunk.is_empty() {
+                        self.pending = chunk;
+                    }
+                }
+                Poll::Ready(Some(Err(status))) => {
+                    self.done = true;
+                    self.pending = Bytes::new();
+                    return Poll::Ready(Some(Err(status)));
+                }
+                Poll::Ready(None) => {
+                    self.done = true;
+                    if self.buf.is_empty() {
+                        return Poll::Ready(None);
+                    }
+                    return Poll::Ready(Some(Err(Status::new(
+                        Code::Internal,
+                        "truncated gRPC frame at end of stream",
+                    ))));
+                }
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+
+    async fn drain_extra_payload(&mut self, mut remaining: usize) -> Result<(), Status> {
+        if !self.buf.is_empty() {
+            let take = remaining.min(self.buf.len());
+            let _ = self.buf.split_to(take);
+            remaining -= take;
+        }
+        while remaining > 0 {
+            if !self.pending.is_empty() {
+                let take = remaining.min(self.pending.len());
+                if take >= self.pending.len() {
+                    // Drop the chunk owner immediately to release h2 flow-control capacity.
+                    self.pending = Bytes::new();
+                } else {
+                    let _ = self.pending.split_to(take);
+                }
+                remaining -= take;
+                continue;
+            }
+            match poll_fn(|cx| Pin::new(&mut self.chunks).poll_next(cx)).await {
+                Some(Ok(chunk)) => {
+                    if !chunk.is_empty() {
+                        self.pending = chunk;
+                    }
+                }
+                Some(Err(status)) => {
+                    self.done = true;
+                    self.pending = Bytes::new();
+                    self.buf.clear();
+                    return Err(status);
+                }
+                None => {
+                    self.done = true;
+                    self.pending = Bytes::new();
+                    self.buf.clear();
+                    return Err(Status::new(
+                        Code::Internal,
+                        "truncated gRPC frame at end of stream",
+                    ));
+                }
+            }
+        }
+        self.done = true;
+        self.pending = Bytes::new();
+        self.buf.clear();
+        Ok(())
     }
 
     fn take_pending_into_buf(&mut self, max: usize) {
@@ -452,7 +560,7 @@ mod tests {
         Streaming, drive_bidi, drive_client_streaming, drive_server_streaming, drive_unary,
     };
     use crate::byte_chunks::{ByteChunkStream, byte_chunk_channel};
-    use crate::frame::{decode_frame, encode_frame};
+    use crate::frame::{HEADER_LEN, decode_frame, encode_frame};
     use crate::grpc_write::{self, ResponseWriteFuture, ResponseWriter};
     use crate::metadata::Metadata;
     use crate::response::Response;
@@ -930,5 +1038,55 @@ mod tests {
         );
         drop(tx);
         drop(stream);
+    }
+
+    #[test]
+    fn reject_extra_frame_drains_large_payload_without_buffering() {
+        const EXTRA_PAYLOAD_LEN: usize = 64 * 1024;
+        let frame1 = frame_msg(&Point::new());
+        let (tx, chunks) = byte_chunk_channel();
+        tx.send_chunk(Bytes::from(frame1)).expect("frame 1");
+
+        let mut header2 = Vec::with_capacity(HEADER_LEN + 16);
+        header2.push(0_u8);
+        header2.extend_from_slice(&(EXTRA_PAYLOAD_LEN as u32).to_be_bytes());
+        header2.extend_from_slice(&[0xaa; 16]);
+        tx.send_chunk(Bytes::from(header2))
+            .expect("frame 2 header + head");
+
+        let mut remaining = EXTRA_PAYLOAD_LEN - 16;
+        while remaining > 0 {
+            let chunk_len = remaining.min(4096);
+            tx.send_chunk(Bytes::from(vec![0xbb; chunk_len]))
+                .expect("frame 2 chunk");
+            remaining -= chunk_len;
+        }
+        tx.close();
+
+        let mut stream = Streaming::<Point<Global>>::new(chunks, Global);
+        let first = block_on(stream.message())
+            .expect("status ok")
+            .expect("first");
+        assert_eq!(first.x(), 0);
+        let buf_len_after_first = stream.buf.len();
+        let buf_cap_after_first = stream.buf.capacity();
+
+        let err = block_on(stream.reject_extra_frame("unary"))
+            .expect_err("second frame should return Unimplemented");
+        assert_eq!(err.code(), Code::Unimplemented);
+        assert_eq!(buf_len_after_first, 0);
+        assert!(
+            stream.buf.len() <= HEADER_LEN,
+            "buf retained extra payload: len={}",
+            stream.buf.len()
+        );
+        assert_eq!(
+            stream.buf.capacity(),
+            buf_cap_after_first,
+            "reject_extra_frame grew buf capacity to buffer extra payload"
+        );
+        assert!(stream.pending.is_empty());
+        assert!(stream.done);
+        assert!(block_on(stream.message()).expect("after error").is_none());
     }
 }

@@ -1,5 +1,6 @@
 //! [`ResponseWriter`] adapter over `h2` [`SendResponse`] / [`SendStream`].
 
+use super::GRPC_CONTENT_TYPE;
 use super::flow::send_data_when_capacity;
 use crate::frame::encode_payload_frame;
 use crate::grpc_write::{self, ResponseWriteFuture, ResponseWriter};
@@ -10,8 +11,6 @@ use ::h2::SendStream;
 use ::h2::server::SendResponse;
 use ::http::{Response, header};
 use ::std::boxed::Box;
-
-const GRPC_CONTENT_TYPE: &str = "application/grpc";
 
 /// Queues gRPC response headers / DATA / trailers on one HTTP/2 stream.
 pub(super) struct H2GrpcWriter {

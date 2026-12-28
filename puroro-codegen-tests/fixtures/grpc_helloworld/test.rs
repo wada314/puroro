@@ -727,6 +727,278 @@ mod rpc_stubs {
 
         ::tokio::join!(server_task, client_task);
     }
+
+    #[cfg(feature = "rpc-h2")]
+    #[derive(Clone, Debug)]
+    struct ArenaGreeter;
+
+    #[cfg(feature = "rpc-h2")]
+    impl<'a> Greeter<&'a ::bumpalo::Bump> for ArenaGreeter {
+        async fn say_hello(
+            &self,
+            request: Request<HelloRequest<&'a ::bumpalo::Bump>>,
+        ) -> Result<Response<HelloReply<&'a ::bumpalo::Bump>>, Status> {
+            let alloc = request.alloc();
+            let mut reply = HelloReply::new_in(alloc);
+            reply.message_mut().push_str("Arena ");
+            reply.message_mut().push_str(request.body().name());
+            Ok(Response::new(reply))
+        }
+
+        async fn cancel(
+            &self,
+            _request: Request<HelloRequest<&'a ::bumpalo::Bump>>,
+        ) -> Result<Response<HelloReply<&'a ::bumpalo::Bump>>, Status> {
+            Err(Status::new(Code::Cancelled, "arena cancelled"))
+        }
+
+        async fn say_hello_stream(
+            &self,
+            request: Request<HelloRequest<&'a ::bumpalo::Bump>>,
+        ) -> Result<
+            Response<impl Stream<Item = Result<HelloReply<&'a ::bumpalo::Bump>, Status>>>,
+            Status,
+        > {
+            let alloc = request.alloc();
+            let name = request.into_body().name().to_owned();
+            let items: Vec<_> = (1..=2)
+                .map(|i| {
+                    let mut reply = HelloReply::new_in(alloc);
+                    reply
+                        .message_mut()
+                        .push_str(&format!("Arena {name} #{i}"));
+                    Ok(reply)
+                })
+                .collect();
+            Ok(Response::new(stream::iter(items)))
+        }
+
+        async fn say_hello_client_stream(
+            &self,
+            request: Request<Streaming<HelloRequest<&'a ::bumpalo::Bump>>>,
+        ) -> Result<Response<HelloReply<&'a ::bumpalo::Bump>>, Status> {
+            let alloc = request.alloc();
+            let mut inbound = request.into_body();
+            let mut names = Vec::new();
+            while let Some(msg) = inbound.message().await? {
+                names.push(msg.name().to_owned());
+            }
+            let mut reply = HelloReply::new_in(alloc);
+            reply
+                .message_mut()
+                .push_str(&format!("Arena {}", names.join(", ")));
+            Ok(Response::new(reply))
+        }
+
+        async fn chat(
+            &self,
+            request: Request<Streaming<HelloRequest<&'a ::bumpalo::Bump>>>,
+        ) -> Result<
+            Response<impl Stream<Item = Result<HelloReply<&'a ::bumpalo::Bump>, Status>>>,
+            Status,
+        > {
+            let alloc = request.alloc();
+            let inbound = request.into_body();
+            let out = stream::unfold(inbound, move |mut inbound| async move {
+                match inbound.next().await {
+                    Some(Ok(msg)) => {
+                        let mut reply = HelloReply::new_in(alloc);
+                        reply.message_mut().push_str("arena-echo:");
+                        reply.message_mut().push_str(msg.name());
+                        Some((Ok(reply), inbound))
+                    }
+                    Some(Err(status)) => Some((Err(status), inbound)),
+                    None => None,
+                }
+            });
+            Ok(Response::new(out))
+        }
+    }
+
+    #[cfg(feature = "rpc-h2")]
+    #[::tokio::test(flavor = "current_thread")]
+    async fn generated_server_with_request_alloc_local_arena_pool_and_open_chat() {
+        use ::bumpalo::Bump;
+        use ::puroro_rpc::LocalArenaPool;
+        use ::std::cell::Cell;
+        use ::std::rc::Rc;
+        use ::tokio::io::duplex;
+        use ::tokio::sync::oneshot;
+        use ::tokio::task::{self, LocalSet};
+
+        let local = LocalSet::new();
+        local
+            .run_until(async {
+                let (server_io, client_io) = duplex(64 * 1024);
+                let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+                let resets = Rc::new(Cell::new(0_usize));
+                let resets_c = Rc::clone(&resets);
+                let pool = Rc::new(LocalArenaPool::new(Bump::new, move |b: &mut Bump| {
+                    resets_c.set(resets_c.get() + 1);
+                    b.reset();
+                }));
+                let pool_check = Rc::clone(&pool);
+
+                let server = Server::builder()
+                    .local()
+                    .request_allocator_provider(pool)
+                    .add_service(GreeterServer::with_request_alloc(ArenaGreeter))
+                    .build();
+
+                let serve_task = task::spawn_local(async move {
+                    h2::serve_io_with_shutdown(&server, server_io, async move {
+                        let _ = shutdown_rx.await;
+                    })
+                    .await
+                    .expect("serve_io_with_shutdown");
+                });
+
+                let channel = Channel::from_io(client_io)
+                    .await
+                    .expect("Channel::from_io");
+                let client = GreeterClient::new(channel);
+                let mut req_bump = Bump::new();
+                let resp_bump = Bump::new();
+
+                // Unary
+                let mut req = HelloRequest::new_in(&req_bump);
+                req.name_mut().push_str("unary");
+                let reply = client
+                    .say_hello(req, &resp_bump)
+                    .await
+                    .expect("say_hello")
+                    .into_body();
+                assert_eq!(reply.message(), "Arena unary");
+                drop(reply);
+                req_bump.reset();
+
+                // Server-streaming
+                let mut sreq = HelloRequest::new_in(&req_bump);
+                sreq.name_mut().push_str("ss");
+                let mut ss = client
+                    .say_hello_stream(sreq, &resp_bump)
+                    .await
+                    .expect("say_hello_stream")
+                    .into_body();
+                assert_eq!(ss.next().await.unwrap().unwrap().message(), "Arena ss #1");
+                assert_eq!(ss.next().await.unwrap().unwrap().message(), "Arena ss #2");
+                assert!(ss.next().await.is_none());
+                drop(ss);
+                req_bump.reset();
+
+                // Client-streaming
+                let mut cs_a = HelloRequest::new_in(&req_bump);
+                cs_a.name_mut().push_str("a");
+                let mut cs_b = HelloRequest::new_in(&req_bump);
+                cs_b.name_mut().push_str("b");
+                let cs_reply = client
+                    .say_hello_client_stream(
+                        Request::new(stream::iter(vec![Ok(cs_a), Ok(cs_b)])),
+                        &resp_bump,
+                    )
+                    .await
+                    .expect("say_hello_client_stream")
+                    .into_body();
+                assert_eq!(cs_reply.message(), "Arena a, b");
+                drop(cs_reply);
+                req_bump.reset();
+
+                // Typed `!Send` bidi helper with arena reset between sends
+                let (mut tx, resp) = client
+                    .open_chat(Metadata::new(), &resp_bump)
+                    .await
+                    .expect("open_chat");
+                let mut first = HelloRequest::new_in(&req_bump);
+                first.name_mut().push_str("ping-1");
+                tx.send(&first).await.expect("send 1");
+                drop(first);
+                req_bump.reset();
+
+                let mut inbound = resp.response().await.expect("chat headers").into_body();
+                assert_eq!(
+                    inbound.next().await.unwrap().unwrap().message(),
+                    "arena-echo:ping-1"
+                );
+
+                let mut second = HelloRequest::new_in(&req_bump);
+                second.name_mut().push_str("ping-2");
+                tx.send(&second).await.expect("send 2");
+                drop(second);
+                req_bump.reset();
+                assert_eq!(
+                    inbound.next().await.unwrap().unwrap().message(),
+                    "arena-echo:ping-2"
+                );
+
+                tx.close().await.expect("close");
+                assert!(inbound.next().await.is_none());
+                drop(inbound);
+                drop(client);
+
+                let _ = shutdown_tx.send(());
+                serve_task.await.expect("serve join");
+                assert_eq!(resets.get(), 4);
+                assert_eq!(pool_check.idle_len(), 1);
+            })
+            .await;
+    }
+
+    #[cfg(feature = "rpc-h2")]
+    #[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn generated_server_with_request_alloc_arena_pool_multithread() {
+        use ::bumpalo::Bump;
+        use ::puroro_rpc::ArenaPool;
+        use ::std::sync::Arc;
+        use ::std::sync::atomic::{AtomicUsize, Ordering};
+        use ::tokio::sync::oneshot;
+
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        let resets = Arc::new(AtomicUsize::new(0));
+        let resets_c = Arc::clone(&resets);
+        let pool = Arc::new(ArenaPool::new(Bump::new, move |b: &mut Bump| {
+            resets_c.fetch_add(1, Ordering::Release);
+            b.reset();
+        }));
+        let pool_check = Arc::clone(&pool);
+
+        let server = Server::builder()
+            .request_allocator_provider(pool)
+            .add_service(GreeterServer::with_request_alloc(ArenaGreeter))
+            .build();
+
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let serve_task = ::tokio::spawn(h2::serve_listener_with_shutdown(
+            server,
+            listener,
+            async move {
+                let _ = shutdown_rx.await;
+            },
+        ));
+
+        let client = GreeterClient::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let mut req = HelloRequest::new();
+        req.name_mut().push_str("mt-pool");
+        let reply = client
+            .say_hello(req, Global)
+            .await
+            .expect("say_hello")
+            .into_body();
+        assert_eq!(reply.message(), "Arena mt-pool");
+        drop(client);
+
+        let _ = shutdown_tx.send(());
+        serve_task
+            .await
+            .expect("serve join")
+            .expect("serve_listener_with_shutdown");
+        assert!(resets.load(Ordering::Acquire) >= 1);
+        assert_eq!(pool_check.idle_len(), 1);
+    }
 }
 
 #[cfg(feature = "tonic")]

@@ -19,7 +19,7 @@ use ::puroro_rpc::h2::{self, Channel};
 use ::puroro_rpc::transport::{
     ByteChunkStream, ResponseWriter, decode_frame, decode_frames, encode_frame,
 };
-use ::puroro_rpc::{ArenaPool, Metadata, Request, Response, Server, Status};
+use ::puroro_rpc::{ArenaPool, LocalArenaPool, Metadata, Request, Response, Server, Status};
 use ::puroro_sample_generated::Task;
 use ::std::boxed::Box;
 use ::std::io::ErrorKind;
@@ -836,4 +836,106 @@ async fn serve_listener_with_shutdown_abort_during_drain_cancels_workers() {
 
     call_task.abort();
     let _ = call_task.await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn serve_io_with_shutdown_local_arena_pool_and_channel_from_io() {
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let (server_io, client_io) = duplex(64 * 1024);
+            let (entered_tx, entered_rx) = oneshot::channel();
+            let (release_tx, release_rx) = oneshot::channel();
+            let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+
+            let inits = Rc::new(Cell::new(0_usize));
+            let resets = Rc::new(Cell::new(0_usize));
+            let inits_c = Rc::clone(&inits);
+            let resets_c = Rc::clone(&resets);
+            let pool = Rc::new(LocalArenaPool::new(
+                move || {
+                    inits_c.set(inits_c.get() + 1);
+                    Bump::new()
+                },
+                move |b: &mut Bump| {
+                    resets_c.set(resets_c.get() + 1);
+                    b.reset();
+                },
+            ));
+            let pool_check = Rc::clone(&pool);
+
+            let server = Server::builder()
+                .local()
+                .request_allocator_provider(pool)
+                .add_service(ArenaPoolService {
+                    entered: Mutex::new(Some(entered_tx)),
+                    release: Mutex::new(Some(release_rx)),
+                })
+                .build();
+
+            let serve_task = task::spawn_local(async move {
+                h2::serve_io_with_shutdown(&server, server_io, async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+            });
+
+            let channel = Channel::from_io(client_io).await.expect("Channel::from_io");
+            let inflight_channel = channel.clone();
+            let inflight = task::spawn_local(async move {
+                inflight_channel
+                    .call_unary::<Task<Global>, Task<Global>>(
+                        GATED_PATH,
+                        Request::new(make_task(Global, "local", "graceful")),
+                        Global,
+                    )
+                    .await
+            });
+
+            timeout(Duration::from_secs(5), entered_rx)
+                .await
+                .expect("entered timeout")
+                .expect("entered");
+
+            shutdown_tx.send(()).expect("shutdown");
+            sleep(Duration::from_millis(20)).await;
+            assert!(
+                !serve_task.is_finished(),
+                "serve_io_with_shutdown exited before in-flight RPC completed"
+            );
+
+            // Wait for GOAWAY to reach the client so new streams are rejected,
+            // while the in-flight RPC finishes draining.
+            release_tx.send(()).expect("release");
+            let reply = timeout(Duration::from_secs(5), inflight)
+                .await
+                .expect("inflight timeout")
+                .expect("inflight join")
+                .expect("inflight ok")
+                .into_body();
+            assert_eq!(reply.owner_id().get(), "local");
+            assert_eq!(reply.title().get(), "graceful");
+
+            timeout(Duration::from_secs(5), serve_task)
+                .await
+                .expect("serve_io_with_shutdown drain timeout")
+                .expect("serve task join")
+                .expect("serve_io_with_shutdown ok");
+
+            // After graceful shutdown finishes, new RPCs on the channel fail.
+            let after_err = channel
+                .call_unary::<Task<Global>, Task<Global>>(
+                    ECHO_PATH,
+                    Request::new(make_task(Global, "after", "rejected")),
+                    Global,
+                )
+                .await
+                .expect_err("expected post-shutdown RPC failure");
+            assert!(!after_err.is_ok());
+
+            assert_eq!(inits.get(), 1);
+            assert_eq!(resets.get(), 1);
+            assert_eq!(pool_check.idle_len(), 1);
+        })
+        .await;
 }

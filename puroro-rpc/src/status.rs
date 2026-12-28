@@ -48,6 +48,28 @@ impl Code {
     pub fn to_i32(self) -> i32 {
         self as i32
     }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "0",
+            Self::Cancelled => "1",
+            Self::Unknown => "2",
+            Self::InvalidArgument => "3",
+            Self::DeadlineExceeded => "4",
+            Self::NotFound => "5",
+            Self::AlreadyExists => "6",
+            Self::PermissionDenied => "7",
+            Self::ResourceExhausted => "8",
+            Self::FailedPrecondition => "9",
+            Self::Aborted => "10",
+            Self::OutOfRange => "11",
+            Self::Unimplemented => "12",
+            Self::Internal => "13",
+            Self::Unavailable => "14",
+            Self::DataLoss => "15",
+            Self::Unauthenticated => "16",
+        }
+    }
 }
 
 /// A gRPC status carried primarily in HTTP trailers (`grpc-status` /
@@ -241,8 +263,7 @@ pub(crate) fn status_from_header_map(headers: &HeaderMap) -> Option<Status> {
 
 pub(crate) fn status_trailers(status: &Status) -> Metadata {
     let mut trailers = Metadata::new();
-    let code = HeaderValue::from_str(&status.code().to_i32().to_string())
-        .unwrap_or_else(|_| HeaderValue::from_static("2"));
+    let code = HeaderValue::from_static(status.code().as_str());
     trailers.insert(HeaderName::from_static("grpc-status"), code);
     if !status.message().is_empty() {
         trailers.insert(
@@ -454,5 +475,20 @@ mod tests {
         headers.insert("grpc-message", HeaderValue::from_static("line1%0aline2"));
         let parsed = status_from_header_map(&headers).expect("parsed");
         assert_eq!(parsed, Status::new(Code::InvalidArgument, "line1\nline2"));
+    }
+
+    #[test]
+    fn status_trailers_round_trips_all_canonical_codes() {
+        for raw in 0..=MAX_CANONICAL_CODE {
+            let code = Code::try_from(raw).expect("canonical gRPC code");
+            let status = Status::new(code, "msg");
+            let trailers = status_trailers(&status);
+            assert_eq!(
+                trailers.get("grpc-status").and_then(|v| v.to_str().ok()),
+                Some(code.as_str())
+            );
+            let decoded = status_from_header_map(trailers.as_header_map()).expect("decoded");
+            assert_eq!(decoded, status);
+        }
     }
 }

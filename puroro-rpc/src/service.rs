@@ -11,11 +11,82 @@ use crate::streaming::{
     Streaming, drive_bidi, drive_client_streaming, drive_server_streaming, drive_unary,
 };
 use ::allocator_api2::alloc::Allocator;
+use ::core::fmt;
 use ::core::future::Future;
+use ::core::marker::PhantomData;
 use ::core::pin::Pin;
 use ::futures_core::Stream;
 use ::puroro::Message;
 use ::std::boxed::Box;
+
+mod response_alloc_sealed {
+    pub trait Sealed {}
+}
+
+/// Marker selecting each RPC's request allocator (`AReq`) as the response
+/// allocator (`AResp = AReq`) on generated `{Service}Server` wrappers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SameAsRequest;
+
+impl response_alloc_sealed::Sealed for SameAsRequest {}
+
+/// Marker selecting a fixed response allocator `A` independent of each RPC's
+/// request allocator (`AReq`) on generated `{Service}Server` wrappers.
+pub struct FixedAlloc<A>(PhantomData<fn() -> A>);
+
+impl<A> Clone for FixedAlloc<A> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<A> Copy for FixedAlloc<A> {}
+
+impl<A> Default for FixedAlloc<A> {
+    fn default() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<A> PartialEq for FixedAlloc<A> {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl<A> Eq for FixedAlloc<A> {}
+
+impl<A> fmt::Debug for FixedAlloc<A> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FixedAlloc").finish()
+    }
+}
+
+impl<A> response_alloc_sealed::Sealed for FixedAlloc<A> {}
+
+/// Resolves the response allocator type for a generated `{Service}Server`
+/// wrapper given the current RPC's request allocator `AReq`.
+///
+/// Sealed so generated wrappers support both a fixed response allocator
+/// ([`FixedAlloc`]) and per-RPC arena reuse ([`SameAsRequest`]) under
+/// [`ArenaPool`](crate::ArenaPool) / [`LocalArenaPool`](crate::LocalArenaPool).
+pub trait ResponseAlloc<AReq>: response_alloc_sealed::Sealed {
+    type Alloc: Allocator + Clone;
+}
+
+impl<AReq> ResponseAlloc<AReq> for SameAsRequest
+where
+    AReq: Allocator + Clone,
+{
+    type Alloc = AReq;
+}
+
+impl<AReq, A> ResponseAlloc<AReq> for FixedAlloc<A>
+where
+    A: Allocator + Clone,
+{
+    type Alloc = A;
+}
 
 /// gRPC service that routes calls by `:path`.
 ///

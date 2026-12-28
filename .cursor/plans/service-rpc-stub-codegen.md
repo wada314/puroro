@@ -3,8 +3,8 @@
 Plan for generating gRPC client/server stubs from `service` / `rpc` definitions,
 wired to the existing `puroro::tonic::PuroroCodec` bridge.
 
-Status: shipped (v1). Deferred follow-ups: stub/message module-name clash guard
-(see Future work). In-process unary round-trip lives in `puroro-codegen-tests`
+Status: shipped (v1). Stub/message module-name clash guard is implemented in
+`ModuleForest`. In-process unary round-trip lives in `puroro-codegen-tests`
 `grpc_helloworld` under `--features tonic`.
 
 **Allocator / companion posture (locked):** tonic stubs are an **easy path**, not
@@ -84,14 +84,9 @@ Companion public API / layering / Global+bumpalo test matrix: see
   RPC is the separate companion in [`puroro-rpc.md`](puroro-rpc.md) — not stub
   generics / AST rewrites.
 
-- **Stub vs message companion module-name clash.** tonic-build emits
-  `{snake(Service)}_client` / `{snake(Service)}_server` beside package message
-  types. Message companions use the same snake scheme (`type_name_to_module_ident`),
-  so e.g. `service Greeter` + `message GreeterClient` both want `mod greeter_client`.
-  `package.append_items(...)` has no collision check today; the generated crate
-  then fails at `rustc`. Hellworld does not hit this. Before wider use: add a
-  resolve/emit guard (codegen error naming both entities), or document a naming
-  restriction. Leaving clashes to `rustc` alone is weak UX for a plugin.
+- ~~**Stub vs message companion module-name clash.**~~ **Done** —
+  `ModuleForest` rejects parent and leaf stub module collisions with message
+  companion modules (naming both entities in the codegen error).
 
 - ~~**In-process tonic server+client round-trip fixture.**~~ Done —
   `grpc_helloworld` under `--features tonic` binds `TcpIncoming` on loopback,
@@ -105,7 +100,7 @@ Companion public API / layering / Global+bumpalo test matrix: see
 |---|---|
 | `puroro` feature `tonic` / `PuroroCodec` | Shipped — `with_alloc`; `Default` → `Global` |
 | `FileDescriptorProto.service` + views | Shipped |
-| Resolve / emit tonic stubs | Shipped (v1); clash guard deferred |
+| Resolve / emit tonic stubs | Shipped (v1); clash guard shipped |
 | `grpc_helloworld` fixture | Compile check + unary / server-streaming loopback under `--features tonic` |
 | DESIGN / README / IMPLEMENTATION | Stub codegen marked shipped (v1) |
 

@@ -1581,3 +1581,109 @@ async fn read_unary_outcome_handles_split_frame_headers() {
 
     tokio::join!(raw_server, client_task);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn single_frame_rejects_trailing_bytes_without_end_stream() {
+    use ::futures::stream;
+    use ::http::{HeaderMap, HeaderValue};
+
+    let valid_framed = frame_task("first-only");
+    let server_framed = valid_framed.clone();
+    let (listener, addr) = bind_loopback().await;
+    let raw_server = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut conn = h2_server::handshake(tcp).await.expect("handshake");
+        let mut held_sends = Vec::new();
+
+        for _ in 0..2 {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            send.send_data(server_framed.clone(), false).unwrap();
+            sleep(Duration::from_millis(20)).await;
+            // Send a second frame header + partial bytes and leave the stream open.
+            let mut trailing = Vec::with_capacity(16);
+            trailing.push(0_u8);
+            trailing.extend_from_slice(&1024_u32.to_be_bytes());
+            trailing.extend_from_slice(&[0xcc; 11]);
+            send.send_data(Bytes::from(trailing), false).unwrap();
+            held_sends.push(send);
+        }
+
+        // Confirm `unary_raw` stays multi-frame capable.
+        {
+            let (_req, mut respond) = conn.accept().await.unwrap().unwrap();
+            let resp = HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/grpc")
+                .body(())
+                .unwrap();
+            let mut send = respond.send_response(resp, false).unwrap();
+            send.send_data(server_framed.clone(), false).unwrap();
+            send.send_data(server_framed.clone(), false).unwrap();
+            let mut trailers = HeaderMap::new();
+            trailers.insert("grpc-status", HeaderValue::from_static("0"));
+            send.send_trailers(trailers).unwrap();
+        }
+
+        while let Some(res) = conn.accept().await {
+            if res.is_err() {
+                break;
+            }
+        }
+        drop(held_sends);
+    };
+
+    let client_task = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+
+        let unary_err = timeout(
+            Duration::from_secs(2),
+            channel.call_unary::<Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(task_with_title("req")),
+                Global,
+            ),
+        )
+        .await
+        .expect("call_unary hung on trailing bytes")
+        .expect_err("call_unary should reject trailing bytes");
+        assert_eq!(unary_err.code(), Code::Internal);
+        assert!(
+            unary_err.message().contains("trailing bytes"),
+            "{unary_err}"
+        );
+
+        let cs_err = timeout(
+            Duration::from_secs(2),
+            channel.call_client_streaming::<_, Task<Global>, Task<Global>>(
+                ECHO_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title("req"))])),
+                Global,
+            ),
+        )
+        .await
+        .expect("call_client_streaming hung on trailing bytes")
+        .expect_err("call_client_streaming should reject trailing bytes");
+        assert_eq!(cs_err.code(), Code::Internal);
+        assert!(cs_err.message().contains("trailing bytes"), "{cs_err}");
+
+        let raw = timeout(
+            Duration::from_secs(2),
+            channel.unary_raw(ECHO_TASK_PATH, Metadata::new(), valid_framed.clone()),
+        )
+        .await
+        .expect("unary_raw timeout")
+        .expect("unary_raw ok");
+        assert_eq!(raw.grpc_status_code(), Code::Ok);
+        assert_eq!(raw.body.len(), valid_framed.len() * 2);
+    };
+
+    tokio::join!(raw_server, client_task);
+}

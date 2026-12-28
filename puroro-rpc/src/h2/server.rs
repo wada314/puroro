@@ -324,6 +324,26 @@ where
     conn_mux::serve_io(server, io).await
 }
 
+/// Drive one HTTP/2 transport stream (`AsyncRead + AsyncWrite + Unpin`) into
+/// [`Server`], initiating graceful GOAWAY shutdown when `shutdown` resolves.
+///
+/// `P` and `S` need not be `Send` or `Sync`: keep `&Bump`,
+/// [`crate::LocalArenaPool`], and local services on this task. If `shutdown`
+/// resolves before the HTTP/2 handshake completes, returns `Ok(())`
+/// immediately without waiting for peer preface bytes.
+pub async fn serve_io_with_shutdown<P, S, T, F>(
+    server: &Server<P, S>,
+    io: T,
+    shutdown: F,
+) -> Result<(), Error>
+where
+    S: DispatchService<P> + ?Sized,
+    T: AsyncRead + AsyncWrite + Unpin,
+    F: Future<Output = ()>,
+{
+    conn_mux::serve_io_with_shutdown(server, io, shutdown).await
+}
+
 /// Drive one TCP connection's HTTP/2 streams into [`Server`].
 ///
 /// Thin wrapper around [`serve_io`]. `P` and `S` need not be `Send` or `Sync`:
@@ -333,4 +353,21 @@ where
     S: DispatchService<P> + ?Sized,
 {
     serve_io(server, tcp).await
+}
+
+/// Drive one TCP connection's HTTP/2 streams into [`Server`], initiating
+/// graceful GOAWAY shutdown when `shutdown` resolves.
+///
+/// Thin wrapper around [`serve_io_with_shutdown`]. `P` and `S` need not be
+/// `Send` or `Sync`.
+pub async fn serve_connection_with_shutdown<P, S, F>(
+    server: &Server<P, S>,
+    tcp: TcpStream,
+    shutdown: F,
+) -> Result<(), Error>
+where
+    S: DispatchService<P> + ?Sized,
+    F: Future<Output = ()>,
+{
+    serve_io_with_shutdown(server, tcp, shutdown).await
 }
