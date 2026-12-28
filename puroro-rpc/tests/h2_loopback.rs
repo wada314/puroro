@@ -5,12 +5,12 @@ use ::bumpalo::Bump;
 use ::bytes::Bytes;
 use ::futures::stream;
 use ::puroro::Message;
+use ::puroro_rpc::codegen::{Service, invoke_server_streaming, invoke_unary, invoke_unimplemented};
 use ::puroro_rpc::h2::{self, Channel};
-use ::puroro_rpc::{
-    ByteChunkStream, Code, Metadata, Response, ResponseWriter, Server, Service, Status,
-    decode_frame, decode_frames, encode_frame, invoke_server_streaming, invoke_unary,
-    invoke_unimplemented,
+use ::puroro_rpc::transport::{
+    ByteChunkStream, ResponseWriter, decode_frame, decode_frames, encode_frame,
 };
+use ::puroro_rpc::{Code, Metadata, Response, Server, Status};
 use ::puroro_sample_generated::Point;
 use ::std::boxed::Box;
 use ::std::net::SocketAddr;

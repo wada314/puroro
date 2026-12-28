@@ -1,9 +1,9 @@
 //! `&Bump` request allocators keep the server on one worker: not `Send`.
 
 use ::bumpalo::Bump;
-use ::puroro_rpc::{
-    ByteChunkStream, ResponseWriter, Metadata, Service, Server, Status,
-};
+use ::puroro_rpc::codegen::Service;
+use ::puroro_rpc::transport::{ByteChunkStream, ResponseWriter};
+use ::puroro_rpc::{Metadata, Server, Status};
 use ::std::boxed::Box;
 
 struct Echo;

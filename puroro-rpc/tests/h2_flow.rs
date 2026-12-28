@@ -20,11 +20,10 @@ use ::h2::client::Builder as ClientBuilder;
 use ::h2::server::{Builder as ServerBuilder, SendResponse};
 use ::http::{HeaderMap, HeaderValue, Request as HttpRequest, Response as HttpResponse, header};
 use ::puroro::{Message, StringMut as _};
+use ::puroro_rpc::codegen::{Service, invoke_bidi, invoke_unimplemented};
 use ::puroro_rpc::h2::{self, Channel};
-use ::puroro_rpc::{
-    ByteChunkStream, Code, Metadata, Request, Response, ResponseWriter, Server, Service, Status,
-    invoke_bidi, invoke_unimplemented,
-};
+use ::puroro_rpc::transport::{ByteChunkStream, ResponseWriter};
+use ::puroro_rpc::{Code, Metadata, Request, Response, Server, Status};
 use ::puroro_sample_generated::{Point, Task};
 use ::std::future::poll_fn;
 use ::std::net::SocketAddr;

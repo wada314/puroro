@@ -8,10 +8,12 @@
 //!
 //! Buffered in-memory tests still reach these helpers through
 //! [`crate::Server::handle`], which feeds a complete body into
-//! [`crate::Service::call`].
+//! [`crate::codegen::Service::call`].
 
 use crate::byte_chunks::ByteChunkStream;
-use crate::frame::{FrameError, HEADER_LEN, encode_message_frame};
+use crate::frame::{
+    HEADER_LEN, decode_message_payload, encode_message_frame, inspect_frame_header,
+};
 use crate::grpc_write::ResponseWriter;
 use crate::metadata::Metadata;
 use crate::request::Request;
@@ -26,35 +28,6 @@ use ::core::task::{Context, Poll};
 use ::futures_core::Stream;
 use ::futures_util::StreamExt as _;
 use ::puroro::Message;
-use ::std::vec::{self, Vec};
-
-/// Owned message stream built from a drained multi-frame response body.
-///
-/// Kept for mock / buffered tests. Live `h2` clients prefer [`Streaming`].
-#[derive(Debug)]
-pub struct BufferedStream<M> {
-    inner: vec::IntoIter<M>,
-}
-
-// The `inner` field is not structurally pinned; `poll_next` only advances `Vec::IntoIter`.
-impl<M> Unpin for BufferedStream<M> {}
-
-impl<M> BufferedStream<M> {
-    pub fn from_vec(messages: Vec<M>) -> Self {
-        Self {
-            inner: messages.into_iter(),
-        }
-    }
-}
-
-impl<M> Stream for BufferedStream<M> {
-    type Item = Result<M, Status>;
-
-    fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = self.get_mut();
-        Poll::Ready(this.inner.next().map(Ok))
-    }
-}
 
 /// Decoded inbound (or outbound-response) gRPC message stream.
 ///
@@ -231,37 +204,11 @@ where
     /// Validates the partially or fully buffered 5-byte frame header and
     /// returns `Ok(Some(HEADER_LEN + len))` once all 5 bytes are present.
     fn inspect_header(&self) -> Result<Option<usize>, Status> {
-        if self.buf[0] != 0 {
-            return Err(Status::from(FrameError::CompressedNotSupported));
-        }
-        if self.buf.len() < HEADER_LEN {
-            return Ok(None);
-        }
-        let len = u32::from_be_bytes(self.buf[1..5].try_into().expect("4 bytes")) as usize;
-        if len > self.max_decoding_message_size {
-            return Err(Status::new(
-                Code::ResourceExhausted,
-                format!(
-                    "gRPC message length {len} exceeds maximum {}",
-                    self.max_decoding_message_size
-                ),
-            ));
-        }
-        let total = HEADER_LEN
-            .checked_add(len)
-            .ok_or_else(|| Status::new(Code::ResourceExhausted, "gRPC frame size overflow"))?;
-        Ok(Some(total))
+        inspect_frame_header(&self.buf, self.max_decoding_message_size)
     }
 
     fn decode_frame_payload(&self, payload: &[u8]) -> Result<M, Status> {
-        let mut msg = M::new_in(self.alloc.clone());
-        msg.merge_from(&mut &payload[..])
-            .map_err(|e| Status::new(Code::Internal, e.to_string()))?;
-        if M::MAY_HAVE_REQUIRED {
-            msg.validate()
-                .map_err(|e| Status::new(Code::Internal, e.to_string()))?;
-        }
-        Ok(msg)
+        decode_message_payload(payload, self.alloc.clone())
     }
 }
 
@@ -502,21 +449,18 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        BufferedStream, Streaming, drive_bidi, drive_client_streaming, drive_server_streaming,
-        drive_unary,
+        Streaming, drive_bidi, drive_client_streaming, drive_server_streaming, drive_unary,
     };
     use crate::byte_chunks::{ByteChunkStream, byte_chunk_channel};
     use crate::frame::{decode_frame, encode_frame};
     use crate::grpc_write::{self, ResponseWriteFuture, ResponseWriter};
     use crate::metadata::Metadata;
-    use crate::outcome_write::OutcomeWriter;
     use crate::response::Response;
     use crate::status::{Code, Status};
-    use crate::unary::CallOutcome;
+    use crate::transport::{CallOutcome, OutcomeWriter};
     use ::allocator_api2::alloc::Global;
     use ::bytes::Bytes;
     use ::core::cell::Cell;
-    use ::core::marker::PhantomPinned;
     use ::futures_executor::block_on;
     use ::futures_util::stream;
     use ::puroro::{Message, StringMut};
@@ -573,7 +517,6 @@ mod tests {
 
     #[test]
     fn streams_are_unpin_even_for_non_unpin_messages() {
-        assert_unpin::<BufferedStream<PhantomPinned>>();
         // Proves `Streaming<M>: Unpin` with no `Unpin` bound on `M` or `M::Alloc`.
         fn check_streaming<M: Message>()
         where

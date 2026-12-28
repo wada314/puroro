@@ -9,11 +9,10 @@ use ::core::cell::{Cell, RefCell};
 use ::core::time::Duration;
 use ::futures::{StreamExt as _, stream};
 use ::puroro::{Message, StringMut};
+use ::puroro_rpc::codegen::{Service, invoke_bidi, invoke_unary, invoke_unimplemented};
 use ::puroro_rpc::h2::{self, Channel};
-use ::puroro_rpc::{
-    ArenaPool, ByteChunkStream, Code, LocalArenaPool, Metadata, Response, ResponseWriter, Server,
-    Service, Status, decode_frame, encode_frame, invoke_bidi, invoke_unary, invoke_unimplemented,
-};
+use ::puroro_rpc::transport::{ByteChunkStream, ResponseWriter, decode_frame, encode_frame};
+use ::puroro_rpc::{ArenaPool, Code, LocalArenaPool, Metadata, Response, Server, Status};
 use ::puroro_sample_generated::Task;
 use ::std::boxed::Box;
 use ::std::collections::HashSet;

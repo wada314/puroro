@@ -3,10 +3,10 @@
 //! [`puroro_rpc::h2::serve_connection`] on a pinned task instead.
 
 use ::bumpalo::Bump;
+use ::puroro_rpc::codegen::Service;
 use ::puroro_rpc::h2::serve;
-use ::puroro_rpc::{
-    ByteChunkStream, ResponseWriter, Metadata, Service, Server, Status,
-};
+use ::puroro_rpc::transport::{ByteChunkStream, ResponseWriter};
+use ::puroro_rpc::{Metadata, Server, Status};
 use ::std::boxed::Box;
 use ::std::net::SocketAddr;
 

@@ -2431,7 +2431,7 @@ mod tests {
             lib.content
         );
         assert!(
-            lib.content.contains("::puroro_rpc::Service"),
+            lib.content.contains("::puroro_rpc::codegen::Service"),
             "server should implement Service"
         );
         assert!(

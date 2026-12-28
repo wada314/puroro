@@ -16,11 +16,10 @@
 use ::allocator_api2::alloc::Global;
 use ::futures::channel::mpsc;
 use ::futures::stream::StreamExt as _;
+use ::puroro_rpc::codegen::{Service, invoke_bidi, invoke_unary, invoke_unimplemented};
 use ::puroro_rpc::h2::{self, Channel};
-use ::puroro_rpc::{
-    ByteChunkStream, Code, Metadata, Request, Response, ResponseWriter, Server, Service, Status,
-    Streaming, invoke_bidi, invoke_unary, invoke_unimplemented,
-};
+use ::puroro_rpc::transport::{ByteChunkStream, ResponseWriter, decode_frames};
+use ::puroro_rpc::{Code, Metadata, Request, Response, Server, Status, Streaming};
 use ::puroro_sample_generated::Point;
 use ::std::boxed::Box;
 use ::std::net::SocketAddr;
@@ -1240,7 +1239,7 @@ async fn open_bidi_outbound_backpressure_stalls_sender_on_small_window() {
                 .release_capacity(len)
                 .expect("release capacity");
         }
-        let frames = ::puroro_rpc::decode_frames(&received).expect("decode frames");
+        let frames = decode_frames(&received).expect("decode frames");
         assert_eq!(frames.len(), TOTAL);
 
         let mut trailers = HeaderMap::new();

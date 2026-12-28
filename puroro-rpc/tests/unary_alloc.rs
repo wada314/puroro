@@ -8,11 +8,11 @@ use ::core::marker::PhantomData;
 use ::core::mem;
 use ::core::ptr;
 use ::puroro::Message;
-use ::puroro_rpc::{
-    BufferedIncoming, ByteChunkStream, CallOutcome, Code, Metadata, Request, Response,
-    ResponseWriter, Server, Service, Status, decode_frame, encode_frame, invoke_unary,
-    invoke_unimplemented,
+use ::puroro_rpc::codegen::{Service, invoke_unary, invoke_unimplemented};
+use ::puroro_rpc::transport::{
+    BufferedIncoming, ByteChunkStream, CallOutcome, ResponseWriter, decode_frame, encode_frame,
 };
+use ::puroro_rpc::{Code, Metadata, Request, Response, Server, Status};
 use ::puroro_sample_generated::Point;
 use ::std::boxed::Box;
 use ::std::cell::Cell;

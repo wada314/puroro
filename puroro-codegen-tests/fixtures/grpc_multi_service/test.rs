@@ -14,10 +14,9 @@ mod rpc_multi_service {
     use ::puroro::{Message, StringMut};
     #[cfg(feature = "rpc-h2")]
     use ::puroro_rpc::h2::{self, Channel};
-    use ::puroro_rpc::{
-        Code, Metadata, Request, Response, Service, Server, Status, decode_frame,
-        encode_frame,
-    };
+    use ::puroro_rpc::codegen::Service;
+    use ::puroro_rpc::transport::{decode_frame, encode_frame};
+    use ::puroro_rpc::{Code, Metadata, Request, Response, Server, Status};
     #[cfg(feature = "rpc-h2")]
     use ::std::net::SocketAddr;
     use ::std::vec::Vec;

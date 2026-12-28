@@ -5,7 +5,7 @@
 //! using [`Message::encode_in`].
 
 use crate::status::{Code, Status};
-use ::bytes::{Buf, BufMut, Bytes, BytesMut};
+use ::bytes::{BufMut, Bytes, BytesMut};
 use ::puroro::Message;
 use ::std::vec::Vec;
 use ::thiserror::Error;
@@ -146,33 +146,94 @@ pub fn decode_frames(src: &[u8]) -> Result<Vec<&[u8]>, FrameError> {
     Ok(out)
 }
 
-fn decode_next_frame<'a>(src: &mut &'a [u8]) -> Result<&'a [u8], FrameError> {
+/// Parsed 5-byte uncompressed gRPC frame header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FrameHeader {
+    pub(crate) payload_len: usize,
+}
+
+/// Parses a complete 5-byte gRPC frame header, checking length before the
+/// compression flag so short buffers always report [`FrameError::TruncatedHeader`].
+pub(crate) fn parse_frame_header(src: &[u8]) -> Result<FrameHeader, FrameError> {
     if src.len() < HEADER_LEN {
         return Err(FrameError::TruncatedHeader);
     }
-    let mut cursor = *src;
-    let compressed = cursor.get_u8();
-    if compressed != 0 {
+    if src[0] != 0 {
         return Err(FrameError::CompressedNotSupported);
     }
-    let len = cursor.get_u32() as usize;
-    if cursor.remaining() < len {
+    let payload_len = u32::from_be_bytes([src[1], src[2], src[3], src[4]]) as usize;
+    Ok(FrameHeader { payload_len })
+}
+
+/// Validates a partial or complete 5-byte frame header against compression and
+/// `max_decoding_message_size`, returning `Ok(Some(HEADER_LEN + payload_len))`
+/// once all 5 bytes are available.
+pub(crate) fn inspect_frame_header(
+    buf: &[u8],
+    max_decoding_message_size: usize,
+) -> Result<Option<usize>, Status> {
+    if buf.is_empty() {
+        return Ok(None);
+    }
+    if buf[0] != 0 {
+        return Err(Status::from(FrameError::CompressedNotSupported));
+    }
+    if buf.len() < HEADER_LEN {
+        return Ok(None);
+    }
+    let header = parse_frame_header(buf).map_err(Status::from)?;
+    if header.payload_len > max_decoding_message_size {
+        return Err(Status::new(
+            Code::ResourceExhausted,
+            format!(
+                "gRPC message length {} exceeds maximum {max_decoding_message_size}",
+                header.payload_len
+            ),
+        ));
+    }
+    let total = HEADER_LEN
+        .checked_add(header.payload_len)
+        .ok_or_else(|| Status::new(Code::ResourceExhausted, "gRPC frame size overflow"))?;
+    Ok(Some(total))
+}
+
+/// Decodes one protobuf message payload with `alloc` and enforces required-field
+/// validation when `M::MAY_HAVE_REQUIRED` is true.
+pub(crate) fn decode_message_payload<M>(payload: &[u8], alloc: M::Alloc) -> Result<M, Status>
+where
+    M: Message,
+    M::Alloc: Clone,
+{
+    let mut msg = M::new_in(alloc);
+    msg.merge_from(&mut &payload[..])
+        .map_err(|e| Status::new(Code::Internal, e.to_string()))?;
+    if M::MAY_HAVE_REQUIRED {
+        msg.validate()
+            .map_err(|e| Status::new(Code::Internal, e.to_string()))?;
+    }
+    Ok(msg)
+}
+
+fn decode_next_frame<'a>(src: &mut &'a [u8]) -> Result<&'a [u8], FrameError> {
+    let header = parse_frame_header(src)?;
+    let rest = &src[HEADER_LEN..];
+    if rest.len() < header.payload_len {
         return Err(FrameError::TruncatedPayload {
-            expected: len,
-            got: cursor.remaining(),
+            expected: header.payload_len,
+            got: rest.len(),
         });
     }
-    let payload = &cursor[..len];
-    cursor.advance(len);
-    *src = cursor;
+    let (payload, remaining) = rest.split_at(header.payload_len);
+    *src = remaining;
     Ok(payload)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        check_frame_payload_len, decode_frame, encode_frame, encode_message_frame,
-        encode_payload_frame, frame_buffer_len, try_encode_frame,
+        FrameError, FrameHeader, HEADER_LEN, check_frame_payload_len, decode_frame,
+        decode_message_payload, encode_frame, encode_message_frame, encode_payload_frame,
+        frame_buffer_len, inspect_frame_header, parse_frame_header, try_encode_frame,
     };
     use crate::status::Code;
     use ::bumpalo::Bump;
@@ -269,5 +330,71 @@ mod tests {
             let err = frame_buffer_len(u32::MAX as usize).expect_err("header + u32::MAX overflow");
             assert_eq!(err.code(), Code::ResourceExhausted);
         }
+    }
+
+    #[test]
+    fn parse_and_inspect_frame_header_cases() {
+        // Short buffers report TruncatedHeader even if the first byte is non-zero.
+        assert_eq!(
+            parse_frame_header(&[1_u8, 0, 0, 0]),
+            Err(FrameError::TruncatedHeader)
+        );
+        assert_eq!(
+            parse_frame_header(&[1_u8, 0, 0, 0, 0]),
+            Err(FrameError::CompressedNotSupported)
+        );
+        assert_eq!(
+            parse_frame_header(&[0_u8, 0, 0, 0, 42]),
+            Ok(FrameHeader { payload_len: 42 })
+        );
+
+        // inspect_frame_header handles empty, partial, compressed 1-byte, zero, exact, and over limit.
+        assert_eq!(inspect_frame_header(&[], 64).expect("empty"), None);
+        assert_eq!(
+            inspect_frame_header(&[0_u8, 0, 0], 64).expect("partial"),
+            None
+        );
+        assert_eq!(
+            inspect_frame_header(&[1_u8], 64)
+                .expect_err("compressed 1-byte")
+                .code(),
+            Code::Internal
+        );
+        assert_eq!(
+            inspect_frame_header(&[0_u8, 0, 0, 0, 0], 0).expect("zero payload"),
+            Some(HEADER_LEN)
+        );
+        assert_eq!(
+            inspect_frame_header(&[0_u8, 0, 0, 0, 64], 64).expect("exact limit"),
+            Some(HEADER_LEN + 64)
+        );
+        let err = inspect_frame_header(&[0_u8, 0, 0, 0, 65], 64).expect_err("over limit");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+        assert!(err.message().contains("65"));
+        assert!(err.message().contains("64"));
+    }
+
+    #[test]
+    fn decode_message_payload_validates_required_and_wire_errors() {
+        let bump = Bump::new();
+        let mut valid = Task::new_in(&bump);
+        valid.owner_id_mut().set("alice");
+        valid.title_mut().set("ship");
+        let valid_bytes = Message::encode_to_vec(&valid);
+        let decoded: Task<&Bump> = decode_message_payload(&valid_bytes, &bump).expect("valid task");
+        assert_eq!(decoded.owner_id().get(), "alice");
+        assert_eq!(decoded.title().get(), "ship");
+
+        let mut missing = Task::new_in(&bump);
+        missing.title_mut().set("no owner");
+        let missing_bytes = Message::encode_to_vec(&missing);
+        let err = decode_message_payload::<Task<&Bump>>(&missing_bytes, &bump)
+            .expect_err("missing required field");
+        assert_eq!(err.code(), Code::Internal);
+        assert!(err.message().contains("required field"));
+
+        let err = decode_message_payload::<Point<&Bump>>(&[0xff_u8, 0xff], &bump)
+            .expect_err("malformed bytes");
+        assert_eq!(err.code(), Code::Internal);
     }
 }

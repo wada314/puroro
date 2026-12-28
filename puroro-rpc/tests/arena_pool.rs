@@ -8,11 +8,14 @@ use ::core::marker::PhantomData;
 use ::core::ptr;
 use ::futures::stream;
 use ::puroro::{Message, StringMut};
-use ::puroro_rpc::{
-    ArenaPool, ByteChunkStream, Code, LocalArenaPool, Metadata, Request, Response, ResponseWriter,
-    Server, Service, Status, decode_frame, decode_frames, encode_frame, invoke_bidi,
-    invoke_client_streaming, invoke_server_streaming, invoke_unary, invoke_unimplemented,
+use ::puroro_rpc::codegen::{
+    Service, invoke_bidi, invoke_client_streaming, invoke_server_streaming, invoke_unary,
+    invoke_unimplemented,
 };
+use ::puroro_rpc::transport::{
+    ByteChunkStream, ResponseWriter, decode_frame, decode_frames, encode_frame,
+};
+use ::puroro_rpc::{ArenaPool, Code, LocalArenaPool, Metadata, Request, Response, Server, Status};
 use ::puroro_sample_generated::Task;
 use ::std::boxed::Box;
 use ::std::sync::Arc;

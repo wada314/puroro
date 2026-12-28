@@ -3,10 +3,10 @@
 use super::error::Error;
 use super::flow::{into_flow_controlled_bytes, send_data_when_capacity};
 use crate::byte_chunks::ByteChunkSender;
-use crate::frame::{DEFAULT_MAX_DECODING_MESSAGE_SIZE, FrameError, HEADER_LEN};
+use crate::frame::{DEFAULT_MAX_DECODING_MESSAGE_SIZE, HEADER_LEN, inspect_frame_header};
 use crate::metadata::Metadata;
-use crate::status::{Code, Status};
-use crate::unary::{CallOutcome, status_from_header_map, status_trailers};
+use crate::status::{Code, Status, status_from_header_map, status_trailers};
+use crate::transport::CallOutcome;
 use ::bytes::{Bytes, BytesMut};
 use ::core::future::Future;
 use ::core::pin::pin;
@@ -319,45 +319,36 @@ pub(super) async fn read_unary_outcome(
                     }
 
                     let available = buf.len() - scan_offset;
-                    if available == 0 && rest[0] != 0 {
-                        return Ok(CallOutcome::from_status(Status::from(
-                            FrameError::CompressedNotSupported,
-                        )));
+                    if available == 0 && rest.len() >= HEADER_LEN {
+                        let frame_total =
+                            match inspect_frame_header(rest, max_decoding_message_size) {
+                                Ok(Some(total)) => total,
+                                Ok(None) => unreachable!("rest has at least HEADER_LEN bytes"),
+                                Err(status) => return Ok(CallOutcome::from_status(status)),
+                            };
+                        let take = rest.len().min(frame_total);
+                        buf.extend_from_slice(&rest[..take]);
+                        rest = &rest[take..];
+                        if take == frame_total {
+                            scan_offset += frame_total;
+                        } else {
+                            current_frame_total = Some(frame_total);
+                        }
+                        continue;
                     }
+
                     let take = rest.len().min(HEADER_LEN - available);
                     buf.extend_from_slice(&rest[..take]);
                     rest = &rest[take..];
 
-                    if buf[scan_offset] != 0 {
-                        return Ok(CallOutcome::from_status(Status::from(
-                            FrameError::CompressedNotSupported,
-                        )));
+                    match inspect_frame_header(&buf[scan_offset..], max_decoding_message_size) {
+                        Ok(Some(frame_total)) if frame_total == HEADER_LEN => {
+                            scan_offset += HEADER_LEN;
+                        }
+                        Ok(Some(frame_total)) => current_frame_total = Some(frame_total),
+                        Ok(None) => break,
+                        Err(status) => return Ok(CallOutcome::from_status(status)),
                     }
-                    if buf.len() - scan_offset < HEADER_LEN {
-                        break;
-                    }
-                    let payload_len = u32::from_be_bytes(
-                        buf[scan_offset + 1..scan_offset + 5]
-                            .try_into()
-                            .expect("4 bytes"),
-                    ) as usize;
-                    if payload_len > max_decoding_message_size {
-                        return Ok(CallOutcome::from_status(Status::new(
-                            Code::ResourceExhausted,
-                            format!(
-                                "gRPC message length {payload_len} exceeds maximum {max_decoding_message_size}"
-                            ),
-                        )));
-                    }
-                    let Some(frame_total) = HEADER_LEN.checked_add(payload_len) else {
-                        return Ok(CallOutcome::from_status(Status::new(
-                            Code::ResourceExhausted,
-                            format!(
-                                "gRPC message length {payload_len} exceeds maximum {max_decoding_message_size}"
-                            ),
-                        )));
-                    };
-                    current_frame_total = Some(frame_total);
                 }
             }
         }
@@ -390,7 +381,7 @@ pub(super) async fn read_unary_outcome(
 /// receiver drop.
 ///
 /// Each DATA chunk is wrapped so flow-control capacity is released when the
-/// chunk is dropped (after [`crate::ByteChunkStream`] yields it and the
+/// chunk is dropped (after [`crate::transport::ByteChunkStream`] yields it and the
 /// consumer finishes with it, or when the stream is dropped). After DATA ends,
 /// reads trailers: non-OK `grpc-status`, missing `grpc-status`, or missing
 /// trailers push an error with [`ByteChunkSender::send_error`] so the peer
