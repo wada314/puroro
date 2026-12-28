@@ -2613,6 +2613,56 @@ mod tests {
 
     #[cfg(feature = "puroro-rpc")]
     #[test]
+    fn rpc_client_rejects_reserved_method_while_server_only_allows_it() {
+        let make_req = |param: &str| {
+            let mut request = desc::request(vec![ProtoFile {
+                messages: vec![desc::message("Req"), desc::message("Resp")],
+                services: vec![desc::service(
+                    "Echo",
+                    vec![desc::method(
+                        "Connect",
+                        ProtoFqn::parse(".example.Req"),
+                        ProtoFqn::parse(".example.Resp"),
+                    )],
+                )],
+                ..desc::proto_file("echo.proto", "example")
+            }]);
+            request.meta.parameter = Some(param.into());
+            request
+        };
+
+        for param in ["tonic=false,rpc=true", "tonic=false,rpc_client=true"] {
+            let err = generate(&make_req(param))
+                .expect_err(&format!("expected Connect collision error for {param}"));
+            let msg = err.to_string();
+            assert!(
+                matches!(err, Error::Codegen(_)),
+                "expected Error::Codegen for {param}: {msg}"
+            );
+            assert!(
+                msg.contains("example.Echo") && msg.contains("Connect") && msg.contains("connect"),
+                "unexpected error message for {param}: {msg}"
+            );
+        }
+
+        for param in [
+            "tonic=false,rpc_server=true",
+            "tonic=false,rpc=true,rpc_client=false",
+        ] {
+            let response = generate(&make_req(param)).unwrap_or_else(|e| panic!("{param}: {e}"));
+            let lib = response
+                .files
+                .iter()
+                .find(|f| f.name == "lib.rs")
+                .expect("lib.rs");
+            assert!(lib.content.contains("pub mod echo_server"), "{param}");
+            assert!(lib.content.contains("async fn connect"), "{param}");
+            assert!(!lib.content.contains("echo_client"), "{param}");
+        }
+    }
+
+    #[cfg(feature = "puroro-rpc")]
+    #[test]
     fn rpc_client_only_gates_container_on_rpc_h2() {
         for param in [
             "tonic=false,rpc=true,rpc_server=false",

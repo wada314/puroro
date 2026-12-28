@@ -15,8 +15,63 @@ use crate::proto_ident::RustIdentKind;
 use crate::resolved::{Method, Service};
 use ::proc_macro2::TokenStream;
 use ::quote::quote;
+use ::std::collections::HashMap;
 use ::std::vec::Vec;
 use ::syn::{Attribute, ItemMod, parse_quote};
+
+/// Inherent method names emitted (or reserved) on generated `{Service}Client`.
+const RESERVED_CLIENT_METHODS: &[&str] = &[
+    "connect",
+    "new",
+    "max_decoding_message_size",
+    "max_encoding_message_size",
+    "into_inner",
+    "get_ref",
+    "get_mut",
+];
+
+struct ClientMethodOrigin {
+    rpc_name: String,
+    is_bidi_helper: bool,
+}
+
+fn describe_client_method(ident: &str, rpc_name: &str, is_bidi_helper: bool) -> String {
+    if is_bidi_helper {
+        format!("generated bidi helper `{ident}` for RPC `{rpc_name}`")
+    } else {
+        format!("RPC `{rpc_name}`")
+    }
+}
+
+fn register_client_method(
+    seen: &mut HashMap<String, ClientMethodOrigin>,
+    full_service_name: &str,
+    ident: String,
+    rpc_name: &str,
+    is_bidi_helper: bool,
+) -> Result<()> {
+    if RESERVED_CLIENT_METHODS.contains(&ident.as_str()) {
+        let current = describe_client_method(&ident, rpc_name, is_bidi_helper);
+        return Err(Error::Codegen(format!(
+            "service `{full_service_name}`: {current} collides with reserved client method `{ident}`"
+        )));
+    }
+    if let Some(existing) = seen.get(&ident) {
+        let current = describe_client_method(&ident, rpc_name, is_bidi_helper);
+        let other = describe_client_method(&ident, &existing.rpc_name, existing.is_bidi_helper);
+        return Err(Error::Codegen(format!(
+            "service `{full_service_name}`: {current} collides with {other} on client method `{ident}`"
+        )));
+    }
+    seen.insert(
+        ident,
+        ClientMethodOrigin {
+            rpc_name: rpc_name.to_owned(),
+            is_bidi_helper,
+        },
+    );
+    Ok(())
+}
 
 enum MethodKind {
     Unary,
@@ -67,11 +122,34 @@ pub(super) fn render_rpc_service_items(
     } else {
         format!("{package}.{}", service.name())
     };
-    let mut method_names = Vec::new();
     if build_client {
+        // Validate all regular client RPC methods before bidi `open_*` helpers so
+        // `Chat` + `OpenChat` reports the same helper-vs-RPC collision in either order.
+        let mut seen_client_methods = HashMap::new();
         for method in service.methods() {
-            let rust_name = method.name().to_ident(RustIdentKind::Method)?.to_string();
-            method_names.push((method.name().as_str().to_owned(), rust_name));
+            let fn_ident = method.name().to_ident(RustIdentKind::Method)?;
+            register_client_method(
+                &mut seen_client_methods,
+                &full_service_name,
+                fn_ident.to_string(),
+                method.name().as_str(),
+                false,
+            )?;
+        }
+        for method in service.methods() {
+            if method.client_streaming() && method.server_streaming() {
+                let open_ident = method
+                    .name()
+                    .with_prefix("open_")
+                    .to_ident(RustIdentKind::Method)?;
+                register_client_method(
+                    &mut seen_client_methods,
+                    &full_service_name,
+                    open_ident.to_string(),
+                    method.name().as_str(),
+                    true,
+                )?;
+            }
         }
     }
 
@@ -92,12 +170,10 @@ pub(super) fn render_rpc_service_items(
         };
         let path = push_method(
             package,
-            &full_service_name,
             service.name().as_str(),
             &service_ident,
             method,
             kind,
-            &method_names,
             build_server.then_some(&mut trait_methods),
             build_server.then_some(&mut call_arms),
             build_client.then_some(&mut client_methods),
@@ -352,12 +428,10 @@ pub(super) fn render_rpc_service_items(
 #[allow(clippy::too_many_arguments)]
 fn push_method(
     package: &str,
-    full_service_name: &str,
     service_name: &str,
     service_ident: &::proc_macro2::Ident,
     method: &Method<'_>,
     kind: MethodKind,
-    method_names: &[(String, String)],
     trait_methods: Option<&mut Vec<TokenStream>>,
     call_arms: Option<&mut Vec<TokenStream>>,
     client_methods: Option<&mut Vec<TokenStream>>,
@@ -519,17 +593,6 @@ fn push_method(
                     .name()
                     .with_prefix("open_")
                     .to_ident(RustIdentKind::Method)?;
-                let open_fn_str = open_fn_name.to_string();
-                if let Some((other_proto_name, _)) = method_names
-                    .iter()
-                    .find(|(_, rust_name)| rust_name == &open_fn_str)
-                {
-                    return Err(Error::Codegen(format!(
-                        "service `{full_service_name}`: generated bidi helper `{open_fn_str}` \
-                         for RPC `{}` collides with RPC `{other_proto_name}`",
-                        method.name()
-                    )));
-                }
                 let open_doc = format!(
                     "For `!Send` or non-`'static` outbound requests (such as `&Bump`), \
                      call [`Self::{open_fn_name}`] directly."
@@ -805,6 +868,206 @@ mod tests {
         assert!(msg.contains("open_chat"), "{msg}");
         assert!(msg.contains("Chat"), "{msg}");
         assert!(msg.contains("OpenChat"), "{msg}");
+    }
+
+    #[test]
+    fn client_rejects_all_reserved_inherent_method_names() {
+        let reserved = [
+            ("Connect", "connect"),
+            ("New", "new"),
+            ("MaxDecodingMessageSize", "max_decoding_message_size"),
+            ("MaxEncodingMessageSize", "max_encoding_message_size"),
+            ("IntoInner", "into_inner"),
+            ("GetRef", "get_ref"),
+            ("GetMut", "get_mut"),
+        ];
+        for (proto_name, rust_name) in reserved {
+            let req_fqn = ProtoFqn::parse(".example.Req");
+            let resp_fqn = ProtoFqn::parse(".example.Resp");
+            let file = ProtoFile {
+                messages: vec![desc::message("Req"), desc::message("Resp")],
+                services: vec![desc::service(
+                    "Echo",
+                    vec![desc::method(proto_name, req_fqn, resp_fqn)],
+                )],
+                ..desc::proto_file("echo.proto", "example")
+            };
+            let arena = Arena::new();
+            let set = resolve(&arena, &[file]).unwrap();
+            let svc = set.files().next().unwrap().services().next().unwrap();
+
+            for build_server in [false, true] {
+                let err = render_rpc_service_items(svc, "example", true, build_server)
+                    .expect_err(&format!(
+                        "expected reserved method error for {proto_name} (build_server={build_server})"
+                    ));
+                let msg = err.to_string();
+                assert!(matches!(err, Error::Codegen(_)), "{msg}");
+                assert!(
+                    msg.contains("example.Echo")
+                        && msg.contains(proto_name)
+                        && msg.contains(rust_name),
+                    "unexpected error for {proto_name}: {msg}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn client_rejects_duplicate_normalized_names_and_bidi_open_collisions() {
+        let req_fqn = ProtoFqn::parse(".example.Req");
+        let resp_fqn = ProtoFqn::parse(".example.Resp");
+
+        // Duplicate normalized method names (`FooBar` + `foo_bar`).
+        let dup_file = ProtoFile {
+            messages: vec![desc::message("Req"), desc::message("Resp")],
+            services: vec![desc::service(
+                "Echo",
+                vec![
+                    desc::method("FooBar", req_fqn.clone(), resp_fqn.clone()),
+                    desc::method("foo_bar", req_fqn.clone(), resp_fqn.clone()),
+                ],
+            )],
+            ..desc::proto_file("echo.proto", "example")
+        };
+        let arena = Arena::new();
+        let set = resolve(&arena, &[dup_file]).unwrap();
+        let svc = set.files().next().unwrap().services().next().unwrap();
+        let err = render_rpc_service_items(svc, "example", true, false)
+            .expect_err("expected duplicate normalized method error");
+        let msg = err.to_string();
+        assert!(matches!(err, Error::Codegen(_)), "{msg}");
+        assert!(
+            msg.contains("example.Echo") && msg.contains("FooBar") && msg.contains("foo_bar"),
+            "{msg}"
+        );
+
+        // Reverse declaration order: `OpenChat` then bidi `Chat`.
+        let rev_file = ProtoFile {
+            messages: vec![desc::message("Req"), desc::message("Resp")],
+            services: vec![desc::service(
+                "Echo",
+                vec![
+                    desc::method("OpenChat", req_fqn.clone(), resp_fqn.clone()),
+                    MethodDesc {
+                        client_streaming: true,
+                        server_streaming: true,
+                        ..desc::method("Chat", req_fqn.clone(), resp_fqn.clone())
+                    },
+                ],
+            )],
+            ..desc::proto_file("echo.proto", "example")
+        };
+        let arena = Arena::new();
+        let set = resolve(&arena, &[rev_file]).unwrap();
+        let svc = set.files().next().unwrap().services().next().unwrap();
+        let err = render_rpc_service_items(svc, "example", true, false)
+            .expect_err("expected reverse open_chat collision error");
+        let msg = err.to_string();
+        assert!(matches!(err, Error::Codegen(_)), "{msg}");
+        assert!(
+            msg.contains("example.Echo")
+                && msg.contains("open_chat")
+                && msg.contains("Chat")
+                && msg.contains("OpenChat"),
+            "{msg}"
+        );
+
+        // Two bidi methods normalizing to the same method / `open_*` ident.
+        let two_bidi_file = ProtoFile {
+            messages: vec![desc::message("Req"), desc::message("Resp")],
+            services: vec![desc::service(
+                "Echo",
+                vec![
+                    MethodDesc {
+                        client_streaming: true,
+                        server_streaming: true,
+                        ..desc::method("Chat", req_fqn.clone(), resp_fqn.clone())
+                    },
+                    MethodDesc {
+                        client_streaming: true,
+                        server_streaming: true,
+                        ..desc::method("chat_", req_fqn, resp_fqn)
+                    },
+                ],
+            )],
+            ..desc::proto_file("echo.proto", "example")
+        };
+        let arena = Arena::new();
+        let set = resolve(&arena, &[two_bidi_file]).unwrap();
+        let svc = set.files().next().unwrap().services().next().unwrap();
+        let err = render_rpc_service_items(svc, "example", true, false)
+            .expect_err("expected duplicate bidi collision error");
+        let msg = err.to_string();
+        assert!(matches!(err, Error::Codegen(_)), "{msg}");
+        assert!(
+            msg.contains("example.Echo") && msg.contains("Chat") && msg.contains("chat_"),
+            "{msg}"
+        );
+
+        // Directly verify bidi helper registration checks reserved names and helper-vs-helper collisions.
+        let mut seen = HashMap::new();
+        let err = register_client_method(&mut seen, "example.Echo", "connect".into(), "Foo", true)
+            .expect_err("expected reserved bidi helper error");
+        let msg = err.to_string();
+        assert!(
+            matches!(err, Error::Codegen(_))
+                && msg.contains("example.Echo")
+                && msg.contains("Foo")
+                && msg.contains("connect"),
+            "{msg}"
+        );
+
+        register_client_method(&mut seen, "example.Echo", "open_chat".into(), "Chat", true)
+            .unwrap();
+        let err =
+            register_client_method(&mut seen, "example.Echo", "open_chat".into(), "chat_", true)
+                .expect_err("expected bidi helper collision error");
+        let msg = err.to_string();
+        assert!(
+            matches!(err, Error::Codegen(_))
+                && msg.contains("example.Echo")
+                && msg.contains("open_chat")
+                && msg.contains("Chat")
+                && msg.contains("chat_"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn server_only_allows_all_reserved_client_method_names() {
+        let req_fqn = ProtoFqn::parse(".example.Req");
+        let resp_fqn = ProtoFqn::parse(".example.Resp");
+        let methods = [
+            "Connect",
+            "New",
+            "MaxDecodingMessageSize",
+            "MaxEncodingMessageSize",
+            "IntoInner",
+            "GetRef",
+            "GetMut",
+        ]
+        .into_iter()
+        .map(|name| desc::method(name, req_fqn.clone(), resp_fqn.clone()))
+        .collect();
+        let file = ProtoFile {
+            messages: vec![desc::message("Req"), desc::message("Resp")],
+            services: vec![desc::service("Echo", methods)],
+            ..desc::proto_file("echo.proto", "example")
+        };
+        let arena = Arena::new();
+        let set = resolve(&arena, &[file]).unwrap();
+        let svc = set.files().next().unwrap().services().next().unwrap();
+        let modules = render_rpc_service_items(svc, "example", false, true).unwrap();
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].ident, "echo_server");
+        let server_tokens = quote!(#(#modules)*).to_string();
+        for rust_name in RESERVED_CLIENT_METHODS {
+            assert!(
+                server_tokens.contains(&format!("async fn {rust_name}")),
+                "missing trait method {rust_name}: {server_tokens}"
+            );
+        }
     }
 
     #[test]
