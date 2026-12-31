@@ -432,7 +432,7 @@ async fn read_grpc_response_task(resp: HttpResponse<RecvStream>, label: &str) ->
 /// until the active stream finishes; `ConnPhase::Draining` with an active
 /// stream is exercised directly by
 /// `conn_mux::tests::draining_phase_drives_poll_closed_for_window_update_and_flush`).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goaway_while_unary_handler_gated_flushes_large_response_intact() {
     let (listener, server_addr) = bind_loopback().await;
     let (entered_tx, entered_rx) = oneshot::channel();
@@ -522,7 +522,7 @@ async fn goaway_while_unary_handler_gated_flushes_large_response_intact() {
 /// Verifies end-to-end streaming `GOAWAY` survival on `h2` 0.4.21 while an
 /// inbound request body remains half-open (see note on the unary test above
 /// regarding `ConnPhase::Draining`).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn goaway_while_streaming_request_in_flight_completes_intact() {
     let (listener, server_addr) = bind_loopback().await;
     let (entered_tx, entered_rx) = oneshot::channel();
@@ -608,7 +608,7 @@ async fn goaway_while_streaming_request_in_flight_completes_intact() {
     server_res.expect("serve_connection should complete cleanly after streaming GOAWAY drain");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_validation_rejects_non_post_and_invalid_content_type_preserving_siblings() {
     let (listener, addr) = bind_loopback().await;
     let (entered_tx, entered_rx) = oneshot::channel();
@@ -830,7 +830,7 @@ async fn http_validation_rejects_non_post_and_invalid_content_type_preserving_si
     server_res.expect("serve_connection should exit cleanly");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_multiplexes_many_concurrent_tcp_connections_across_worker_pool() {
     let parallelism = thread::available_parallelism()
         .map(NonZeroUsize::get)

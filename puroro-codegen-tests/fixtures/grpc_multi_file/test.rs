@@ -311,6 +311,14 @@ mod rpc_multi_file {
 
     #[test]
     fn rpc_multi_file_paths_and_routing() {
+        assert_eq!(
+            crate::grpc_multi_file::multifile::rpc::alpha_server::SERVICE_NAME,
+            "multifile.Alpha"
+        );
+        assert_eq!(
+            crate::grpc_multi_file::multifile::rpc::beta_server::SERVICE_NAME,
+            "multifile.Beta"
+        );
         assert_eq!(AlphaServer::<TestAlpha>::SERVICE_NAME, "multifile.Alpha");
         assert_eq!(
             NestedAlphaServer::<TestAlpha>::SERVICE_NAME,
@@ -327,13 +335,18 @@ mod rpc_multi_file {
         _assert_beta::<TestBeta>();
         #[cfg(feature = "rpc-h2")]
         {
+            assert_eq!(AlphaClient::SERVICE_NAME, "multifile.Alpha");
+            assert_eq!(NestedAlphaClient::SERVICE_NAME, "multifile.Alpha");
+            assert_eq!(BetaClient::SERVICE_NAME, "multifile.Beta");
+            assert_eq!(NestedBetaClient::SERVICE_NAME, "multifile.Beta");
             let _ = ::std::any::type_name::<AlphaClient>();
             let _ = ::std::any::type_name::<NestedAlphaClient>();
             let _ = ::std::any::type_name::<BetaClient>();
             let _ = ::std::any::type_name::<NestedBetaClient>();
         }
 
-        let alpha = AlphaServer::new(TestAlpha);
+        let mut alpha = AlphaServer::new(TestAlpha);
+        let _: &mut TestAlpha = alpha.get_mut();
         assert!(<AlphaServer<TestAlpha> as Service<Global>>::handles_path(
             &alpha,
             "/multifile.Alpha/Ping"

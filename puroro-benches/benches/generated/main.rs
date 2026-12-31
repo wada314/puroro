@@ -25,9 +25,9 @@ use ::criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group
 use ::puroro::{Message, StringMut};
 use ::puroro_sample_generated::{Marker, Point, Task};
 
-use keep::iter_keep;
+use self::keep::iter_keep;
 
-use payloads::{
+use self::payloads::{
     MAP_BYTES, MAP_LEN, ONEOF_EMAIL_BYTES, ONEOF_POSTAL_BYTES, ONEOF_WEBHOOK_BYTES, TYPICAL_BYTES,
     UNKNOWN_BYTES, UNKNOWN_LEN, lookup_map, map_heavy_task, oneof_email_task, oneof_postal_task,
     oneof_webhook_task, read_all, read_one, read_oneof_case, switch_oneof, typical_task,

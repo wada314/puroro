@@ -13,6 +13,7 @@ use crate::streaming::{
 use ::allocator_api2::alloc::Allocator;
 use ::core::fmt;
 use ::core::future::Future;
+use ::core::hash::{Hash, Hasher};
 use ::core::marker::PhantomData;
 use ::core::pin::Pin;
 use ::futures_core::Stream;
@@ -25,7 +26,7 @@ mod response_alloc_sealed {
 
 /// Marker selecting each RPC's request allocator (`AReq`) as the response
 /// allocator (`AResp = AReq`) on generated `{Service}Server` wrappers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct SameAsRequest;
 
 impl response_alloc_sealed::Sealed for SameAsRequest {}
@@ -55,6 +56,10 @@ impl<A> PartialEq for FixedAlloc<A> {
 }
 
 impl<A> Eq for FixedAlloc<A> {}
+
+impl<A> Hash for FixedAlloc<A> {
+    fn hash<H: Hasher>(&self, _state: &mut H) {}
+}
 
 impl<A> fmt::Debug for FixedAlloc<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

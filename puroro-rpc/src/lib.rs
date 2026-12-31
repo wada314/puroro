@@ -21,15 +21,18 @@
 //! - [`codegen`] — generated-code and router dispatch traits
 //!   ([`codegen::Service`], [`codegen::DynService`],
 //!   [`codegen::DynScopedService`], [`codegen::DispatchService`]),
-//!   `invoke_*` helpers, and [`codegen::RequestBody`].
+//!   [`codegen::ResponseAlloc`] / [`codegen::SameAsRequest`] /
+//!   [`codegen::FixedAlloc`], `invoke_*` helpers, and [`codegen::RequestBody`].
 //! - [`transport`] — custom-transport, framing, and buffered mock helpers
 //!   ([`transport::ResponseWriter`], [`transport::ByteChunkSender`] /
 //!   [`transport::ByteChunkStream`], [`transport::BufferedIncoming`],
-//!   [`transport::CallOutcome`], `encode_frame` / `decode_frame*` /
-//!   [`transport::FrameError`]).
+//!   [`transport::CallOutcome`], `encode_frame` / `try_encode_frame` /
+//!   `decode_frame*` / [`transport::FrameError`]). Drive open streams through
+//!   [`Server::dispatch`].
 //! - Feature `h2` — convenience HTTP/2 client/server adapter (`puroro_rpc::h2`,
-//!   including `serve*`, `serve_io`, `serve_connection`, `Channel`, and
-//!   `BidiSender` / `BidiResponse`).
+//!   including `serve*`, `serve_listener*`, `serve_io*`, `serve_connection*`,
+//!   `Channel`, `BidiSender` / `TypedBidiSender` / `BidiRequest` /
+//!   `BidiResponse`, and `H2Error` / `Error`).
 //!
 //! Start servers via [`Server::new`] or [`Server::builder`]. Prefer tonic if
 //! you only need `Global`.

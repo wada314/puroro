@@ -2,7 +2,7 @@
 
 use super::GRPC_CONTENT_TYPE;
 use super::flow::send_data_when_capacity;
-use crate::frame::encode_payload_frame;
+use crate::frame::encode_payload_frame_with_limit;
 use crate::grpc_write::{self, ResponseWriteFuture, ResponseWriter};
 use crate::metadata::Metadata;
 use crate::status::{Code, Status, status_trailers};
@@ -88,7 +88,7 @@ impl ResponseWriter for H2GrpcWriter {
                 "response already finished",
             )));
         }
-        match encode_payload_frame(protobuf_payload) {
+        match encode_payload_frame_with_limit(protobuf_payload, self.max_encoding_message_size()) {
             Ok(framed) => self.send_framed_bytes(framed),
             Err(status) => grpc_write::ready(Err(status)),
         }

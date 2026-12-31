@@ -45,6 +45,7 @@ jobs:
           --exclude puroro-benches
           --exclude address-view-spike
           -- -D warnings
+          && cargo clippy --locked --all-targets -p puroro --features tonic -- -D warnings
           && cargo clippy --locked --all-targets -p puroro-rpc --features h2 -- -D warnings
           && cargo clippy --locked --all-targets -p protoc-gen-puroro --features tonic -- -D warnings
           && cargo clippy --locked --all-targets -p protoc-gen-puroro --features puroro-rpc -- -D warnings

@@ -13,8 +13,10 @@
 //!
 //! Custom allocators are not supported on that path: tonic constructs the codec
 //! via [`Default`] (so decode uses [`allocator_api2::alloc::Global`]) and
-//! [`Codec`] requires `Encode` / `Decode: Send + 'static`. Use message APIs
-//! such as [`Message::new_in`] outside gRPC if you need a custom `A`.
+//! [`Codec`] requires `Encode` / `Decode: Send + 'static`. Use the experimental
+//! `puroro-rpc` companion for allocator-aware gRPC (including `&Bump`) — see
+//! [puroro README — Allocator-aware companion](https://github.com/wada314/puroro/blob/master/README.md#allocator-aware-companion-experimental)
+//! — or message APIs such as [`Message::new_in`] outside gRPC.
 //!
 //! Full walkthrough (generate, depend, implement, call):
 //! [puroro README — gRPC stubs (tonic)](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic).
@@ -31,6 +33,7 @@
 
 use ::core::clone::Clone;
 use ::core::default::Default;
+use ::core::fmt;
 use ::core::marker::PhantomData;
 use ::tonic::Status;
 use ::tonic::codec::{BufferSettings, Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
@@ -54,10 +57,34 @@ use crate::message::Message;
 ///
 /// [`tonic::codec::Codec`]: https://docs.rs/tonic/latest/tonic/codec/trait.Codec.html
 /// [`allocator_api2::alloc::Global`]: https://docs.rs/allocator-api2/latest/allocator_api2/alloc/struct.Global.html
-#[derive(Debug, Clone)]
 pub struct PuroroCodec<T, U: Message> {
     decode_alloc: U::Alloc,
-    _pd: PhantomData<T>,
+    _pd: PhantomData<fn() -> T>,
+}
+
+impl<T, U> Clone for PuroroCodec<T, U>
+where
+    U: Message,
+    U::Alloc: Clone,
+{
+    fn clone(&self) -> Self {
+        Self {
+            decode_alloc: self.decode_alloc.clone(),
+            _pd: PhantomData,
+        }
+    }
+}
+
+impl<T, U> fmt::Debug for PuroroCodec<T, U>
+where
+    U: Message,
+    U::Alloc: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PuroroCodec")
+            .field("decode_alloc", &self.decode_alloc)
+            .finish()
+    }
 }
 
 impl<T, U> PuroroCodec<T, U>
@@ -144,13 +171,32 @@ where
     }
 }
 
-/// An [`tonic::codec::Encoder`] that knows how to encode `T`.
+/// A [`tonic::codec::Encoder`] that knows how to encode `T`.
+///
+/// [`Encoder::encode`] delegates to [`Message::encode_in`] using
+/// `item.allocator().clone()`.
 ///
 /// [`tonic::codec::Encoder`]: https://docs.rs/tonic/latest/tonic/codec/trait.Encoder.html
-#[derive(Debug, Clone)]
 pub struct PuroroEncoder<T> {
-    _pd: PhantomData<T>,
+    _pd: PhantomData<fn() -> T>,
     buffer_settings: BufferSettings,
+}
+
+impl<T> Clone for PuroroEncoder<T> {
+    fn clone(&self) -> Self {
+        Self {
+            _pd: PhantomData,
+            buffer_settings: self.buffer_settings,
+        }
+    }
+}
+
+impl<T> fmt::Debug for PuroroEncoder<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PuroroEncoder")
+            .field("buffer_settings", &self.buffer_settings)
+            .finish()
+    }
 }
 
 impl<T> PuroroEncoder<T> {
@@ -191,10 +237,35 @@ where
 /// A [`tonic::codec::Decoder`] that knows how to decode `U`.
 ///
 /// [`tonic::codec::Decoder`]: https://docs.rs/tonic/latest/tonic/codec/trait.Decoder.html
-#[derive(Debug, Clone)]
 pub struct PuroroDecoder<U: Message> {
     alloc: U::Alloc,
     buffer_settings: BufferSettings,
+}
+
+impl<U> Clone for PuroroDecoder<U>
+where
+    U: Message,
+    U::Alloc: Clone,
+{
+    fn clone(&self) -> Self {
+        Self {
+            alloc: self.alloc.clone(),
+            buffer_settings: self.buffer_settings,
+        }
+    }
+}
+
+impl<U> fmt::Debug for PuroroDecoder<U>
+where
+    U: Message,
+    U::Alloc: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PuroroDecoder")
+            .field("alloc", &self.alloc)
+            .field("buffer_settings", &self.buffer_settings)
+            .finish()
+    }
 }
 
 impl<U> PuroroDecoder<U>
@@ -464,5 +535,21 @@ mod tests {
         );
         assert!(decode_alloc.count() > 0);
         assert_eq!(decoded.nested_payload.as_slice(), payload);
+    }
+
+    #[test]
+    fn codec_encoder_decoder_clone_and_debug_without_message_bounds() {
+        let alloc = CountingAlloc::new();
+        let codec = PuroroCodec::<NestedLenMsg, NestedLenMsg>::with_alloc(alloc.clone());
+        let cloned_codec = codec.clone();
+        assert!(format!("{cloned_codec:?}").contains("PuroroCodec"));
+
+        let encoder = PuroroEncoder::<NestedLenMsg>::new(BufferSettings::default());
+        let cloned_encoder = encoder.clone();
+        assert!(format!("{cloned_encoder:?}").contains("PuroroEncoder"));
+
+        let decoder = PuroroDecoder::<NestedLenMsg>::with_alloc(alloc, BufferSettings::default());
+        let cloned_decoder = decoder.clone();
+        assert!(format!("{cloned_decoder:?}").contains("PuroroDecoder"));
     }
 }

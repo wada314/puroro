@@ -164,7 +164,7 @@ async fn bind_loopback() -> (TcpListener, SocketAddr) {
     (listener, addr)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn loopback_global_unary() {
     let (listener, addr) = bind_loopback().await;
     let server = Server::builder()
@@ -199,10 +199,10 @@ async fn loopback_global_unary() {
         drop(client);
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[::tokio::test(flavor = "current_thread")]
 async fn loopback_bump_server_global_client() {
     let (listener, addr) = bind_loopback().await;
 
@@ -239,10 +239,10 @@ async fn loopback_bump_server_global_client() {
         drop(client);
     };
 
-    tokio::join!(server, client);
+    ::tokio::join!(server, client);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn loopback_global_concurrent_streams() {
     let (listener, addr) = bind_loopback().await;
     let server = Server::builder()
@@ -269,7 +269,7 @@ async fn loopback_global_concurrent_streams() {
         *req_b.x_mut() = 3;
         *req_b.y_mut() = 4;
 
-        let (outcome_a, outcome_b) = tokio::join!(
+        let (outcome_a, outcome_b) = ::tokio::join!(
             client.unary_raw(ECHO_PATH, Metadata::new(), frame_point(&req_a)),
             client.unary_raw(ECHO_PATH, Metadata::new(), frame_point(&req_b)),
         );
@@ -287,10 +287,10 @@ async fn loopback_global_concurrent_streams() {
         drop(client);
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[::tokio::test(flavor = "current_thread")]
 async fn loopback_bump_concurrent_streams() {
     let (listener, addr) = bind_loopback().await;
 
@@ -320,7 +320,7 @@ async fn loopback_bump_concurrent_streams() {
         *req_b.x_mut() = 7;
         *req_b.y_mut() = 8;
 
-        let (outcome_a, outcome_b) = tokio::join!(
+        let (outcome_a, outcome_b) = ::tokio::join!(
             client.unary_raw(ECHO_PATH, Metadata::new(), frame_point(&req_a)),
             client.unary_raw(ECHO_PATH, Metadata::new(), frame_point(&req_b)),
         );
@@ -338,10 +338,10 @@ async fn loopback_bump_concurrent_streams() {
         drop(client);
     };
 
-    tokio::join!(server, client);
+    ::tokio::join!(server, client);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn loopback_global_server_streaming() {
     let (listener, addr) = bind_loopback().await;
     let server = Server::builder()
@@ -380,10 +380,10 @@ async fn loopback_global_server_streaming() {
         drop(client);
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[::tokio::test(flavor = "current_thread")]
 async fn loopback_bump_server_streaming() {
     let (listener, addr) = bind_loopback().await;
 
@@ -425,12 +425,12 @@ async fn loopback_bump_server_streaming() {
         drop(client);
     };
 
-    tokio::join!(server, client);
+    ::tokio::join!(server, client);
 }
 
 /// Peer closes the TCP connection while a request body is still incomplete.
 /// `serve_connection` must surface an error instead of hanging on Pending.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn incomplete_body_on_peer_close_errors() {
     use ::h2::client as h2_client;
     use ::http::{Method, Request, header};
@@ -450,7 +450,7 @@ async fn incomplete_body_on_peer_close_errors() {
     let client_task = async move {
         let tcp = TcpStream::connect(addr).await.expect("connect");
         let (mut sender, conn) = h2_client::handshake(tcp).await.expect("handshake");
-        let conn_task = tokio::spawn(async move {
+        let conn_task = ::tokio::spawn(async move {
             let _ = conn.await;
         });
 
@@ -472,14 +472,14 @@ async fn incomplete_body_on_peer_close_errors() {
     };
 
     let serve = timeout(Duration::from_secs(2), server_task);
-    let (serve_result, _) = tokio::join!(serve, client_task);
+    let (serve_result, _) = ::tokio::join!(serve, client_task);
     // Must not hang: open-stream dispatch finishes (Ok after draining the
     // aborted body, or Err if the connection tears down mid-handler).
     let serve_result = serve_result.expect("serve timed out (hung on closed connection)");
     let _ = serve_result;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn channel_clone_shares_connection_and_implements_debug() {
     let (listener, addr) = bind_loopback().await;
     let server = Server::builder()
@@ -509,7 +509,7 @@ async fn channel_clone_shares_connection_and_implements_debug() {
         *req_b.x_mut() = 3;
         *req_b.y_mut() = 4;
 
-        let (res_a, res_b) = tokio::join!(
+        let (res_a, res_b) = ::tokio::join!(
             channel_a.unary_raw(ECHO_PATH, Metadata::new(), frame_point(&req_a)),
             channel_b.unary_raw(ECHO_PATH, Metadata::new(), frame_point(&req_b)),
         );
@@ -527,10 +527,10 @@ async fn channel_clone_shares_connection_and_implements_debug() {
         assert_eq!((reply_b.x(), reply_b.y()), (13, 14));
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[::tokio::test(flavor = "current_thread")]
 async fn loopback_server_streaming_client_bump_response() {
     use ::futures::StreamExt as _;
     use ::puroro_rpc::Request;
@@ -575,5 +575,5 @@ async fn loopback_server_streaming_client_bump_response() {
         drop(client);
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }

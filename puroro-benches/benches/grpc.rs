@@ -397,10 +397,6 @@ async fn run_unary_global(channel: &Channel, req: &Task<Global>) {
     black_box(resp.into_body());
 }
 
-async fn run_unary_local_client_global(channel: &Channel, req: &Task<Global>) {
-    run_unary_global(channel, req).await;
-}
-
 async fn run_unary_bump(channel: &Channel, bump: &mut Bump) {
     {
         let req = make_task(&*bump);
@@ -569,8 +565,8 @@ fn bench_h2_unary(c: &mut Criterion) {
             .add_service(TaskBenchService)
             .build();
         with_h2_duplex(server, |rt, local, channel| {
-            local.block_on(rt, run_unary_local_client_global(channel, &req));
-            b.iter(|| local.block_on(rt, run_unary_local_client_global(channel, black_box(&req))));
+            local.block_on(rt, run_unary_global(channel, &req));
+            b.iter(|| local.block_on(rt, run_unary_global(channel, black_box(&req))));
         });
     });
 

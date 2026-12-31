@@ -5,8 +5,11 @@
 use ::allocator_api2::alloc::Global;
 use ::bytes::Bytes;
 use ::core::future::poll_fn;
+use ::core::pin::Pin;
 use ::core::sync::atomic::{AtomicUsize, Ordering};
+use ::core::task::{Context, Poll};
 use ::core::time::Duration;
+use ::futures::Stream;
 use ::futures::channel::mpsc;
 use ::futures::stream::{self, StreamExt as _};
 use ::h2::client as h2_client;
@@ -276,7 +279,7 @@ impl Service<Global> for ReliabilityService {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trailers_only_non_ok_across_all_four_rpc_shapes() {
     let (listener, addr) = bind_loopback().await;
     // "100% 拒否\n詳細\tend" percent-encoded in gRPC trailer/header form.
@@ -328,8 +331,7 @@ async fn trailers_only_non_ok_across_all_four_rpc_shapes() {
                 Global,
             )
             .await
-            .err()
-            .expect("server-streaming error");
+            .expect_err("server-streaming error");
         assert_eq!(err.code(), Code::PermissionDenied);
         assert_eq!(err.message(), expected_msg);
 
@@ -348,18 +350,17 @@ async fn trailers_only_non_ok_across_all_four_rpc_shapes() {
         let err = channel
             .call_bidi::<_, Point<Global>, Point<Global>>("/s/Bidi", Request::new(rx), Global)
             .await
-            .err()
-            .expect("bidi error");
+            .expect_err("bidi error");
         assert_eq!(err.code(), Code::PermissionDenied);
         assert_eq!(err.message(), expected_msg);
 
         drop(channel);
     };
 
-    tokio::join!(server, client);
+    ::tokio::join!(server, client);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trailers_only_ok_on_streaming_calls_yields_empty_stream() {
     let (listener, addr) = bind_loopback().await;
 
@@ -422,10 +423,10 @@ async fn trailers_only_ok_on_streaming_calls_yields_empty_stream() {
         drop(channel);
     };
 
-    tokio::join!(server, client);
+    ::tokio::join!(server, client);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn server_emits_single_frame_trailers_only_for_empty_errors() {
     let (listener, addr) = bind_loopback().await;
     let err_msg = "100% 日本語エラー\n行2\t終わり";
@@ -443,7 +444,7 @@ async fn server_emits_single_frame_trailers_only_for_empty_errors() {
     let client_task = async move {
         let tcp = TcpStream::connect(addr).await.expect("connect");
         let (mut send_req, conn) = h2_client::handshake(tcp).await.expect("handshake");
-        tokio::spawn(async move {
+        ::tokio::spawn(async move {
             let _ = conn.await;
         });
 
@@ -498,10 +499,10 @@ async fn server_emits_single_frame_trailers_only_for_empty_errors() {
         drop(send_req);
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_status_invalid_content_type_and_missing_trailers_map_to_grpc_errors() {
     let (listener, addr) = bind_loopback().await;
 
@@ -601,8 +602,7 @@ async fn http_status_invalid_content_type_and_missing_trailers_map_to_grpc_error
                 Global,
             )
             .await
-            .err()
-            .expect("404 stream");
+            .expect_err("404 stream");
         assert_eq!(err.code(), Code::Unimplemented);
 
         for (expected, label) in [
@@ -638,8 +638,7 @@ async fn http_status_invalid_content_type_and_missing_trailers_map_to_grpc_error
                 Global,
             )
             .await
-            .err()
-            .expect("text/plain stream");
+            .expect_err("text/plain stream");
         assert_eq!(err.code(), Code::Unknown);
 
         let err = channel
@@ -683,10 +682,10 @@ async fn http_status_invalid_content_type_and_missing_trailers_map_to_grpc_error
         drop(channel);
     };
 
-    tokio::join!(server, client);
+    ::tokio::join!(server, client);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn grpc_message_percent_encoding_round_trip_in_trailers() {
     let (listener, addr) = bind_loopback().await;
     let err_msg = "100% 失敗\n次の行\tタブ";
@@ -744,10 +743,10 @@ async fn grpc_message_percent_encoding_round_trip_in_trailers() {
         drop(channel);
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn inbound_backpressure_stalls_peer_until_handler_consumes() {
     let (listener, addr) = bind_loopback().await;
     let (entered_tx, entered_rx) = oneshot::channel::<()>();
@@ -808,10 +807,10 @@ async fn inbound_backpressure_stalls_peer_until_handler_consumes() {
         drop(channel);
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn multi_window_single_message_succeeds() {
     let (listener, addr) = bind_loopback().await;
     let server = Server::builder()
@@ -867,10 +866,10 @@ async fn multi_window_single_message_succeeds() {
         drop(channel);
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn max_decoding_message_size_enforced_on_server_and_client() {
     assert_eq!(DEFAULT_MAX_DECODING_MESSAGE_SIZE, 4 * 1024 * 1024);
 
@@ -924,8 +923,7 @@ async fn max_decoding_message_size_enforced_on_server_and_client() {
                 Global,
             )
             .await
-            .err()
-            .expect("ss limit");
+            .expect_err("ss limit");
         assert_eq!(err.code(), Code::ResourceExhausted);
 
         let err = channel
@@ -951,7 +949,7 @@ async fn max_decoding_message_size_enforced_on_server_and_client() {
         drop(tx);
         drop(channel);
     };
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 
     // Live h2 client limit check across unary, server-streaming, client-streaming, bidi
     let (listener, addr) = bind_loopback().await;
@@ -1022,10 +1020,10 @@ async fn max_decoding_message_size_enforced_on_server_and_client() {
         drop(bidi);
         drop(channel);
     };
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn max_encoding_message_size_enforced_on_server_and_client() {
     assert_eq!(DEFAULT_MAX_ENCODING_MESSAGE_SIZE, usize::MAX);
 
@@ -1172,7 +1170,7 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
         drop(inbound);
         drop(channel);
     };
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 
     // 2. Live h2 server limit - 1 rejects all 4 RPC shapes and open_bidi with ResourceExhausted.
     let (listener, addr) = bind_loopback().await;
@@ -1252,7 +1250,7 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
         drop(inbound);
         drop(channel);
     };
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 
     // 3. Live h2 client exact limit succeeds across all 4 RPC shapes and BidiSender::send.
     let (listener, addr) = bind_loopback().await;
@@ -1361,7 +1359,7 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
         drop(inbound);
         drop(channel);
     };
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 
     // 4. Live h2 client limit - 1 rejects all 4 RPC shapes and BidiSender::send.
     // Use `with_bidi_pause` so `call_bidi` observes the server's initial headers
@@ -1405,8 +1403,7 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
                 Global,
             )
             .await
-            .err()
-            .expect("client tight ss");
+            .expect_err("client tight ss");
         assert_eq!(err.code(), Code::ResourceExhausted);
 
         let err = channel
@@ -1419,15 +1416,19 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
             .expect_err("client tight cs");
         assert_eq!(err.code(), Code::ResourceExhausted);
 
+        let (bidi_tx, bidi_rx) = mpsc::unbounded();
         let mut bidi = channel
             .call_bidi::<_, Task<Global>, Task<Global>>(
                 BIDI_TASK_PATH,
-                Request::new(stream::iter(vec![Ok(task_with_title(&title))])),
+                Request::new(bidi_rx),
                 Global,
             )
             .await
             .expect("client tight bidi headers")
             .into_body();
+        bidi_tx
+            .unbounded_send(Ok(task_with_title(&title)))
+            .expect("queue oversized");
         let err = timeout(Duration::from_secs(2), bidi.next())
             .await
             .expect("client tight bidi timeout")
@@ -1435,7 +1436,21 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
             .expect_err("client tight bidi");
         assert_eq!(err.code(), Code::ResourceExhausted);
         drop(bidi);
+        drop(bidi_tx);
         let _ = release_tx.send(());
+
+        let err = timeout(
+            Duration::from_secs(2),
+            channel.call_bidi::<_, Task<Global>, Task<Global>>(
+                ECHO_BIDI_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title(&title))])),
+                Global,
+            ),
+        )
+        .await
+        .expect("client tight pre-header bidi timeout")
+        .expect_err("client tight pre-header bidi");
+        assert_eq!(err.code(), Code::ResourceExhausted);
 
         let (mut tx, resp) = channel
             .open_bidi::<Task<Global>>(ECHO_BIDI_TASK_PATH, Metadata::new(), Global)
@@ -1465,10 +1480,10 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
         drop(inbound);
         drop(channel);
     };
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn malicious_huge_frame_header_fails_immediately_without_buffering() {
     // Frame header declaring 100 MiB followed by only 10 bytes, no END_STREAM.
     let mut malicious = Vec::with_capacity(15);
@@ -1491,7 +1506,7 @@ async fn malicious_huge_frame_header_fails_immediately_without_buffering() {
     let client_task = async move {
         let tcp = TcpStream::connect(addr).await.expect("connect");
         let (mut send_req, conn) = h2_client::handshake(tcp).await.expect("handshake");
-        tokio::spawn(async move {
+        ::tokio::spawn(async move {
             let _ = conn.await;
         });
         poll_fn(|cx| send_req.poll_ready(cx)).await.expect("ready");
@@ -1520,7 +1535,7 @@ async fn malicious_huge_frame_header_fails_immediately_without_buffering() {
         drop(send_stream);
         drop(send_req);
     };
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 
     // 2. Client side rejects oversized header immediately on unary and server-streaming
     let (listener, addr) = bind_loopback().await;
@@ -1585,10 +1600,10 @@ async fn malicious_huge_frame_header_fails_immediately_without_buffering() {
         drop(ss);
         drop(channel);
     };
-    tokio::join!(raw_server, rpc_client);
+    ::tokio::join!(raw_server, rpc_client);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn conn_mux_abandoned_streams_release_connection_window_and_exit_cleanly() {
     let (listener, addr) = bind_loopback().await;
     let server = Server::builder()
@@ -1606,7 +1621,7 @@ async fn conn_mux_abandoned_streams_release_connection_window_and_exit_cleanly()
     let client_task = async move {
         let tcp = TcpStream::connect(addr).await.expect("connect");
         let (mut send_req, conn) = h2_client::handshake(tcp).await.expect("handshake");
-        tokio::spawn(async move {
+        ::tokio::spawn(async move {
             let _ = conn.await;
         });
 
@@ -1677,7 +1692,7 @@ async fn conn_mux_abandoned_streams_release_connection_window_and_exit_cleanly()
         drop(send_req);
     };
 
-    let ((), ()) = tokio::join!(
+    let ((), ()) = ::tokio::join!(
         async {
             timeout(Duration::from_secs(5), server_task)
                 .await
@@ -1687,7 +1702,7 @@ async fn conn_mux_abandoned_streams_release_connection_window_and_exit_cleanly()
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn client_unary_and_client_streaming_validate_may_have_required() {
     use ::http::{HeaderMap, HeaderValue};
 
@@ -1712,7 +1727,7 @@ async fn client_unary_and_client_streaming_validate_may_have_required() {
         ];
         for body in responses {
             let (req, mut respond) = conn.accept().await.unwrap().unwrap();
-            tokio::spawn(async move {
+            ::tokio::spawn(async move {
                 let mut req_body = req.into_body();
                 while let Some(chunk) = req_body.data().await {
                     let chunk = chunk.expect("req chunk");
@@ -1789,7 +1804,7 @@ async fn client_unary_and_client_streaming_validate_may_have_required() {
         assert_eq!(ok.title().get(), "ok");
     };
 
-    let ((), ()) = tokio::join!(
+    let ((), ()) = ::tokio::join!(
         async {
             timeout(Duration::from_secs(5), raw_server)
                 .await
@@ -1803,7 +1818,7 @@ async fn client_unary_and_client_streaming_validate_may_have_required() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn read_unary_outcome_handles_split_frame_headers() {
     use ::http::{HeaderMap, HeaderValue};
 
@@ -2024,10 +2039,10 @@ async fn read_unary_outcome_handles_split_frame_headers() {
         assert!(err.message().contains("compressed"), "{err}");
     };
 
-    tokio::join!(raw_server, client_task);
+    ::tokio::join!(raw_server, client_task);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn single_frame_rejects_trailing_bytes_without_end_stream() {
     use ::futures::stream;
     use ::http::{HeaderMap, HeaderValue};
@@ -2227,5 +2242,332 @@ async fn single_frame_rejects_trailing_bytes_without_end_stream() {
         assert_eq!(raw.body.len(), valid_framed.len() * 2);
     };
 
-    tokio::join!(raw_server, client_task);
+    ::tokio::join!(raw_server, client_task);
+}
+
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn call_bidi_client_speaks_first_preserves_client_errors() {
+    for (label, trailers_status) in [
+        ("reset_before_headers", None),
+        ("unavailable_trailers_only", Some("14")),
+        ("cancelled_trailers_only", Some("1")),
+    ] {
+        for (case_label, use_oversized, expected_code) in [
+            ("oversized", true, Code::ResourceExhausted),
+            ("stream_err", false, Code::InvalidArgument),
+        ] {
+            let (listener, addr) = bind_loopback().await;
+            let raw_server = async move {
+                let (tcp, _) = listener.accept().await.expect("accept");
+                let mut conn = h2_server::handshake(tcp).await.expect("handshake");
+                let mut handler = None;
+                while let Some(next) = conn.accept().await {
+                    let (req, mut respond) = next.expect("stream ok");
+                    handler = Some(::tokio::spawn(async move {
+                        let mut body = req.into_body();
+                        // Client-speaks-first: wait for the client stream to end/reset
+                        // before sending any response headers.
+                        while let Some(res) = body.data().await {
+                            if res.is_err() {
+                                break;
+                            }
+                        }
+                        if let Some(code) = trailers_status {
+                            let resp = HttpResponse::builder()
+                                .status(StatusCode::OK)
+                                .header(header::CONTENT_TYPE, "application/grpc")
+                                .header("grpc-status", code)
+                                .header("grpc-message", "peer closed")
+                                .body(())
+                                .expect("build trailers-only");
+                            let _ = respond.send_response(resp, true);
+                        } else {
+                            drop(respond);
+                        }
+                    }));
+                }
+                if let Some(task) = handler {
+                    let _ = task.await;
+                }
+            };
+
+            let client_task = async move {
+                let channel = Channel::connect(format!("http://{addr}"))
+                    .await
+                    .expect("connect")
+                    .max_encoding_message_size(if use_oversized { 4 } else { 1024 });
+                let req_stream = if use_oversized {
+                    stream::iter(vec![Ok(task_with_title("oversized-payload"))])
+                } else {
+                    stream::iter(vec![Err(Status::invalid_argument("bad client msg"))])
+                };
+                let err = timeout(
+                    Duration::from_secs(2),
+                    channel.call_bidi::<_, Task<Global>, Task<Global>>(
+                        ECHO_BIDI_TASK_PATH,
+                        Request::new(req_stream),
+                        Global,
+                    ),
+                )
+                .await
+                .expect("call_bidi timed out")
+                .expect_err("expected client error");
+                assert_eq!(err.code(), expected_code, "{label}/{case_label}: {err}");
+                drop(channel);
+            };
+
+            ::tokio::join!(raw_server, client_task);
+        }
+    }
+
+    // Also verify against a real `puroro-rpc` server on client-speaks-first `ECHO_BIDI_TASK_PATH`
+    // and ensure a subsequent valid call succeeds over the same `Channel`.
+    let (listener, addr) = bind_loopback().await;
+    let server = Server::new(ReliabilityService::plain());
+    let server_task = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let _ = timeout(Duration::from_secs(5), h2::serve_connection(&server, tcp))
+            .await
+            .expect("server timed out");
+    };
+    let client_task = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+
+        let tight = channel.clone().max_encoding_message_size(4);
+        let err = timeout(
+            Duration::from_secs(2),
+            tight.call_bidi::<_, Task<Global>, Task<Global>>(
+                ECHO_BIDI_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title("oversized-payload"))])),
+                Global,
+            ),
+        )
+        .await
+        .expect("real server oversized timed out")
+        .expect_err("expected ResourceExhausted");
+        assert_eq!(err.code(), Code::ResourceExhausted);
+
+        let err = timeout(
+            Duration::from_secs(2),
+            channel.call_bidi::<_, Task<Global>, Task<Global>>(
+                ECHO_BIDI_TASK_PATH,
+                Request::new(stream::iter(vec![Err(Status::invalid_argument(
+                    "bad client msg",
+                ))])),
+                Global,
+            ),
+        )
+        .await
+        .expect("real server stream_err timed out")
+        .expect_err("expected InvalidArgument");
+        assert_eq!(err.code(), Code::InvalidArgument);
+
+        let mut ok_stream = timeout(
+            Duration::from_secs(2),
+            channel.call_bidi::<_, Task<Global>, Task<Global>>(
+                ECHO_BIDI_TASK_PATH,
+                Request::new(stream::iter(vec![Ok(task_with_title("after-reset"))])),
+                Global,
+            ),
+        )
+        .await
+        .expect("follow-up call_bidi timed out")
+        .expect("follow-up call_bidi ok")
+        .into_body();
+        let echoed = timeout(Duration::from_secs(2), ok_stream.next())
+            .await
+            .expect("echo item timed out")
+            .expect("echo item present")
+            .expect("echo item ok");
+        assert_eq!(echoed.title().get(), "after-reset");
+        assert!(ok_stream.next().await.is_none());
+        drop(ok_stream);
+        drop(tight);
+        drop(channel);
+    };
+    ::tokio::join!(server_task, client_task);
+}
+
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_call_server_streaming_and_call_bidi_aborts_send_task() {
+    // 1. Cancelling `call_server_streaming` while awaiting response headers aborts `send_task`.
+    let (listener, addr) = bind_loopback().await;
+    let (headers_rx_tx, headers_rx_rx) = oneshot::channel::<()>();
+    let (server_saw_abort_tx, server_saw_abort_rx) = oneshot::channel::<()>();
+    let server_ss = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut conn = h2_server::handshake(tcp).await.expect("handshake");
+        let mut headers_rx_tx = Some(headers_rx_tx);
+        let mut server_saw_abort_tx = Some(server_saw_abort_tx);
+        let mut reader = None;
+        while let Some(next) = conn.accept().await {
+            let (req, _respond) = next.expect("stream ok");
+            if let Some(tx) = headers_rx_tx.take() {
+                let _ = tx.send(());
+            }
+            let abort_tx = server_saw_abort_tx.take();
+            reader = Some(::tokio::spawn(async move {
+                let mut body = req.into_body();
+                while let Some(res) = body.data().await {
+                    if res.is_err() {
+                        if let Some(tx) = abort_tx {
+                            let _ = tx.send(());
+                        }
+                        break;
+                    }
+                }
+            }));
+        }
+        if let Some(task) = reader {
+            let _ = task.await;
+        }
+    };
+    let client_ss = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let big = task_with_title(&"a".repeat(128 * 1024));
+        let mut call_fut = Box::pin(channel.call_server_streaming::<Task<Global>, Task<Global>>(
+            STREAM_TASK_PATH,
+            Request::new(big),
+            Global,
+        ));
+        // Poll once to open the stream and spawn `send_task`.
+        let _ = poll_fn(|cx| {
+            let _ = call_fut.as_mut().poll(cx);
+            Poll::Ready(())
+        })
+        .await;
+        // Wait until the server has accepted headers, then cancel while `response_fut` is pending.
+        let mut headers_rx_rx = headers_rx_rx;
+        ::tokio::select! {
+            res = &mut call_fut => panic!("call_server_streaming completed unexpectedly: {res:?}"),
+            _ = &mut headers_rx_rx => {}
+        }
+        drop(call_fut);
+        timeout(Duration::from_secs(2), server_saw_abort_rx)
+            .await
+            .expect("timed out waiting for server to see RST_STREAM")
+            .expect("server should observe aborted send_task");
+        drop(channel);
+    };
+    ::tokio::join!(server_ss, client_ss);
+
+    // 2. Cancelling `call_bidi` while awaiting response headers aborts `send_task` (dropping request stream).
+    struct DropSignalStream(Option<oneshot::Sender<()>>);
+    impl Stream for DropSignalStream {
+        type Item = Result<Task<Global>, Status>;
+        fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Poll::Pending
+        }
+    }
+    impl Drop for DropSignalStream {
+        fn drop(&mut self) {
+            if let Some(tx) = self.0.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    let (listener, addr) = bind_loopback().await;
+    let (headers_rx_tx, headers_rx_rx) = oneshot::channel::<()>();
+    let (release_server_tx, release_server_rx) = oneshot::channel::<()>();
+    let server_bidi = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut conn = h2_server::handshake(tcp).await.expect("handshake");
+        let mut headers_rx_tx = Some(headers_rx_tx);
+        let mut release_server_rx = Some(release_server_rx);
+        while let Some(next) = conn.accept().await {
+            let (_req, _respond) = next.expect("stream ok");
+            if let Some(tx) = headers_rx_tx.take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = release_server_rx.take() {
+                let _ = rx.await;
+            }
+        }
+    };
+    let client_bidi = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let (dropped_tx, dropped_rx) = oneshot::channel::<()>();
+        let mut call_fut = Box::pin(channel.call_bidi::<_, Task<Global>, Task<Global>>(
+            ECHO_BIDI_TASK_PATH,
+            Request::new(DropSignalStream(Some(dropped_tx))),
+            Global,
+        ));
+        let _ = poll_fn(|cx| {
+            let _ = call_fut.as_mut().poll(cx);
+            Poll::Ready(())
+        })
+        .await;
+        let mut headers_rx_rx = headers_rx_rx;
+        ::tokio::select! {
+            res = &mut call_fut => panic!("call_bidi completed unexpectedly: {res:?}"),
+            _ = &mut headers_rx_rx => {}
+        }
+        drop(call_fut);
+        timeout(Duration::from_secs(2), dropped_rx)
+            .await
+            .expect("timed out waiting for bidi request stream drop")
+            .expect("bidi send_task should be aborted on cancel");
+        let _ = release_server_tx.send(());
+        drop(channel);
+    };
+    ::tokio::join!(server_bidi, client_bidi);
+}
+
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unary_trailers_only_preserves_custom_metadata_and_omits_content_type() {
+    let (listener, addr) = bind_loopback().await;
+    let raw_server = async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut conn = h2_server::handshake(tcp).await.expect("handshake");
+        let (req, mut respond) = conn
+            .accept()
+            .await
+            .expect("accept stream")
+            .expect("stream ok");
+        let mut body = req.into_body();
+        while let Some(chunk) = body.data().await {
+            let chunk = chunk.expect("req chunk");
+            let _ = body.flow_control().release_capacity(chunk.len());
+        }
+        let resp = HttpResponse::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/grpc")
+            .header("grpc-status", "7")
+            .header("grpc-message", "denied")
+            .header("x-error-detail", "quota-hit")
+            .body(())
+            .expect("build trailers-only");
+        respond.send_response(resp, true).expect("send response");
+        while conn.accept().await.is_some() {}
+    };
+
+    let client_task = async move {
+        let channel = Channel::connect(format!("http://{addr}"))
+            .await
+            .expect("connect");
+        let outcome = timeout(
+            Duration::from_secs(2),
+            channel.unary_raw(ECHO_TASK_PATH, Metadata::new(), Bytes::new()),
+        )
+        .await
+        .expect("unary_raw timeout")
+        .expect("unary_raw ok");
+        assert_eq!(outcome.grpc_status().code(), Code::PermissionDenied);
+        assert_eq!(outcome.grpc_status().message(), "denied");
+        assert_eq!(
+            outcome.trailers.get_str("x-error-detail"),
+            Some("quota-hit")
+        );
+        assert!(!outcome.trailers.contains_key("content-type"));
+        drop(channel);
+    };
+
+    ::tokio::join!(raw_server, client_task);
 }

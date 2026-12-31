@@ -369,7 +369,7 @@ impl<'a> Service<&'a Bump> for ArenaPoolService {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_io_over_duplex_with_global_server() {
     let (client_io, server_io) = duplex(16 * 1024);
     let server = Server::builder()
@@ -413,7 +413,7 @@ async fn serve_io_over_duplex_with_global_server() {
     server_res.expect("serve_io ok");
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[::tokio::test(flavor = "current_thread")]
 async fn serve_io_over_duplex_with_local_bump_server() {
     let bump = Bump::new();
     let calls = Rc::new(Cell::new(0_usize));
@@ -469,7 +469,7 @@ async fn serve_io_over_duplex_with_local_bump_server() {
     assert!(max_alloc_check.get() >= 512);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_listener_serves_prebound_ephemeral_port() {
     let (listener, addr) = bind_loopback().await;
     let server = Server::builder()
@@ -499,7 +499,7 @@ async fn serve_listener_serves_prebound_ephemeral_port() {
     let _ = serve_task.await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_listener_with_shutdown_drains_inflight_and_idle_connections_and_stops_accepting() {
     let (listener, addr) = bind_loopback().await;
     let (entered_tx, entered_rx) = oneshot::channel();
@@ -625,7 +625,7 @@ async fn serve_listener_with_shutdown_drains_inflight_and_idle_connections_and_s
     drop(idle_channel);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_with_shutdown_exits_cleanly_after_handling_requests() {
     let mut chosen = None;
     for _ in 0..5 {
@@ -692,7 +692,7 @@ async fn serve_with_shutdown_exits_cleanly_after_handling_requests() {
     drop(channel);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_listener_with_shutdown_pre_signaled_exits_immediately() {
     let (listener, addr) = bind_loopback().await;
     let server = Server::builder()
@@ -715,7 +715,7 @@ async fn serve_listener_with_shutdown_pre_signaled_exits_immediately() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_listener_with_shutdown_does_not_hang_on_unhandshaked_tcp() {
     let (listener, addr) = bind_loopback().await;
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -761,7 +761,7 @@ async fn serve_listener_with_shutdown_does_not_hang_on_unhandshaked_tcp() {
     drop(channel);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_listener_with_shutdown_abort_during_drain_cancels_workers() {
     let (listener, addr) = bind_loopback().await;
     let (entered_tx, entered_rx) = oneshot::channel();
@@ -837,7 +837,7 @@ async fn serve_listener_with_shutdown_abort_during_drain_cancels_workers() {
     let _ = call_task.await;
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[::tokio::test(flavor = "current_thread")]
 async fn serve_io_with_shutdown_local_arena_pool_and_channel_from_io() {
     let local = LocalSet::new();
     local

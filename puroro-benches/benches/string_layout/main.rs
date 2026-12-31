@@ -18,6 +18,7 @@
 mod keep;
 
 use ::allocator_api2::alloc::{Allocator, Global};
+use ::allocator_api2::vec::Vec as AllocVec;
 use ::bitvec::array::BitArray;
 use ::bitvec::order::Lsb0;
 use ::bytes::{Buf, BufMut};
@@ -33,7 +34,7 @@ use ::puroro_rt::{
 };
 use ::unmanaged::DefaultIn;
 
-use keep::iter_keep;
+use self::keep::iter_keep;
 
 /// All eight values fit in the SSO slot (`len <= INLINE_CAP`).
 const ALL_LE23: [&str; 8] = ["id", "ok", "us", "v1", "name", "code", "short", "label"];
@@ -238,7 +239,7 @@ macro_rules! impl_eight_string_message {
                 ::puroro_rt::encode_message_to_vec(self)
             }
 
-            fn encode_to_vec_in(&self, alloc: A) -> ::allocator_api2::vec::Vec<u8, A>
+            fn encode_to_vec_in(&self, alloc: A) -> AllocVec<u8, A>
             where
                 A: Clone,
             {

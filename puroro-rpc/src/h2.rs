@@ -1,10 +1,10 @@
 //! Convenience TCP / `h2` adapter onto open-stream gRPC dispatch.
 //!
-//! Core routing is [`crate::codegen::Service::call`] (incremental request bytes +
-//! [`crate::transport::ResponseWriter`] responses). This module turns `TcpStream` / `Uri`
-//! into that shape:
+//! Core server entry is [`crate::Server::dispatch`] (incremental request bytes +
+//! [`crate::transport::ResponseWriter`] responses). This module turns `TcpStream` /
+//! async I/O / `Uri` into that shape:
 //!
-//! - [`serve`] / [`serve_connection`] / [`serve_io`] (and `*_with_shutdown`): accept HTTP/2 streams and drive
+//! - [`serve`] / [`serve_listener`] / [`serve_connection`] / [`serve_io`] (and `*_with_shutdown`): accept HTTP/2 streams and drive [`crate::Server`]
 //! - [`Channel`]: dial or wrap an async stream + unary / server-streaming / client-streaming / bidi
 //! - [`BidiSender`] / [`TypedBidiSender`] / [`BidiRequest`] / [`BidiResponse`]: `!Send`-request-friendly bidi handles
 //!
@@ -13,8 +13,8 @@
 
 use ::http::{HeaderMap, header};
 
+pub use self::client::TryIntoUri;
 pub use ::http::Uri;
-pub use client::TryIntoUri;
 
 mod call;
 mod client;
@@ -24,10 +24,10 @@ mod flow;
 mod server;
 mod writer;
 
-pub use call::{BidiRequest, BidiResponse, BidiSender, TypedBidiSender};
-pub use client::Channel;
-pub use error::{Error, H2Error};
-pub use server::{
+pub use self::call::{BidiRequest, BidiResponse, BidiSender, TypedBidiSender};
+pub use self::client::Channel;
+pub use self::error::{Error, H2Error};
+pub use self::server::{
     serve, serve_connection, serve_connection_with_shutdown, serve_io, serve_io_with_shutdown,
     serve_listener, serve_listener_with_shutdown, serve_with_shutdown,
 };

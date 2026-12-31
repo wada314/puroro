@@ -244,6 +244,9 @@ pub(super) fn render_rpc_service_items(
 
         let server_module: ItemMod = parse_quote! {
             pub mod #server_mod {
+                /// Fully-qualified protobuf service name.
+                pub const SERVICE_NAME: &'static str = #full_service_name;
+
                 #service_doc
                 #service_doc_sep
                 #[doc = #trait_doc_head]
@@ -327,6 +330,10 @@ pub(super) fn render_rpc_service_items(
                     pub fn get_ref(&self) -> &T {
                         &self.inner
                     }
+
+                    pub fn get_mut(&mut self) -> &mut T {
+                        &mut self.inner
+                    }
                 }
 
                 impl<AReq, Mode, T> ::puroro_rpc::codegen::Service<AReq> for #server_ident <T, Mode>
@@ -386,6 +393,9 @@ pub(super) fn render_rpc_service_items(
                 }
 
                 impl #client_ident {
+                    /// Fully-qualified protobuf service name.
+                    pub const SERVICE_NAME: &'static str = #full_service_name;
+
                     /// Connects to `uri` over HTTP/2 and wraps the resulting
                     /// [`::puroro_rpc::h2::Channel`].
                     pub async fn connect(
@@ -1724,6 +1734,51 @@ mod tests {
         assert_eq!(
             bidi_tag_ident(&client_mod, &open_fn).to_string(),
             "__puroro_bidi_match_type"
+        );
+    }
+
+    #[test]
+    fn service_name_and_server_get_mut_symmetry() {
+        use ::syn::ImplItem;
+
+        let req_fqn = ProtoFqn::parse(".example.Req");
+        let resp_fqn = ProtoFqn::parse(".example.Resp");
+        let file = ProtoFile {
+            messages: vec![desc::message("Req"), desc::message("Resp")],
+            services: vec![desc::service(
+                "Echo",
+                vec![desc::method("Ping", req_fqn, resp_fqn)],
+            )],
+            ..desc::proto_file("echo.proto", "example")
+        };
+        let arena = Arena::new();
+        let set = resolve(&arena, &[file]).unwrap();
+        let svc = set.files().next().unwrap().services().next().unwrap();
+        let modules = render_rpc_service_items(svc, "example", true, true).unwrap();
+        let server_items = &modules[0].content.as_ref().unwrap().1;
+        let has_mod_service_name = server_items
+            .iter()
+            .any(|item| matches!(item, Item::Const(c) if c.ident == "SERVICE_NAME"));
+        assert!(
+            has_mod_service_name,
+            "server module should emit SERVICE_NAME"
+        );
+        let server_tokens = quote!(#(#modules)*).to_string();
+        assert!(
+            server_tokens.contains("pub fn get_mut (& mut self) -> & mut T"),
+            "server should emit get_mut: {server_tokens}"
+        );
+        let client_items = &modules[1].content.as_ref().unwrap().1;
+        let has_client_service_name = client_items.iter().any(|item| match item {
+            Item::Impl(i) => i
+                .items
+                .iter()
+                .any(|ii| matches!(ii, ImplItem::Const(c) if c.ident == "SERVICE_NAME")),
+            _ => false,
+        });
+        assert!(
+            has_client_service_name,
+            "client impl should emit SERVICE_NAME"
         );
     }
 }

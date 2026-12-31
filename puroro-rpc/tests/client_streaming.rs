@@ -5,6 +5,7 @@
 
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::bumpalo::Bump;
+use ::core::pin::pin;
 use ::futures::StreamExt as _;
 use ::puroro::Message;
 use ::puroro_rpc::codegen::{Service, invoke_client_streaming, invoke_unimplemented};
@@ -57,7 +58,7 @@ async fn sum_points<AReq>(
 where
     AReq: Allocator + Clone,
 {
-    let mut inbound = ::std::pin::pin!(request.into_body());
+    let mut inbound = pin!(request.into_body());
     let mut x = 0;
     let mut y = 0;
     while let Some(item) = inbound.next().await {
@@ -219,7 +220,7 @@ fn client_streaming_request_and_stream_alloc_bump() {
                 writer,
                 |request| async move {
                     let alloc_from_req = request.alloc();
-                    let mut inbound = ::std::pin::pin!(request.into_body());
+                    let mut inbound = pin!(request.into_body());
                     let alloc_from_stream = inbound.alloc();
                     let mut x = 0;
                     let mut y = 0;
