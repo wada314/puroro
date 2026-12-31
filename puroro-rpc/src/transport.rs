@@ -2,9 +2,9 @@
 //!
 //! End-user application code normally uses the crate-root types (or `h2` when
 //! feature `h2` is enabled). Reach into this module when implementing a custom
-//! transport around [`crate::codegen::Service::call`], manipulating raw gRPC
-//! length-prefixed frames, or driving [`crate::Server::serve`] /
-//! [`crate::Server::handle`] in buffered mock tests.
+//! transport around [`crate::Server::dispatch`] / [`crate::codegen::Service::call`],
+//! manipulating raw gRPC length-prefixed frames, or driving
+//! [`crate::Server::serve`] / [`crate::Server::handle`] in buffered mock tests.
 //!
 //! Concrete dial/listen (`SocketAddr`, `TcpStream`, `h2` crate) stays out of
 //! this module.
@@ -13,7 +13,10 @@ pub use crate::byte_chunks::{ByteChunkSender, ByteChunkStream, byte_chunk_channe
 pub use crate::frame::{FrameError, decode_frame, decode_frames, encode_frame, try_encode_frame};
 pub use crate::grpc_write::{ResponseWriteFuture, ResponseWriter};
 
-use crate::frame::{encode_payload_frame, frame_buffer_len};
+use crate::frame::{
+    DEFAULT_MAX_ENCODING_MESSAGE_SIZE, check_encoding_payload_len, encode_payload_frame_with_limit,
+    frame_buffer_len,
+};
 use crate::grpc_write;
 use crate::metadata::Metadata;
 use crate::status::{Code, Status, status_from_header_map, status_trailers};
@@ -49,7 +52,7 @@ pub trait BufferedIncoming {
 /// For server-streaming the body holds consecutive gRPC frames drained from
 /// the handler [`crate::Stream`] ([`decode_frames`]); unary still has exactly
 /// one.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallOutcome {
     /// Initial response headers (gRPC call metadata before the data frame).
     pub headers: Metadata,
@@ -110,7 +113,10 @@ impl BodyBuf {
     fn push_raw_message(&mut self, protobuf_payload: &[u8]) -> Result<(), Status> {
         match self {
             Self::Empty => {
-                let framed = encode_payload_frame(protobuf_payload)?;
+                let framed = encode_payload_frame_with_limit(
+                    protobuf_payload,
+                    DEFAULT_MAX_ENCODING_MESSAGE_SIZE,
+                )?;
                 *self = Self::Single(framed);
                 Ok(())
             }
@@ -193,11 +199,15 @@ impl OutcomeWriter {
             return Err(Status::new(Code::Internal, "response already finished"));
         }
         if !self.headers_sent {
-            let framed = encode_payload_frame(protobuf_payload)?;
+            let framed = encode_payload_frame_with_limit(
+                protobuf_payload,
+                self.max_encoding_message_size(),
+            )?;
             self.send_headers(&Metadata::new())?;
             self.body.push(framed);
             return Ok(());
         }
+        check_encoding_payload_len(protobuf_payload.len(), self.max_encoding_message_size())?;
         self.body.push_raw_message(protobuf_payload)
     }
 

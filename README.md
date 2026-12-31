@@ -73,6 +73,7 @@ bookstore/                          directory from --puroro_out
 │       allocator-api2
 │       bitvec
 │       bytes
+│       unmanaged
 └── lib.rs
       puroro                        re-export of the puroro crate
       mod demo                      package demo
@@ -133,8 +134,9 @@ client and server modules next to the message types. Message bytes go through
 Custom allocators are not supported on this path. tonic builds each codec with
 `Default` and requires decoded messages to be `Send + 'static`, so stubs always
 decode with the `Global` allocator (for example `HelloRequest`, not
-`HelloRequest<&Bump>`). Message APIs such as `new_in` / `merge_from` still
-accept a custom `A` outside gRPC.
+`HelloRequest<&Bump>`). Use the experimental `puroro-rpc` companion for
+allocator-aware gRPC ([Allocator-aware companion (experimental)](#allocator-aware-companion-experimental));
+message APIs such as `new_in` / `merge_from` also accept a custom `A` outside gRPC.
 
 ### Generate
 
@@ -162,7 +164,7 @@ Stub emission is on by default when services exist, and requires
 with `service` definitions when the plugin is built without `--features tonic`),
 or `tonic_client=false` / `tonic_server=false` to emit only one side. Option
 table:
-[`protoc-gen-puroro` README](protoc-gen-puroro/README.md#options-puroro_opt).
+[`protoc-gen-puroro` README](protoc-gen-puroro/README.md#options---puroro_opt).
 
 ### Depend on the generated crate
 
@@ -236,9 +238,12 @@ let reply = client.say_hello(Request::new(req)).await?.into_inner();
 assert_eq!(reply.message(), "Hello world");
 ```
 
-Avoid naming a message so its companion module collides with a stub leaf
-(`message GreeterClient` → `mod greeter_client`) or with the parent modules
-`tonic` / `rpc`.
+Stub modules live inside `pub mod tonic` / `pub mod rpc`, so avoid naming a
+message companion or subpackage `tonic` / `rpc` at the package root (those
+incompatible origins are rejected by codegen). Likewise, avoid defining two
+services in the same package whose stub leaf module names normalize to the same
+identifier (for example `Greeter` and `greeter` → `greeter_server` /
+`greeter_client`); duplicate leaf stub modules are rejected at codegen time.
 
 ### Allocator-aware companion (experimental)
 
@@ -299,7 +304,8 @@ the generated trait generically over the per-RPC arena allocator, wrap it with
 `GreeterServer::with_request_alloc` so requests and responses share each RPC's
 arena, and pick `ArenaPool` (multi-threaded) or `LocalArenaPool` (`!Send` /
 single-threaded). Streaming handlers in this example use `futures::stream::unfold`
-from the `futures` crate:
+from the `futures` crate, and `bumpalo` requires
+`bumpalo = { version = "3", features = ["allocator-api2"] }`:
 
 ```rust,ignore
 use std::sync::Arc;
@@ -446,7 +452,7 @@ protoc --plugin=protoc-gen-puroro=$PWD/target/debug/protoc-gen-puroro --puroro_o
 
 Open items (not permanent refusals). The full list is [DESIGN.md §8](https://github.com/wada314/puroro/blob/master/DESIGN.md#8-future-work).
 
-- gRPC with custom allocators. The tonic stubs do not support them (tonic restriction); see [gRPC stubs (tonic)](#grpc-stubs-tonic).
+- gRPC with custom allocators. The tonic stubs do not support them (tonic restriction); see [gRPC stubs (tonic)](#grpc-stubs-tonic). Use the experimental [`puroro-rpc` companion](#allocator-aware-companion-experimental) (currently unpublished).
 - Richer packing for `Any` on well-known types. `Timestamp` ↔ `SystemTime` and `Duration` ↔ `std::time::Duration` helpers already live in [`puroro-types`](puroro-types/).
 - Full runtime reflection / `DynamicMessage` and parsed descriptor object graphs. Light identity (`Message::FULL_NAME`) is always on; encoded `FileDescriptorSet` bytes are an opt-in `descriptors` feature on generated crates (see `DESIGN.md` §3.1). A reflect layer would sit above `puroro-types`, not in this crate.
 - Extensions (`extend` / proto2 extension fields). Deferred; see [DESIGN.md §6.5](https://github.com/wada314/puroro/blob/master/DESIGN.md#65-extensions-not-yet-implemented).

@@ -3,10 +3,7 @@
 use crate::alloc_pool::{RequestAllocFamily, RequestAllocProvider};
 use crate::block_on::block_on;
 use crate::byte_chunks::{ByteChunkStream, byte_chunk_channel};
-use crate::frame::{
-    DEFAULT_MAX_DECODING_MESSAGE_SIZE, DEFAULT_MAX_ENCODING_MESSAGE_SIZE,
-    encode_payload_frame_with_limit,
-};
+use crate::frame::{DEFAULT_MAX_DECODING_MESSAGE_SIZE, DEFAULT_MAX_ENCODING_MESSAGE_SIZE};
 use crate::grpc_write::{self, ResponseWriteFuture, ResponseWriter};
 use crate::metadata::Metadata;
 use crate::service::{
@@ -79,13 +76,20 @@ where
 }
 
 impl<'a> ServerBuilder<Global, dyn DynService<Global> + Send + Sync + 'a> {
-    pub(crate) fn new() -> Self {
+    /// Creates a new [`ServerBuilder`] using [`Global`] and `Send + Sync` service storage.
+    pub fn new() -> Self {
         Self {
             request_alloc: Global,
             max_decoding_message_size: DEFAULT_MAX_DECODING_MESSAGE_SIZE,
             max_encoding_message_size: DEFAULT_MAX_ENCODING_MESSAGE_SIZE,
             _service: PhantomData,
         }
+    }
+}
+
+impl<'a> Default for ServerBuilder<Global, dyn DynService<Global> + Send + Sync + 'a> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -426,6 +430,11 @@ where
 }
 
 impl<P, S: ?Sized> ServerRouter<P, S> {
+    /// Returns the number of registered services.
+    pub fn service_count(&self) -> usize {
+        self.services.len()
+    }
+
     /// Sets the maximum inbound gRPC message payload size accepted by the
     /// server (defaults to [`DEFAULT_MAX_DECODING_MESSAGE_SIZE`]).
     pub fn max_decoding_message_size(mut self, limit: usize) -> Self {
@@ -585,10 +594,11 @@ where
 /// Servers built with [`ServerBuilder::local`] host `!Send` services and bump
 /// allocators without `Arc` or `Rc` overhead.
 ///
-/// Live HTTP/2 dispatches through `h2::serve` or `h2::serve_connection`.
-/// [`serve`](Self::serve) / [`handle`](Self::handle) are buffered helpers for
-/// in-memory tests: they feed a complete request body into that same
-/// open-stream dispatch path.
+/// Live HTTP/2 dispatches through `h2::serve*`, `h2::serve_listener*`,
+/// `h2::serve_connection*`, or `h2::serve_io*` (all driving
+/// [`dispatch`](Self::dispatch)). [`serve`](Self::serve) /
+/// [`handle`](Self::handle) are buffered helpers for in-memory tests: they feed
+/// a complete request body into that same open-stream dispatch path.
 pub struct Server<P = Global, S: ?Sized = dyn DynService<Global> + Send + Sync> {
     request_alloc: P,
     services: Vec<Box<S>>,
@@ -710,8 +720,10 @@ where
 
     /// Dispatch one inbound RPC over [`BufferedIncoming`] for mock transports.
     ///
-    /// Feeds the complete body into the open-stream dispatcher, then writes the
-    /// accumulated [`CallOutcome`]. Live HTTP/2 does not use this path.
+    /// Blocks the current OS thread via [`handle`](Self::handle) (no async
+    /// reactor), feeds the complete body into the open-stream dispatcher, then
+    /// writes the accumulated [`CallOutcome`]. Live HTTP/2 does not use this
+    /// path.
     pub fn serve<I>(&self, incoming: I) -> Result<(), I::Error>
     where
         I: BufferedIncoming,
@@ -726,8 +738,10 @@ where
 
     /// Buffered test helper: complete request frame in, [`CallOutcome`] out.
     ///
-    /// Runs [`dispatch`](Self::dispatch) to completion on the current thread.
-    /// Prefer live `h2` for incremental I/O.
+    /// Runs [`dispatch`](Self::dispatch) to completion by blocking the current
+    /// OS thread with an internal thread-park executor (no async reactor).
+    /// Prefer live `h2` (`h2::serve*`, `h2::serve_listener*`,
+    /// `h2::serve_connection*`, `h2::serve_io*`) for incremental I/O.
     pub fn handle(&self, path: &str, metadata: Metadata, framed_request: &[u8]) -> CallOutcome {
         let (tx, chunks) = byte_chunk_channel();
         if !framed_request.is_empty() {
@@ -762,16 +776,6 @@ impl ResponseWriter for LimitedResponseWriter<'_> {
 
     fn send_headers(&mut self, metadata: &Metadata) -> Result<(), Status> {
         self.inner.send_headers(metadata)
-    }
-
-    fn send_message_payload<'a>(
-        &'a mut self,
-        protobuf_payload: &'a [u8],
-    ) -> ResponseWriteFuture<'a> {
-        match encode_payload_frame_with_limit(protobuf_payload, self.max_encoding_message_size()) {
-            Ok(framed) => self.inner.send_framed_bytes(framed),
-            Err(status) => grpc_write::ready(Err(status)),
-        }
     }
 
     fn send_framed_bytes(&mut self, framed: Bytes) -> ResponseWriteFuture<'_> {
@@ -874,6 +878,15 @@ mod tests {
                 .into_router()
                 .build()
                 .max_encoding_message_size(),
+            DEFAULT_MAX_ENCODING_MESSAGE_SIZE
+        );
+
+        let router = super::ServerBuilder::new().into_router();
+        assert_eq!(router.service_count(), 0);
+        let default_router = super::ServerBuilder::default().into_router();
+        assert_eq!(default_router.service_count(), 0);
+        assert_eq!(
+            default_router.build().max_encoding_message_size(),
             DEFAULT_MAX_ENCODING_MESSAGE_SIZE
         );
     }

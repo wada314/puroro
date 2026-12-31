@@ -39,7 +39,7 @@ Generate a crate with `--puroro_opt=rpc=true` (see root [`README.md`](https://gi
 
 ### Service implementation
 
-The bidi handler below uses `futures::stream::unfold` from the `futures` crate.
+The bidi handler below uses `futures::stream::unfold` from the `futures` crate, and `bumpalo` requires `bumpalo = { version = "3", features = ["allocator-api2"] }` so `&Bump` implements `allocator_api2::alloc::Allocator`.
 
 ```rust,ignore
 use bumpalo::Bump;
@@ -196,7 +196,7 @@ drop(inbound);
 resp_bump.reset();
 ```
 
-For non-TCP transports on the client side, dial with `h2::Channel::from_io(stream).await?` and wrap it with `GreeterClient::new(channel)`. For custom server transports without `h2` or `tokio`, drive `Server::dispatch(path, metadata, chunks, writer).await` using `puroro_rpc::transport::{ByteChunkStream, ResponseWriter}`.
+For non-TCP transports on the client side, dial with `h2::Channel::from_io(stream).await?` and wrap it with `GreeterClient::new(channel)`. For custom server transports without `h2` or `tokio`, drive `server.dispatch(path, metadata, chunks, Box::new(writer)).await` using `puroro_rpc::transport::{ByteChunkStream, ResponseWriter}`.
 
 ## License
 

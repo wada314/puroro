@@ -4,8 +4,9 @@ Plan for generating gRPC client/server stubs from `service` / `rpc` definitions,
 wired to the existing `puroro::tonic::PuroroCodec` bridge.
 
 Status: shipped (v1). Stub/message module-name clash guard is implemented in
-`ModuleForest`. In-process unary round-trip lives in `puroro-codegen-tests`
-`grpc_helloworld` under `--features tonic`.
+`ModuleForest`. Unary, server-streaming, and client-streaming loopback
+round-trips live in `puroro-codegen-tests` `grpc_helloworld` under
+`--features tonic`.
 
 **Allocator / companion posture (locked):** tonic stubs are an **easy path**, not
 the allocator-first gRPC companion. Do not invest in stub-side custom `A`
@@ -90,9 +91,9 @@ Companion public API / layering / Global+bumpalo test matrix: see
 
 - ~~**In-process tonic server+client round-trip fixture.**~~ Done —
   `grpc_helloworld` under `--features tonic` binds `TcpIncoming` on loopback,
-  serves `GreeterServer`, and calls unary `say_hello` plus server-streaming
-  `say_hello_stream`. Needs optional `tokio` on the codegen-tests `tonic`
-  feature.
+  serves `GreeterServer`, and calls unary `say_hello`, server-streaming
+  `say_hello_stream`, and client-streaming `say_hello_client_stream`. Needs
+  optional `tokio` on the codegen-tests `tonic` feature.
 
 ## Current state
 
@@ -101,7 +102,7 @@ Companion public API / layering / Global+bumpalo test matrix: see
 | `puroro` feature `tonic` / `PuroroCodec` | Shipped — `with_alloc`; `Default` → `Global` |
 | `FileDescriptorProto.service` + views | Shipped |
 | Resolve / emit tonic stubs | Shipped (v1); clash guard shipped |
-| `grpc_helloworld` fixture | Compile check + unary / server-streaming loopback under `--features tonic` |
+| `grpc_helloworld` fixture | Compile check + unary / server-streaming / client-streaming loopback under `--features tonic` |
 | DESIGN / README / IMPLEMENTATION | Stub codegen marked shipped (v1) |
 
 Message types already default `A = Global`, so stub signatures can name
@@ -149,18 +150,19 @@ For `package helloworld; service Greeter { rpc SayHello(HelloRequest) returns (H
 ```text
 helloworld::HelloRequest
 helloworld::HelloReply
-helloworld::greeter_client::GreeterClient
-helloworld::greeter_server::{Greeter, GreeterServer}
+helloworld::tonic::greeter_client::GreeterClient
+helloworld::tonic::greeter_server::{Greeter, GreeterServer}
+helloworld::{Greeter, GreeterServer, GreeterClient} // package glob re-exports
 ```
 
-Same placement tonic-prost uses: stub modules sit beside message types in the
-package module. Naming: `to_snake_case(ServiceName) + "_client"/"_server"`.
+Stub modules live under `pub mod tonic` (with leaf naming
+`to_snake_case(ServiceName) + "_client"/"_server"`) and are glob-reexported
+into the package module so short names work when only `tonic` is enabled.
 
-Collision note: `service Greeter` does not clash with companion `greeter` (the
-struct lives in the package module). The real risk is a message whose snake
-name equals a stub module — e.g. `message GreeterClient` → `greeter_client`
-alongside tonic's `{service}_client`. No generate-time guard yet; see Future
-work.
+Collision guard: `ModuleForest` merges `tonic` across `.proto` files in the
+same package, and rejects collisions between `tonic` and a package segment or
+message companion module, as well as duplicate leaf stub modules
+(`{service}_client` / `{service}_server`), with `Error::Codegen`.
 
 ### Message types in stubs
 

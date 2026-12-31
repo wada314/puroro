@@ -1,6 +1,7 @@
 //! Minimal `Message` types for ser/de microbenchmarks.
 
 use ::allocator_api2::alloc::{Allocator, Global};
+use ::allocator_api2::vec::Vec as AllocVec;
 use ::bitvec::array::BitArray;
 use ::bitvec::order::Lsb0;
 use ::bytes::{Buf, BufMut};
@@ -201,7 +202,7 @@ impl<A: Allocator + Clone> Message for FlatScalars<A> {
         ::puroro_rt::encode_message_in(self, alloc, buf)
     }
 
-    fn encode_to_vec_in(&self, alloc: A) -> ::allocator_api2::vec::Vec<u8, A>
+    fn encode_to_vec_in(&self, alloc: A) -> AllocVec<u8, A>
     where
         A: Clone,
     {
@@ -356,7 +357,7 @@ impl<A: Allocator + Clone> Message for Nest<A> {
         ::puroro_rt::encode_message_in(self, alloc, buf)
     }
 
-    fn encode_to_vec_in(&self, alloc: A) -> ::allocator_api2::vec::Vec<u8, A>
+    fn encode_to_vec_in(&self, alloc: A) -> AllocVec<u8, A>
     where
         A: Clone,
     {
@@ -500,7 +501,7 @@ impl<A: Allocator + Clone> Message for Leaf<A> {
         ::puroro_rt::encode_message_in(self, alloc, buf)
     }
 
-    fn encode_to_vec_in(&self, alloc: A) -> ::allocator_api2::vec::Vec<u8, A>
+    fn encode_to_vec_in(&self, alloc: A) -> AllocVec<u8, A>
     where
         A: Clone,
     {
@@ -660,7 +661,7 @@ macro_rules! impl_wrap_message {
                 ::puroro_rt::encode_message_to_vec(self)
             }
 
-            fn encode_to_vec_in(&self, alloc: A) -> ::allocator_api2::vec::Vec<u8, A>
+            fn encode_to_vec_in(&self, alloc: A) -> AllocVec<u8, A>
             where
                 A: Clone,
             {
@@ -810,7 +811,7 @@ impl<A: Allocator + Clone> Message for PackedInts<A> {
         ::puroro_rt::encode_message_in(self, alloc, buf)
     }
 
-    fn encode_to_vec_in(&self, alloc: A) -> ::allocator_api2::vec::Vec<u8, A>
+    fn encode_to_vec_in(&self, alloc: A) -> AllocVec<u8, A>
     where
         A: Clone,
     {
@@ -1008,7 +1009,7 @@ impl<A: Allocator + Clone> Message for StringHeavy<A> {
         ::puroro_rt::encode_message_in(self, alloc, buf)
     }
 
-    fn encode_to_vec_in(&self, alloc: A) -> ::allocator_api2::vec::Vec<u8, A>
+    fn encode_to_vec_in(&self, alloc: A) -> AllocVec<u8, A>
     where
         A: Clone,
     {
@@ -1188,7 +1189,7 @@ impl<A: Allocator + Clone> Message for ShortStrings<A> {
         ::puroro_rt::encode_message_in(self, alloc, buf)
     }
 
-    fn encode_to_vec_in(&self, alloc: A) -> ::allocator_api2::vec::Vec<u8, A>
+    fn encode_to_vec_in(&self, alloc: A) -> AllocVec<u8, A>
     where
         A: Clone,
     {

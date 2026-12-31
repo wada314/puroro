@@ -1040,8 +1040,7 @@ async fn open_bidi_dropping_response_aborts_sender_and_trailers_only_error() {
             let err = timeout(STEP_TIMEOUT, resp)
                 .await
                 .expect("headers timeout")
-                .err()
-                .expect("expected Trailers-Only PermissionDenied");
+                .expect_err("expected Trailers-Only PermissionDenied");
             assert_eq!(err.code(), Code::PermissionDenied);
             assert!(
                 err.message().contains("denied early"),

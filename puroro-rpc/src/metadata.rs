@@ -10,7 +10,7 @@ use ::thiserror::Error;
 
 /// Custom metadata for one gRPC call (request headers, response headers, or
 /// trailers). Thin wrapper; the concrete map is [`HeaderMap`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Metadata {
     inner: HeaderMap,
 }
@@ -117,6 +117,12 @@ impl From<HeaderMap> for Metadata {
     }
 }
 
+impl From<Metadata> for HeaderMap {
+    fn from(metadata: Metadata) -> Self {
+        metadata.inner
+    }
+}
+
 /// Name or value was not a valid HTTP header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("invalid gRPC metadata name or value")]
@@ -125,7 +131,7 @@ pub struct InvalidMetadata;
 #[cfg(test)]
 mod tests {
     use super::{InvalidMetadata, Metadata};
-    use ::http::{HeaderName, HeaderValue};
+    use ::http::{HeaderMap, HeaderName, HeaderValue};
     use ::std::vec::Vec;
 
     #[test]
@@ -328,5 +334,18 @@ mod tests {
         assert!(!md.contains_key("x-new"));
         assert_eq!(md.len(), 1);
         assert_eq!(md.get_str("x-keep"), Some("value"));
+    }
+
+    #[test]
+    fn partial_eq_and_into_header_map_round_trip() {
+        let mut a = Metadata::new();
+        a.insert_str("x-key", "val").unwrap();
+        let b = a.clone();
+        assert_eq!(a, b);
+        assert_ne!(a, Metadata::new());
+
+        let map: HeaderMap = a.clone().into();
+        assert_eq!(map.get("x-key").and_then(|v| v.to_str().ok()), Some("val"));
+        assert_eq!(Metadata::from(map), a);
     }
 }

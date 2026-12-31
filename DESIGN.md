@@ -39,9 +39,9 @@ This document specifies the **public interface** of the `puroro` Protocol Buffer
    - 6.5 [Extensions (not yet implemented)](#65-extensions-not-yet-implemented)
 7. [Design decisions and trade-offs](#7-design-decisions-and-trade-offs)
 8. [Future work](#8-future-work)
-   - 8.0 [Per-message traits (not yet generated)](#per-message-traits-not-yet-generated)
-   - 8.1 [Future lazy parsing](#future-lazy-parsing)
-   - 8.2 [Other future work](#other-future-work)
+   - [Per-message traits (not yet generated)](#per-message-traits-not-yet-generated)
+   - [Field-level lazy parsing](#field-level-lazy-parsing)
+   - [Other future work](#other-future-work)
 
 ---
 
@@ -53,9 +53,11 @@ The puroro project comprises several crates and tools with distinct roles:
 |---|---|
 | **`protobuf-core`** (git submodule) | Wire-format **primitives** — `Varint`, `Tag`, `WireType`, field I/O traits, varint read/write. Used by `puroro` and `puroro-rt`; **generated code does not import it directly**. |
 | **`unmanaged`** ([crates.io](https://crates.io/crates/unmanaged)) | Allocator-aware containers that panic on implicit `Drop` (`UnmanagedBox` / `UnmanagedVec` / `UnmanagedString`) plus `DeallocateIn` / `DefaultIn` / `CloneIn`. Generated `Drop` and catalog teardown call `deallocate` explicitly. |
-| **`puroro`** | **Stable user-facing runtime API** — `Message`, `Optional`, `HasDefault`, `DecodeError`, `WireType`, `UnknownField` / `UnknownPayload`. Library users depend on this crate; generated message code imports it for traits, accessor return types, and error handling. |
+| **`puroro`** | **Stable user-facing runtime API** — `Message`, `Optional`, `HasDefault`, `DecodeError`, `WireType`, `UnknownField` / `UnknownPayload`. Optional Cargo feature `tonic` adds `puroro::tonic::PuroroCodec`. Library users depend on this crate; generated message code imports it for traits, accessor return types, and error handling. |
 | **`puroro-rt`** | **Generated-code runtime** — composable field catalog (`fields::*`, `MessageCommon`), wire encode/decode helpers (`encode` / `decode` modules), `ProtoDefault`, and allocator-aware string/bytes utilities. Generated crates depend on it **internally**; library users of generated messages must not need to name or import it (see [§4](#public-signatures-must-not-surface-puroro-rt)). Semver is looser than `puroro`. See [IMPLEMENTATION.md §4](IMPLEMENTATION.md#4-shared-infrastructure). |
-| **Code generator** (`protoc-gen-puroro`) | `protoc` plugin that reads `.proto` input and emits Rust implementing the API in this document. **Primary execution path:** `--puroro_out=…`. Other invocation styles (standalone CLI, `build.rs` wrapper, etc.) are permitted but not required. External crates use leading-`::` paths (`::puroro::…`, `::puroro_rt::…`); names inside the generated module forest use `self::_root::…` ([Path qualification](#path-qualification)). **Implementation status** (pipeline vs field emission): [IMPLEMENTATION.md §3](IMPLEMENTATION.md#3-implementation-status). |
+| **`puroro-types`** | Generated `google.protobuf` descriptor messages and well-known types (`descriptors` / `wkt` features); leaf crate not depended on by `puroro` or `puroro-rt`. |
+| **`puroro-rpc`** | Experimental allocator-aware gRPC companion (`publish = false`) — independent `AReq` / `AResp`, per-RPC arena pools (`LocalArenaPool` / `ArenaPool`), `codegen` / `transport`, and optional `h2` HTTP/2 client/server adapter. |
+| **Code generator** (`protoc-gen-puroro`) | `protoc` plugin that reads `.proto` input and emits Rust implementing the API in this document. Optional Cargo features `tonic` and `puroro-rpc` emit gRPC service stubs. **Primary execution path:** `--puroro_out=…`. Other invocation styles (standalone CLI, `build.rs` wrapper, etc.) are permitted but not required. External crates use leading-`::` paths (`::puroro::…`, `::puroro_rt::…`); names inside the generated module forest use `self::_root::…` ([Path qualification](#path-qualification)). **Implementation status** (pipeline vs field emission): [IMPLEMENTATION.md §3](IMPLEMENTATION.md#3-implementation-status). |
 
 **Reference schema.** The `Task` and `Address` messages in [§4 Reference schema](#reference-schema) are the **canonical examples** for describing and reviewing generated code. All field-pattern subsections (§4.1–4.10) and [IMPLEMENTATION.md](IMPLEMENTATION.md) use this same schema unless noted otherwise.
 
@@ -287,6 +289,7 @@ Generated Rust is not hand-edited. Navigational comments in generated output are
 | File-level `enum Status` | Type `Status` under the package module (exact file splitting is an implementation detail) |
 | Nested `enum Kind` inside `Task` | Type `Kind` in Task's companion (`example::v1::task::Kind`) |
 | `oneof notification` inside `Task` | Submodule `example::v1::task::notification` (see [§4.7](#47-oneof-fields)) |
+| `service Greeter` | `tonic` stubs under `example::v1::tonic::{greeter_client, greeter_server}` (`#[cfg(feature = "tonic")]`) and `puroro-rpc` stubs under `example::v1::rpc::{greeter_client, greeter_server}` (`#[cfg(feature = "rpc")]` / `#[cfg(feature = "rpc-h2")]`), plus glob re-exports into `example::v1`. |
 
 Do **not** `pub use` a nested type into the same module as its parent struct. That is what would make `message Foo { message Foo {} }` (and `message Foo { enum Foo {} }`) collide.
 
@@ -398,7 +401,7 @@ Because `UpperCamelCase` and `UPPER_SNAKE_CASE` never land on lowercase keywords
 
 **`crate_name` is a Cargo package name, not a proto name.** `--puroro_opt=crate_name=` must be lowercase ASCII letters, digits, `-`, or `_`, and must start with a letter. The default is `generated`. This string is the directory and the `[package] name`; it is not a Rust module inside `lib.rs`.
 
-**Left to merge or to `rustc`.** Companion modules that collide with a package segment are merged. Two messages that generate the same item name in one module are not renamed; `rustc` reports the duplicate.
+**Left to merge or to `rustc`.** Companion modules that collide with a package segment are merged. `tonic` / `rpc` service-stub containers merge across `.proto` files in the same package, while incompatible origins (a stub container colliding with a package segment or message companion module) and duplicate leaf service stub modules (`{service}_server` / `{service}_client`) are rejected at codegen time with `Error::Codegen` (`ModuleForest`). Two messages that generate the same item name in one module are not renamed; `rustc` reports the duplicate.
 
 ### Public signatures must not surface `puroro-rt`
 
@@ -738,8 +741,10 @@ pub fn watchers(&self) -> &[Address<A>];
 pub fn watchers_mut(&mut self) -> impl DerefMut<Target = Vec<Address<A>, A>> + '_;
 pub fn clear_watchers(&mut self);
 
-// Append: push an empty element, then fill it (or copy_from an owned Address)
-task.watchers_mut().push().street_mut().set("2 Side Rd");
+// Append: build an Address, then push it
+let mut addr = Address::new();
+addr.street_mut().set("2 Side Rd");
+task.watchers_mut().push(addr);
 assert_eq!(task.watchers().get(0).unwrap().street().get(), "2 Side Rd");
 ```
 
@@ -1096,7 +1101,7 @@ Same layering as singular fields (`EncodeType::View` / `ValueLayout::Mut` → ge
 
 | Layer | Role |
 |---|---|
-| [`MapKey`](puroro-rt/src/fields/wire/map_element.rs) | `key_from_view` (sized copy vs string allocate) |
+| [`MapKey`](puroro-rt/src/fields/map.rs) | `key_from_view` (sized copy vs string allocate) |
 | [`RepeatedElement::RefView`](puroro-rt/src/fields/wire/repeated_element.rs) | Shared key/value view + `as_ref_view` (identity vs string/bytes `Deref`) |
 | [`RepeatedElementMut::MutTarget`](puroro-rt/src/fields/wire/repeated_element.rs) | `_mut` target (`i32`, `String<A>`, …) |
 | [`MapRef`](src/map.rs) / [`MapMut`](src/map.rs) | User API: `get` / `get_mut` / `entry_mut` / `remove` take `impl Borrow<K>` |
@@ -1192,7 +1197,7 @@ impl<A: Allocator + Clone + Default> Default for Task<A> { … }
 
 **Bound-view accessors (`bind` / `bind_mut`).** Every field family — [`SingularField`](puroro-rt/src/fields/singular/field.rs), [`RepeatedField`](puroro-rt/src/fields/repeated/field.rs), and [`OneofSlot`](puroro-rt/src/fields/oneof.rs) — uses the same inherent call shape (`field.bind(&self._common)` / `field.bind_mut(&mut self._common)`). Each returns a short-lived view (`SingularFieldRef` / `SingularFieldMut`, `RepeatedFieldRef` / `RepeatedFieldMut`, `OneofSlotRef` / `OneofSlotMut`) that carries `(field, common)` together. The actual operation (`optional` / `value` / `as_slice` / `get` / `value_mut` / `merge` / `clear` / …) is a consuming method on that view. This keeps the field struct a pure storage holder. Generated getters call `self.record.field::<{ FIELD }>()` / `field_mut::<{ FIELD }>()`, which perform this bind and return the same view — e.g. `self.record.field::<{ task::FIELD_OWNER_ID }>().optional()` or `self.record.field_mut::<{ task::FIELD_PRIORITY }>().clear()`. `Record` does not implement `HasField`. The catalog call remains `field.bind(&common)` / `field.bind_mut(&mut common)`. Binding happens even when a particular accessor does not consult `common` (e.g. `IMPLICIT` `value()`, repeated `as_slice()`), so read and write share one shape. The presence bit index for EXPLICIT / LEGACY_REQUIRED fields is a **const generic on the field type** (`Explicit<BIT>`), not a runtime argument to `bind` / `bind_mut`. Encode / `deallocate` / `validate_required` stay as plain field methods that take `&common` directly (they are not generated getters). Getter / `_mut` payload types (`Ref` / `Mut`) live on [`ValueLayout`](puroro-rt/src/fields/shared/value_layout.rs) (`EncodeType::View` / `ValueLayout::Mut`), not on a separate singular-access trait.
 
-Varint and LEN singular fields share one runtime type, [`SingularField`](puroro-rt/src/fields/singular/field.rs), parametrised by allocator-free [`SingularType`](puroro-rt/src/fields/wire/singular_type.rs) markers such as `ProtoInt32` / `ProtoString` / `ProtoBool`, field allocator `A`, and value layout `L` (`Inline` default, [`BitPacked<VALUE_BIT>`](puroro-rt/src/fields/shared/value_layout.rs) for singular/oneof `bool`, or [`InlineOrHeap<SSO_BIT>`](puroro-rt/src/fields/shared/value_layout.rs) for default singular `string` / `bytes` — see [IMPLEMENTATION.md §7](IMPLEMENTATION.md#7-field-wrappers) / [§14](IMPLEMENTATION.md#14-singular-fields) / [§17.2](IMPLEMENTATION.md#172-string--bytes-inline-optimisation)). The field stores `L::Slot` (bare scalars / unmanaged payloads / SSO). **`repeated bool` must not use `BitPacked`** — store plain `bool` elements with no MessageCommon bit index (see [IMPLEMENTATION.md § Bit-packed bool](IMPLEMENTATION.md#bit-packed-bool-protobool)). Nested messages use the same wrapper with `T = ProtoMessage<M>` (sample `origin` / `assignee` / `postal`; repeated / map store `Element = M`). Getters are `Option<&M>` / `&mut M` / `&[M]` / `Vec<M, A>`.
+Varint and LEN singular fields share one runtime type, [`SingularField`](puroro-rt/src/fields/singular/field.rs), parametrised by allocator-free [`SingularType`](puroro-rt/src/fields/wire/singular_type.rs) markers such as `ProtoInt32` / `ProtoString` / `ProtoBool`, field allocator `A`, and value layout `L` (`Inline` default, [`BitPacked<VALUE_BIT>`](puroro-rt/src/fields/shared/value_layout.rs) for singular/oneof `bool`, or [`InlineOrHeap<SSO_BIT>`](puroro-rt/src/fields/shared/value_layout.rs) for default singular `string` / `bytes` — see [IMPLEMENTATION.md §7](IMPLEMENTATION.md#7-field-wrappers) / [§14](IMPLEMENTATION.md#14-singular-fields) / [§17.2](IMPLEMENTATION.md#172-string--bytes-inline-optimisation)). The field stores `L::Slot` (bare scalars / unmanaged payloads / SSO). **`repeated bool` must not use `BitPacked`** — store plain `bool` elements with no MessageCommon bit index (see [IMPLEMENTATION.md § Bit-packed bool](IMPLEMENTATION.md#bit-packed-bool-protobool--bitpacked)). Nested messages use the same wrapper with `T = ProtoMessage<M>` (sample `origin` / `assignee` / `postal`; repeated / map store `Element = M`). Getters are `Option<&M>` / `&mut M` / `&[M]` / `Vec<M, A>`.
 
 **Decode API:**
 
@@ -1429,7 +1434,7 @@ Field-level `::puroro::Lazy<M>` is shipped for non-`oneof` singular length-delim
 
 - **Unknown-field preservation opt-out.** `(puroro.unknown_fields) = DISCARD` bakes [`DiscardUnknowns`](puroro-rt/src/unknown_fields.rs). File-level / package default is not wired.
 - **Unknown-field reject-on-decode.** Shipped as `(puroro.unknown_fields) = REJECT` ([§4.9](#49-unknown-fields)). This failure is outside the protobuf spec. File-level / package default is not wired, same as Discard.
-- **Service / RPC stub codegen.** Shipped: `protoc-gen-puroro` (built with its opt-in `tonic` Cargo feature) emits cfg-gated tonic client/server stubs (generated-crate feature `tonic`) wired to `puroro::tonic::PuroroCodec`. Unary and server-streaming loopback round-trips are covered by `puroro-codegen-tests` `grpc_helloworld`. Stub/message module-name clash guard is implemented in `ModuleForest`.
+- **Service / RPC stub codegen.** Shipped: `protoc-gen-puroro` (built with its opt-in `tonic` Cargo feature) emits cfg-gated tonic client/server stubs (generated-crate feature `tonic`) wired to `puroro::tonic::PuroroCodec`. Unary, server-streaming, and client-streaming loopback round-trips are covered by `puroro-codegen-tests` `grpc_helloworld`. Stub/message module-name clash guard is implemented in `ModuleForest`.
 - **gRPC with custom allocators.** Not supported via tonic stubs (tonic’s `Default` codec construction and `Send + 'static` bounds). Separate companion (`puroro-rpc`, guide in [`puroro-rpc/README.md`](puroro-rpc/README.md)): [`.cursor/plans/puroro-rpc.md`](.cursor/plans/puroro-rpc.md) (`AReq` / `AResp` independent, async unary and client-streaming with one response, async server-streaming / bidi `Response<Stream>`, handler futures not `Send`, crate-root application types + `Server::dispatch` for custom transports + `DEFAULT_MAX_DECODING_MESSAGE_SIZE` / `DEFAULT_MAX_ENCODING_MESSAGE_SIZE` with `max_decoding_message_size` / `max_encoding_message_size` on `ServerBuilder` / `ServerRouter` / `Server` (getters) / `Channel` / generated `{Service}Client` + per-RPC arena pools `LocalArenaPool` / `ArenaPool`, `puroro_rpc::codegen` for dispatch traits/`invoke_*`/`ResponseAlloc`/`SameAsRequest`/`FixedAlloc`, `puroro_rpc::transport` for custom transport/mock/framing helpers with `#[non_exhaustive]` `FrameError`, feature `h2` with `serve*`/`serve_listener*`/`serve_io*`/`serve_connection*`/`Channel::connect`/`Channel::from_io`/`open_bidi`/`TypedBidiSender`/`BidiRequest`/`#[non_exhaustive]` `h2::Error`/opaque `H2Error`, `rpc::{…}_client` over `Channel` with reserved-method and normalized-name collision guards and `rpc::{…}_server` with `with_request_alloc`; stub emission requires `protoc-gen-puroro`'s opt-in `puroro-rpc` Cargo feature). Remaining: crates.io cut for `puroro-rpc`, trailers-only OK unary handling, compression, and TLS. Tonic posture: [plan decision](.cursor/plans/service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).
 - **Well-known types / descriptor messages.** Leaf crate [`puroro-types`](puroro-types/) ships generated `google.protobuf` descriptor messages and common WKTs (`descriptors` / `wkt` features). `puroro` / `puroro-rt` do not depend on it (avoids a cycle). Hand-written `Timestamp` ↔ [`SystemTime`](https://doc.rust-lang.org/std/time/struct.SystemTime.html) and `Duration` ↔ [`std::time::Duration`](https://doc.rust-lang.org/std/time/struct.Duration.html) helpers (plus `normalize`) ship in that crate; richer packing for `Any` is still open. Wrapper `From`/`Into` would need codegen special cases and is not planned.
 - **Descriptor set embedding.** [`Message::FULL_NAME`](#31-message-identity-and-descriptors) and the generated-crate `descriptors::FILE_DESCRIPTOR_SET` embedding (raw `proto_file` LEN bodies) are shipped. Parsed descriptor object graphs / reflection stay below.

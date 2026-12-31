@@ -14,9 +14,10 @@ use ::thiserror::Error;
 /// - <https://grpc.io/docs/guides/status-codes/>
 ///
 /// [`google.rpc.Code`]: https://github.com/googleapis/googleapis/blob/master/google/rpc/code.proto
-#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromPrimitive)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, TryFromPrimitive)]
 #[repr(i32)]
 pub enum Code {
+    #[default]
     Ok = 0,
     Cancelled = 1,
     Unknown = 2,
@@ -69,6 +70,12 @@ impl Code {
             Self::DataLoss => "15",
             Self::Unauthenticated => "16",
         }
+    }
+}
+
+impl From<Code> for i32 {
+    fn from(code: Code) -> Self {
+        code.to_i32()
     }
 }
 
@@ -280,6 +287,7 @@ mod tests {
         Code, Status, percent_decode_grpc_message, status_from_header_map, status_trailers,
     };
     use ::http::{HeaderMap, HeaderValue};
+    use ::std::collections::HashSet;
     use ::std::string::String;
 
     // Canonical `google.rpc.Code` spans contiguous discriminants `0..=16`.
@@ -490,5 +498,19 @@ mod tests {
             let decoded = status_from_header_map(trailers.as_header_map()).expect("decoded");
             assert_eq!(decoded, status);
         }
+    }
+
+    #[test]
+    fn code_default_hash_and_from_i32() {
+        assert_eq!(Code::default(), Code::Ok);
+        assert_eq!(i32::from(Code::Ok), 0);
+        assert_eq!(i32::from(Code::InvalidArgument), 3);
+
+        let mut set = HashSet::new();
+        set.insert(Code::Ok);
+        set.insert(Code::Internal);
+        assert!(set.contains(&Code::Ok));
+        assert!(set.contains(&Code::Internal));
+        assert!(!set.contains(&Code::NotFound));
     }
 }

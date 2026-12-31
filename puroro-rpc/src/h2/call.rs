@@ -24,7 +24,7 @@ use ::futures_core::Stream;
 use ::futures_util::StreamExt as _;
 use ::futures_util::future::{Either, select};
 use ::h2::client as h2_client;
-use ::h2::{Error as H2CrateError, RecvStream};
+use ::h2::{Error as H2CrateError, Reason, RecvStream};
 use ::http::Response as HttpResponse;
 use ::puroro::Message;
 use ::std::future::poll_fn;
@@ -157,10 +157,17 @@ where
 /// emitted by codegen). Callers can therefore allocate a request message in a
 /// local arena (for example `&Bump`), call [`Self::send`] without turbofish,
 /// drop the message, and reset the arena before the next send.
-#[derive(Debug)]
 pub struct TypedBidiSender<Tag> {
     inner: BidiSender,
     _tag: PhantomData<fn() -> Tag>,
+}
+
+impl<Tag> fmt::Debug for TypedBidiSender<Tag> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TypedBidiSender")
+            .field("inner", &self.inner)
+            .finish()
+    }
 }
 
 impl<Tag> TypedBidiSender<Tag> {
@@ -320,6 +327,30 @@ where
     }
 }
 
+struct AbortOnDrop(Option<JoinHandle<()>>);
+
+impl AbortOnDrop {
+    fn new(handle: JoinHandle<()>) -> Self {
+        Self(Some(handle))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+
+    fn abort_now(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.abort_now();
+    }
+}
+
 impl Channel {
     /// Encode `request`, send one unary RPC, decode the response with
     /// `response_alloc`.
@@ -371,21 +402,21 @@ impl Channel {
         // Send the request body on a spawned task so an early server response
         // (e.g. Unimplemented before reading a large request) is still observed
         // instead of failing or stalling on flow control.
-        let send_task = ::tokio::spawn(async move {
+        let mut send_task = AbortOnDrop::new(::tokio::spawn(async move {
             let _ = send_data_when_capacity(&mut send_stream, framed, true).await;
-        });
+        }));
 
         let http_response = match response_fut.await {
             Ok(resp) => resp,
             Err(e) => {
-                send_task.abort();
+                send_task.abort_now();
                 return Err(transport_status(e.into()));
             }
         };
         let (headers, maybe_body) = match classify_streaming_response(http_response) {
             Ok(ok) => ok,
             Err(status) => {
-                send_task.abort();
+                send_task.abort_now();
                 return Err(status);
             }
         };
@@ -397,12 +428,12 @@ impl Channel {
                 let chunks = chunks.with_max_decoding_message_size(limit);
                 ::tokio::spawn(async move {
                     let _ = pipe_recv_to_chunks(&mut recv_body, tx).await;
-                    send_task.abort();
+                    send_task.abort_now();
                 });
                 Streaming::new(chunks, response_alloc)
             }
             None => {
-                send_task.abort();
+                send_task.abort_now();
                 let (tx, chunks) = byte_chunk_channel();
                 tx.close();
                 Streaming::new(chunks.with_max_decoding_message_size(limit), response_alloc)
@@ -585,6 +616,13 @@ impl Channel {
     /// use [`Self::open_bidi`]. Response messages are decoded on the calling
     /// task, so `Resp` and `Resp::Alloc` are not required to be `Send` or
     /// `'static` (`&Bump` works).
+    ///
+    /// If `requests` yields `Err(Status)` or a message exceeds
+    /// `max_encoding_message_size` before response headers arrive, `call_bidi`
+    /// resets the stream and returns that `Err(Status)` directly (once response
+    /// headers have arrived, request-side errors surface on the returned
+    /// [`Streaming`] unless the server already completed with Trailers-Only
+    /// OK).
     pub async fn call_bidi<ReqStream, Req, Resp>(
         &self,
         path: &str,
@@ -598,6 +636,11 @@ impl Channel {
         Resp: Message,
         Resp::Alloc: Clone,
     {
+        enum BidiSendError {
+            Client(Status),
+            Transport(Status),
+        }
+
         let (metadata, requests) = request.into_parts();
         let encoding_limit = self.encoding_limit();
 
@@ -613,47 +656,90 @@ impl Channel {
         // which ends this receiver even while `err_tx` is still held. A later
         // `send_error` on that clone is then a no-op, and `Streaming` yields
         // `None` without waiting for the request stream to end.
+        // Client-originated errors are also forwarded on `client_err_tx` and
+        // followed by an explicit `RST_STREAM(CANCEL)` so client-speaks-first
+        // servers do not stall `call_bidi` waiting for request frames.
         let (chunk_tx, chunk_rx) = byte_chunk_channel();
         let chunk_rx = chunk_rx.with_max_decoding_message_size(self.decoding_limit());
         let err_tx = chunk_tx.clone();
         let pipe_tx = chunk_tx;
+        let (client_err_tx, mut client_err_rx) = oneshot::channel::<Status>();
 
-        let send_task = ::tokio::spawn(async move {
+        let mut send_task = AbortOnDrop::new(::tokio::spawn(async move {
             let mut requests = pin!(requests);
-            let send_result: Result<(), Status> = async {
+            let send_result: Result<(), BidiSendError> = async {
                 while let Some(item) = requests.next().await {
-                    let msg = item?;
-                    let framed = encode_message_frame_with_limit(&msg, encoding_limit)?;
+                    let msg = item.map_err(BidiSendError::Client)?;
+                    let framed = encode_message_frame_with_limit(&msg, encoding_limit)
+                        .map_err(BidiSendError::Client)?;
                     send_data_when_capacity(&mut send_stream, framed, false)
                         .await
-                        .map_err(|e| Status::new(Code::Unavailable, e.to_string()))?;
+                        .map_err(|e| {
+                            BidiSendError::Transport(Status::new(Code::Unavailable, e.to_string()))
+                        })?;
                 }
                 send_data_when_capacity(&mut send_stream, Bytes::new(), true)
                     .await
-                    .map_err(|e| Status::new(Code::Unavailable, e.to_string()))?;
+                    .map_err(|e| {
+                        BidiSendError::Transport(Status::new(Code::Unavailable, e.to_string()))
+                    })?;
                 Ok(())
             }
             .await;
-            if let Err(status) = send_result {
-                err_tx.send_error(status);
+            match send_result {
+                Ok(()) => {}
+                Err(BidiSendError::Client(status)) => {
+                    let _ = client_err_tx.send(status.clone());
+                    err_tx.send_error(status);
+                    send_stream.send_reset(Reason::CANCEL);
+                }
+                Err(BidiSendError::Transport(status)) => {
+                    err_tx.send_error(status);
+                }
             }
             // Drop `send_stream` only after the Status is queued.
-        });
+        }));
 
-        let http_response = match response_fut.await {
-            Ok(resp) => resp,
-            Err(e) => {
-                send_task.abort();
-                return Err(transport_status(e.into()));
+        let http_response = {
+            let mut response_fut = pin!(response_fut);
+            match select(response_fut.as_mut(), &mut client_err_rx).await {
+                Either::Left((Ok(resp), _)) => resp,
+                Either::Left((Err(e), _)) => {
+                    send_task.abort_now();
+                    if let Ok(Some(client_status)) = client_err_rx.try_recv() {
+                        return Err(client_status);
+                    }
+                    return Err(transport_status(e.into()));
+                }
+                Either::Right((Ok(client_status), _)) => {
+                    send_task.abort_now();
+                    return Err(client_status);
+                }
+                Either::Right((Err(_), response_fut)) => match response_fut.await {
+                    Ok(resp) => resp,
+                    Err(e) => {
+                        send_task.abort_now();
+                        return Err(transport_status(e.into()));
+                    }
+                },
             }
         };
         let (headers, maybe_body) = match classify_streaming_response(http_response) {
             Ok(ok) => ok,
             Err(status) => {
-                send_task.abort();
+                if matches!(status.code(), Code::Unavailable | Code::Cancelled)
+                    && let Ok(Some(client_status)) = client_err_rx.try_recv()
+                {
+                    send_task.abort_now();
+                    return Err(client_status);
+                }
+                send_task.abort_now();
                 return Err(status);
             }
         };
+        // Disarm `AbortOnDrop`: bidi callers may keep sending after the server
+        // half-closes or sends Trailers-Only OK.
+        send_task.disarm();
         match maybe_body {
             Some(mut recv_body) => {
                 ::tokio::spawn(async move {
@@ -699,5 +785,28 @@ fn ensure_ok(outcome: &CallOutcome) -> Result<(), Status> {
         Ok(())
     } else {
         Err(status)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BidiSender, TypedBidiSender};
+    use ::core::sync::atomic::AtomicBool;
+    use ::futures_channel::mpsc;
+    use ::std::sync::Arc;
+
+    #[test]
+    fn typed_bidi_sender_debug_without_tag_debug_bound() {
+        struct NonDebugTag;
+
+        let (tx, _rx) = mpsc::channel(1);
+        let sender = TypedBidiSender::<NonDebugTag>::new(BidiSender {
+            tx,
+            done_rx: None,
+            closed_status: None,
+            aborted: Arc::new(AtomicBool::new(false)),
+            encoding_limit: usize::MAX,
+        });
+        assert!(format!("{sender:?}").contains("TypedBidiSender"));
     }
 }

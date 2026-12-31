@@ -21,6 +21,7 @@ use crate::response::Response;
 use crate::status::{Code, Status};
 use ::allocator_api2::alloc::Allocator;
 use ::bytes::{Bytes, BytesMut};
+use ::core::fmt;
 use ::core::future::{Future, poll_fn};
 use ::core::mem;
 use ::core::pin::{Pin, pin};
@@ -47,6 +48,21 @@ where
     alloc: M::Alloc,
     max_decoding_message_size: usize,
     done: bool,
+}
+
+impl<M> fmt::Debug for Streaming<M>
+where
+    M: Message,
+    M::Alloc: Clone,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Streaming")
+            .field("pending_len", &self.pending.len())
+            .field("buffered_len", &self.buf.len())
+            .field("max_decoding_message_size", &self.max_decoding_message_size)
+            .field("done", &self.done)
+            .finish_non_exhaustive()
+    }
 }
 
 // No field of `Streaming` is structurally pinned (it never exposes a pinned
@@ -1158,5 +1174,13 @@ mod tests {
         let err = block_on(stream.reject_extra_frame("unary")).expect_err("truncated 2nd frame");
         assert_eq!(err.code(), Code::Internal);
         assert!(stream.done && stream.buf.is_empty() && stream.pending.is_empty());
+    }
+
+    #[test]
+    fn streaming_and_response_streaming_implement_debug() {
+        let stream = Streaming::<Point<Global>>::new(chunks_from(&[]), Global);
+        assert!(format!("{stream:?}").contains("Streaming"));
+        let response = Response::new(stream);
+        assert!(format!("{response:?}").contains("Streaming"));
     }
 }

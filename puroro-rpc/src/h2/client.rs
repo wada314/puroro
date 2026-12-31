@@ -18,9 +18,7 @@ use ::core::task::Poll;
 use ::futures_util::future::{Either, select};
 use ::h2::client::{self as h2_client, SendRequest};
 use ::h2::{Error as H2CrateError, RecvStream, SendStream};
-use ::http::{
-    HeaderMap, HeaderName, Method, Request, Response as HttpResponse, StatusCode, Uri, header,
-};
+use ::http::{HeaderMap, Method, Request, Response as HttpResponse, StatusCode, Uri, header};
 use ::std::future::poll_fn;
 use ::tokio::io::{AsyncRead, AsyncWrite};
 use ::tokio::net::TcpStream;
@@ -288,17 +286,11 @@ pub(super) async fn read_unary_outcome(
             };
             return Ok(CallOutcome::from_status(err_status));
         }
-        let mut trailers = Metadata::new();
-        if let Some(code) = parts.headers.remove("grpc-status") {
-            trailers.insert(HeaderName::from_static("grpc-status"), code);
-        }
-        if let Some(msg) = parts.headers.remove("grpc-message") {
-            trailers.insert(HeaderName::from_static("grpc-message"), msg);
-        }
+        parts.headers.remove(header::CONTENT_TYPE);
         return Ok(CallOutcome {
             headers: Metadata::new(),
             body: Bytes::new(),
-            trailers,
+            trailers: Metadata::from(parts.headers),
         });
     }
 

@@ -1,6 +1,6 @@
 # puroro-rpc — allocator-aware gRPC companion
 
-Status: **design locked**; **phases 2–5 + bidi + client-streaming on master** — sole
+Status: **design locked**; **shipped (experimental, `publish = false`)** — sole
 [`Service`](../../puroro-rpc/src/service.rs) entry is open-stream
 [`call`](../../puroro-rpc/src/service.rs) (incremental request bytes +
 [`ResponseWriter`](../../puroro-rpc/src/grpc_write.rs)); routers use
@@ -9,19 +9,27 @@ Status: **design locked**; **phases 2–5 + bidi + client-streaming on master** 
 [`invoke_bidi`](../../puroro-rpc/src/service.rs) /
 [`invoke_client_streaming`](../../puroro-rpc/src/service.rs) /
 [`invoke_unimplemented`](../../puroro-rpc/src/service.rs) (re-exported under
-[`puroro_rpc::codegen`](../../puroro-rpc/src/codegen.rs)). Buffered
+[`puroro_rpc::codegen`](../../puroro-rpc/src/codegen.rs)). [`Server::dispatch`](../../puroro-rpc/src/server.rs)
+drives open streams directly; buffered
 [`Server::handle`](../../puroro-rpc/src/server.rs) /
 [`Server::serve`](../../puroro-rpc/src/server.rs) /
 [`BufferedIncoming`](../../puroro-rpc/src/transport.rs) feed a complete body into
-the same `call`. Convenience feature `h2`
-([`serve_connection`](../../puroro-rpc/src/h2/server.rs) /
-[`serve_io_with_shutdown`](../../puroro-rpc/src/h2/server.rs) /
+the same `dispatch` / `call`. Per-RPC arena pools (`ArenaPool` / `LocalArenaPool`
+via `RequestAllocProvider`) and `max_decoding_message_size` /
+`max_encoding_message_size` are shipped. Convenience feature `h2`
+([`serve*`](../../puroro-rpc/src/h2/server.rs) /
+[`serve_listener*`](../../puroro-rpc/src/h2/server.rs) /
+[`serve_connection*`](../../puroro-rpc/src/h2/server.rs) /
+[`serve_io*`](../../puroro-rpc/src/h2/server.rs) /
 [`Channel::connect`](../../puroro-rpc/src/h2/client.rs) /
-[`Channel::from_io`](../../puroro-rpc/src/h2/client.rs)) calls `call` so unary,
-server-streaming, client-streaming, and **bidi** interleave without freezing the
-accept loop;
-typed `{service}_client` over `h2::Channel` (gated behind `rpc-h2`) with
-`tonic`/`rpc` parent modules + package globs. Next: user-facing docs.
+[`Channel::from_io`](../../puroro-rpc/src/h2/client.rs) /
+[`open_bidi`](../../puroro-rpc/src/h2/call.rs) / `TypedBidiSender`) calls
+`dispatch` so unary, server-streaming, client-streaming, and **bidi** interleave
+without freezing the accept loop; typed `{service}_client` over `h2::Channel`
+(gated behind `rpc-h2`, emitted via plugin feature `puroro-rpc`) with
+`tonic`/`rpc` parent modules + package globs. User-facing docs live in
+`README.md` and `puroro-rpc/README.md`. Remaining: crates.io cut (#254),
+trailers-only OK unary, compression / TLS.
 
 Depends on: [service-rpc-stub-codegen.md — tonic vs allocator-first](service-rpc-stub-codegen.md#decision-tonic-vs-allocator-first-grpc).
 
@@ -74,7 +82,7 @@ Provide a gRPC client/server stack for puroro messages where:
 │ gRPC + puroro                                                │
 │   Framing, Server::serve, Request/Response wrappers    │
 │   Decode with AReq, handler, encode with AResp               │
-│   Generated service traits (plugin feature `rpc`)            │
+│   Generated service traits (plugin feature `puroro-rpc`)       │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -143,38 +151,33 @@ where
 ```
 
 `Request<M>` carries metadata + `alloc() -> M::Alloc` (the `AReq` used to
-decode) + `into_inner() -> M`. Handlers build responses with any `AResp`
+decode) + `into_body() -> M`. Handlers build responses with any `AResp`
 (`HelloReply::new_in(...)` / `HelloReply::new()` for Global).
 
 ### `add_service` + allocator type erasure
 
-`Server::builder().request_allocator(A).add_service(svc).build()` uses
-**type-state**, not `dyn` erasure of `A`:
+The original sketch below used unboxed type-state. The **shipped** API uses
+`ServerBuilder` / `ServerRouter` storing boxed `DynService` (direct `AReq`) or
+`DynScopedService` (per-RPC `RequestAllocProvider`, such as `ArenaPool` /
+`LocalArenaPool`), with `ServerBuilder::local()` opting out of `Send + Sync`.
+Generated wrappers expose `GreeterServer::new`,
+`GreeterServer::with_request_alloc` (`SameAsRequest`), and
+`GreeterServer::with_response_alloc` (`FixedAlloc<AResp>`):
 
 ```text
-Builder<(), ()> --request_allocator(AReq)--> Builder<AReq, ()>
-Builder<AReq, ()> --add_service(S)--> Builder<AReq, S>
-Builder<AReq, S> --build()--> Server<AReq, S>
-  where S: Greeter<AReq, AResp> for some AResp (per method / associated)
+Server::builder()
+  .request_allocator(AReq) | .request_allocator_provider(pool)
+  [.local()]
+  .add_service(GreeterServer::new(svc) | GreeterServer::with_request_alloc(svc))
+  .build() -> Server<P, S>
 ```
-
-- The server value is monomorphized over `AReq` (and the service type).
-- For bump: each worker owns a `Bump`; the builder stores a **factory**
-  `FnMut(&Worker) -> AReq` (e.g. `|w| &w.bump`) so `AReq = &Bump` never has to
-  be `'static` in a type-erased slot.
-- Multiple services on one server share the same `AReq` factory. Different
-  `AResp` per method is fine (handler returns `HelloReply<AResp>`).
-- Do **not** `Box<dyn Greeter<…>>` with a single `A` in v1; that fights
-  `&Bump`. If multi-service type erasure is needed later, erase at the
-  **Bytes in / Bytes out** dispatcher boundary after encode, not at
-  `Message<A>`.
 
 ### Server startup (convenience `h2`)
 
 ```rust
 let server = Server::builder()
     .request_allocator(Global)
-    .add_service(MyGreeter)
+    .add_service(GreeterServer::new(MyGreeter))
     .build();
 h2::serve(server, "0.0.0.0:50051".parse()?).await?;
 // !Send AReq: accept TcpStream yourself, then
@@ -186,7 +189,7 @@ h2::serve(server, "0.0.0.0:50051".parse()?).await?;
 ```rust
 let server = Server::builder()
     .request_allocator(Global)
-    .add_service(MyGreeter)
+    .add_service(GreeterServer::new(MyGreeter))
     .build();
 // `incoming` implements BufferedIncoming (path / headers / body / respond).
 server.serve(incoming)?;
@@ -196,7 +199,7 @@ server.serve(incoming)?;
 
 ```rust
 let channel = h2::Channel::connect("http://127.0.0.1:50051").await?;
-// Generated GreeterClient wraps Channel once client stubs land on this path.
+// Generated GreeterClient (shipped under feature `rpc-h2`) wraps Channel.
 let mut req = HelloRequest::new_in(Global);
 req.name_mut().push_str("world");
 let outcome = channel
@@ -360,9 +363,10 @@ paths.
 
 ## Known follow-ups (after phase 4 / 5 / bidi)
 
-- **`Server::handle` / `Server::serve` use `futures_executor::block_on`.**
+- **`Server::handle` / `Server::serve` use an internal thread-park `block_on` (no async reactor).**
   Ready / iterator-backed streams work on that buffered mock path; live HTTP/2
-  polls [`Service::call`](../../puroro-rpc/src/service.rs) (re-exported at
+  drives [`Server::dispatch`](../../puroro-rpc/src/server.rs) →
+  [`Service::call`](../../puroro-rpc/src/service.rs) (re-exported at
   [`puroro_rpc::codegen::Service`](../../puroro-rpc/src/codegen.rs)) directly.
 - **RPITIT response `Stream` has no lifetime / GAT.** Borrowing `&Bump` or
   request data into the returned stream is awkward today (owned streams work).
@@ -375,10 +379,10 @@ paths.
   length-prefixed response frame after `grpc-status: 0` (payload may be empty).
   A peer that sends trailers-only / zero DATA on OK surfaces as `Internal` from
   `decode_frame`. Empty-friendly tolerance is deferred.
-- **Phase 6 user docs.** Expand the root README companion walkthrough beyond the
-  short experimental note (full-path vs glob, `GreeterClient::new(Channel)`,
-  allocator matrix, open-stream bidi). Tonic section stays “no custom alloc on
-  tonic stubs”.
+- ~~**Phase 6 user docs.**~~ **Done** — walkthroughs live in `README.md`
+  (`#allocator-aware-companion-experimental`) and `puroro-rpc/README.md`
+  (full-path vs glob, `GreeterClient::new(Channel)`, arena pools, open-stream
+  bidi). Tonic section stays “no custom alloc on tonic stubs”.
 - **crates.io cut for `puroro-rpc`.** Generated manifests use a git dependency
   today (`publish = false`); switch to a version dep when published.
 

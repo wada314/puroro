@@ -41,7 +41,7 @@ impl From<FrameError> for Status {
     }
 }
 
-fn check_encoding_payload_len(
+pub(crate) fn check_encoding_payload_len(
     payload_len: usize,
     max_encoding_message_size: usize,
 ) -> Result<(), Status> {
@@ -121,6 +121,7 @@ pub(crate) fn encode_payload_frame_with_limit(
 /// Frames an already-encoded protobuf payload into a single owned [`Bytes`],
 /// rejecting payloads whose length exceeds `u32::MAX` or overflows `usize`
 /// with the frame header before allocating.
+#[cfg(test)]
 pub(crate) fn encode_payload_frame(payload: &[u8]) -> Result<Bytes, Status> {
     encode_payload_frame_with_limit(payload, DEFAULT_MAX_ENCODING_MESSAGE_SIZE)
 }

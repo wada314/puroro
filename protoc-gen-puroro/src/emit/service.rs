@@ -1,6 +1,6 @@
 //! Emit tonic client/server stubs from resolved [`Service`] values.
 //!
-//! Uses [`tonic_build::CodeGenBuilder`] with [`::puroro::tonic::PuroroCodec`].
+//! Uses [`tonic_build::CodeGenBuilder`] with `::puroro::tonic::PuroroCodec`.
 //! Stub modules are sealed tonic style; `module_tree::layout` injects
 //! `mod _root` so request / response paths can use `self::_root::…` like the
 //! rest of the forest.

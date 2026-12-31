@@ -104,8 +104,10 @@ impl ByteChunkSender {
 
     /// End the stream for every clone.
     ///
-    /// Items already queued are still delivered. Later [`Self::send_chunk`] /
-    /// [`Self::send_error`] calls on a surviving clone do nothing.
+    /// Items already queued are still delivered. After close, later
+    /// [`Self::send_error`] calls on a surviving clone do nothing, while later
+    /// [`Self::send_chunk`] calls drop the chunk and return
+    /// `Err(Status)` with [`Code::Unavailable`].
     pub fn close(self) {
         let waker = {
             let mut guard = self.lock();

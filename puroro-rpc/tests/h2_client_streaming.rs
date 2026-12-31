@@ -81,7 +81,7 @@ async fn bind_loopback() -> (TcpListener, SocketAddr) {
     (listener, addr)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn loopback_client_streaming_sums_requests() {
     let (listener, addr) = bind_loopback().await;
     let server = Server::builder()
@@ -114,10 +114,10 @@ async fn loopback_client_streaming_sums_requests() {
         drop(client);
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[::tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn loopback_client_streaming_handler_status() {
     let (listener, addr) = bind_loopback().await;
     let server = Server::builder()
@@ -149,7 +149,7 @@ async fn loopback_client_streaming_handler_status() {
         drop(client);
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }
 
 fn point_in(bump: &::bumpalo::Bump, x: i32, y: i32) -> Point<&::bumpalo::Bump> {
@@ -159,7 +159,7 @@ fn point_in(bump: &::bumpalo::Bump, x: i32, y: i32) -> Point<&::bumpalo::Bump> {
     p
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[::tokio::test(flavor = "current_thread")]
 async fn loopback_client_streaming_bump_requests_and_response() {
     use ::bumpalo::Bump;
     use ::core::cell::Cell;
@@ -204,10 +204,10 @@ async fn loopback_client_streaming_bump_requests_and_response() {
         drop(client);
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[::tokio::test(flavor = "current_thread")]
 async fn loopback_client_streaming_request_stream_error_is_deterministic() {
     use ::bumpalo::Bump;
     use ::std::sync::Mutex;
@@ -316,10 +316,10 @@ async fn loopback_client_streaming_request_stream_error_is_deterministic() {
         drop(client);
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[::tokio::test(flavor = "current_thread")]
 async fn loopback_client_streaming_early_server_error_with_open_bump_stream() {
     use ::bumpalo::Bump;
     use ::futures::channel::mpsc;
@@ -369,7 +369,7 @@ async fn loopback_client_streaming_early_server_error_with_open_bump_stream() {
         drop(client);
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }
 
 #[test]
@@ -391,7 +391,7 @@ fn call_client_streaming_future_is_send_when_inputs_are_send() {
     let _ = check;
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[::tokio::test(flavor = "current_thread")]
 async fn loopback_client_streaming_empty_stream_with_bump() {
     use ::bumpalo::Bump;
 
@@ -427,10 +427,10 @@ async fn loopback_client_streaming_empty_stream_with_bump() {
         drop(client);
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[::tokio::test(flavor = "current_thread")]
 async fn loopback_client_streaming_transport_reset_prefers_early_server_status() {
     use ::bumpalo::Bump;
     use ::bytes::Bytes;
@@ -453,7 +453,7 @@ async fn loopback_client_streaming_transport_reset_prefers_early_server_status()
         let mut conn = builder.handshake::<_, Bytes>(tcp).await.expect("handshake");
         let (request, mut respond) = conn.accept().await.expect("accept").expect("request");
         let body = request.into_body();
-        tokio::spawn(async move {
+        ::tokio::spawn(async move {
             let _ = poll_fn(|cx| conn.poll_closed(cx)).await;
         });
 
@@ -507,5 +507,5 @@ async fn loopback_client_streaming_transport_reset_prefers_early_server_status()
         drop(client);
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }

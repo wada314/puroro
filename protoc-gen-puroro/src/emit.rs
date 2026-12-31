@@ -1,9 +1,10 @@
 //! Prepare `syn::Item` trees from a resolved schema (`Prepared*` + quote).
 //!
 //! Current scope: file-level and nested enums/messages with singular / repeated
-//! scalar / string / bytes / bool / enum / message fields, real oneofs, and
-//! maps with legal keys and Copy scalar / bool values. Orchestration (resolve,
-//! target selection, forest install, layout) lives in [`mod@crate::generate`].
+//! scalar / string / bytes / bool / enum / message fields, groups / delimited
+//! messages, field-level lazy messages, real oneofs, maps, and optional gRPC
+//! service stubs (`tonic` / `puroro-rpc`). Orchestration (resolve, target
+//! selection, forest install, layout) lives in [`mod@crate::generate`].
 
 use crate::descriptor::{ProtoFqn, UnknownFieldsPolicy};
 use crate::error::{Error, Result};
@@ -69,7 +70,7 @@ mod service;
 mod service_rpc;
 mod type_path;
 
-pub(crate) use context::EmitContext;
+pub(crate) use self::context::EmitContext;
 
 /// Crate-level inner attributes (`//!` / `/*!` header and clippy allows).
 ///

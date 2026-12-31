@@ -21,7 +21,9 @@
 //! - Cargo feature `tonic` — optional `puroro::tonic` module (`tonic::codec::Codec`
 //!   adapter). Service stub codegen and the user walkthrough live in the
 //!   [gRPC stubs (tonic)](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic)
-//!   section of the repository README
+//!   section of the repository README. For allocator-aware gRPC (including
+//!   `&Bump`), see the experimental sibling **`puroro-rpc`** crate
+//!   ([Allocator-aware companion](https://github.com/wada314/puroro/blob/master/README.md#allocator-aware-companion-experimental))
 //!
 //! Generated crates may opt into a `descriptors` feature that embeds a
 //! `FileDescriptorSet` byte slice (`DESIGN.md` §3.1); that surface lives on

@@ -103,7 +103,7 @@ fn frame_point(point: &Point<Global>) -> Bytes {
     Bytes::from(framed)
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[::tokio::test(flavor = "current_thread")]
 async fn unary_await_yields_to_sibling_unary() {
     let (listener, addr) = {
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
@@ -143,7 +143,7 @@ async fn unary_await_yields_to_sibling_unary() {
         let mut slow_fut = pin!(slow_fut);
 
         timeout(Duration::from_secs(2), async {
-            tokio::select! {
+            ::tokio::select! {
                 result = &mut slow_fut => panic!("slow unary finished before release: {result:?}"),
                 started = started_rx => started.expect("handler dropped the start signal"),
             }
@@ -170,5 +170,5 @@ async fn unary_await_yields_to_sibling_unary() {
         assert_eq!(reply.into_body().x(), 7);
     };
 
-    tokio::join!(server_task, client_task);
+    ::tokio::join!(server_task, client_task);
 }

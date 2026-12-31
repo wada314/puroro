@@ -46,6 +46,7 @@ cargo bench -p puroro-benches -- --test
 cargo fmt --all
 cargo clippy --all-targets --workspace \
   --exclude puroro-codegen-tests --exclude puroro-types --exclude puroro-benches --exclude address-view-spike
+cargo clippy --all-targets -p puroro --features tonic
 cargo clippy --all-targets -p puroro-rpc --features h2
 cargo clippy --all-targets -p protoc-gen-puroro --features tonic
 cargo clippy --all-targets -p protoc-gen-puroro --features puroro-rpc
@@ -67,7 +68,7 @@ RUSTDOCFLAGS='-D warnings' cargo doc --no-deps -p puroro-rpc --features h2
 cargo test -p puroro-codegen-tests --features tonic
 ```
 
-`cargo test` also runs rustdoc examples (doctests). CI (`.github/workflows/rust.yml`) runs fmt, clippy (`-D warnings`, excluding generated/archive/bench crates, plus `puroro-rpc --features h2` and `protoc-gen-puroro` with `tonic`, `puroro-rpc`, and `--all-features`), tests, codegen fixtures (plain, `--features tonic`, `--features rpc`, and `--features rpc-h2`), and `cargo doc` with `RUSTDOCFLAGS=-D warnings` for the first-party packages above (including `puroro-rpc` with default features and `--features h2`). The plain codegen-tests job does not compile `cfg(feature = "tonic")`, `cfg(feature = "rpc")`, or `cfg(feature = "rpc-h2")` stub modules. Bench smoke stays in `.github/workflows/benches.yml`. `puroro-types` is excluded from workspace clippy like other protoc-generated surfaces (its `build.rs` needs `protoc` + bindeps).
+`cargo test` also runs rustdoc examples (doctests). CI (`.github/workflows/rust.yml`) runs fmt, clippy (`-D warnings`, excluding generated/archive/bench crates, plus `puroro --features tonic`, `puroro-rpc --features h2`, and `protoc-gen-puroro` with `tonic`, `puroro-rpc`, and `--all-features`), tests, codegen fixtures (plain, `--features tonic`, `--features rpc`, and `--features rpc-h2`), and `cargo doc` with `RUSTDOCFLAGS=-D warnings` for the first-party packages above (including `puroro-rpc` with default features and `--features h2`). The plain codegen-tests job does not compile `cfg(feature = "tonic")`, `cfg(feature = "rpc")`, or `cfg(feature = "rpc-h2")` stub modules. Bench smoke stays in `.github/workflows/benches.yml`. `puroro-types` is excluded from workspace clippy like other protoc-generated surfaces (its `build.rs` needs `protoc` + bindeps).
 
 Criterion benches are the unpublished `puroro-benches` member (`publish = false`). Sources live in `puroro-benches/benches/`. The `puroro` package sets `autobenches = false` so Cargo does not pick those files up as its own targets. Do not move the targets back onto `puroro`. A `puroro` dev-dependency on `puroro-rt` makes `cargo publish -p puroro` wait for `puroro-rt`, which itself depends on `puroro`.
 

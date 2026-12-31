@@ -63,7 +63,7 @@ where
 ///
 /// For unary / server-streaming the body is one decoded [`Message`]. For
 /// client-streaming and bidi it is a [`crate::Streaming`] of request messages.
-#[derive(Debug)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Request<T> {
     metadata: Metadata,
     body: T,
@@ -204,5 +204,15 @@ mod tests {
         assert_eq!(md.get("x-alloc").unwrap(), "bump");
         assert_eq!(out.x(), 60);
         assert_eq!(out.y(), 80);
+    }
+
+    #[test]
+    fn derived_clone_default_and_eq() {
+        let default_req: Request<i32> = Request::default();
+        assert_eq!(default_req, Request::new(0));
+        let mut req = Request::new(5_i32);
+        req.metadata_mut().insert_str("x-k", "v").unwrap();
+        assert_eq!(req.clone(), req);
+        assert_ne!(req, default_req);
     }
 }

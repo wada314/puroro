@@ -6,12 +6,14 @@
 //! dropped.
 //!
 //! [`LocalArenaPool`] is a single-threaded (`RefCell`-backed) pool suitable for
-//! `!Send` arenas and `h2::serve_connection`. [`ArenaPool`] is a thread-safe
-//! (`Mutex`-backed) pool suitable for multi-threaded `h2::serve` when the arena
-//! type and callbacks are `Send` / `Sync`.
+//! `!Send` arenas and `h2::serve_connection*` / `h2::serve_io*`. [`ArenaPool`]
+//! is a thread-safe (`Mutex`-backed) pool suitable for multi-threaded
+//! `h2::serve*` / `h2::serve_listener*` when the arena type and callbacks are
+//! `Send` / `Sync`.
 
 use ::allocator_api2::alloc::{Allocator, Global};
 use ::core::fmt;
+use ::core::hash::{Hash, Hasher};
 use ::core::marker::PhantomData;
 use ::core::mem;
 use ::std::boxed::Box;
@@ -40,6 +42,38 @@ pub trait RequestAllocFamily: 'static {
 /// [`RequestAllocFamily`] producing `&'rpc T` for any `'static` arena `T`
 /// whose shared reference implements [`Allocator`].
 pub struct BorrowedAlloc<T>(PhantomData<fn() -> T>);
+
+impl<T> Clone for BorrowedAlloc<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for BorrowedAlloc<T> {}
+
+impl<T> Default for BorrowedAlloc<T> {
+    fn default() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<T> PartialEq for BorrowedAlloc<T> {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl<T> Eq for BorrowedAlloc<T> {}
+
+impl<T> Hash for BorrowedAlloc<T> {
+    fn hash<H: Hasher>(&self, _state: &mut H) {}
+}
+
+impl<T> fmt::Debug for BorrowedAlloc<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BorrowedAlloc").finish()
+    }
+}
 
 impl<T> RequestAllocFamily for BorrowedAlloc<T>
 where
@@ -602,6 +636,7 @@ mod tests {
     use ::core::cell::Cell;
     use ::core::ptr;
     use ::std::boxed::Box;
+    use ::std::collections::HashSet;
     use ::std::panic::{self, AssertUnwindSafe};
     use ::std::rc::Rc;
     use ::std::sync::Arc;
@@ -973,5 +1008,20 @@ mod tests {
             lease.allocator().allocated_bytes_including_metadata()
         };
         assert!(after_bytes <= CAP_BYTES);
+    }
+
+    #[test]
+    fn borrowed_alloc_implements_marker_traits_without_t_bounds() {
+        struct Opaque;
+
+        let a: BorrowedAlloc<Opaque> = BorrowedAlloc::default();
+        let b = a;
+        let c = a;
+        assert_eq!(b, c);
+        assert!(format!("{a:?}").contains("BorrowedAlloc"));
+
+        let mut set = HashSet::new();
+        set.insert(b);
+        assert!(set.contains(&c));
     }
 }

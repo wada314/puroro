@@ -3,7 +3,7 @@
 //! client + HTTP/2 loopback (`--features rpc-h2`; fixture passes `rpc=true`).
 
 use crate::grpc_helloworld::helloworld::{HelloReply, HelloRequest};
-use puroro::{Message, StringMut};
+use ::puroro::{Message, StringMut};
 
 #[test]
 fn hello_messages_round_trip_without_tonic_feature() {
@@ -147,12 +147,24 @@ mod rpc_stubs {
 
     #[test]
     fn rpc_stub_types_are_public() {
+        use ::core::any::type_name;
+        assert_eq!(
+            crate::grpc_helloworld::helloworld::rpc::greeter_server::SERVICE_NAME,
+            "helloworld.Greeter"
+        );
+        assert_eq!(
+            GreeterServer::<TestGreeter>::SERVICE_NAME,
+            "helloworld.Greeter"
+        );
         #[cfg(feature = "rpc-h2")]
-        let _ = ::std::any::type_name::<GreeterClient>();
-        let _ = ::std::any::type_name::<GreeterServer<TestGreeter>>();
-        #[cfg(feature = "rpc-h2")]
-        let _ = ::std::any::type_name::<NestedGreeterClient>();
-        let _ = ::std::any::type_name::<NestedGreeterServer<TestGreeter>>();
+        {
+            assert_eq!(GreeterClient::SERVICE_NAME, "helloworld.Greeter");
+            assert_eq!(NestedGreeterClient::SERVICE_NAME, "helloworld.Greeter");
+            let _ = type_name::<GreeterClient>();
+            let _ = type_name::<NestedGreeterClient>();
+        }
+        let _ = type_name::<GreeterServer<TestGreeter>>();
+        let _ = type_name::<NestedGreeterServer<TestGreeter>>();
         fn _trait_bound<T: Greeter<Global>>() {}
         fn _nested_trait_bound<T: NestedGreeter<Global>>() {}
         let _ = <HelloRequest<Global> as Message>::FULL_NAME;
@@ -160,7 +172,8 @@ mod rpc_stubs {
 
     #[test]
     fn rpc_stub_clone_and_debug() {
-        let server = GreeterServer::new(TestGreeter);
+        let mut server = GreeterServer::new(TestGreeter);
+        let _: &mut TestGreeter = server.get_mut();
         let cloned = server.clone();
         assert!(format!("{cloned:?}").contains("GreeterServer"));
 
@@ -1174,11 +1187,12 @@ mod tonic_stubs {
 
     #[test]
     fn stub_types_are_public() {
+        use ::core::any::type_name;
         // Touch the names so a missing emit fails this fixture under `--features tonic`.
-        let _ = std::any::type_name::<GreeterClient<Channel>>();
-        let _ = std::any::type_name::<GreeterServer<()>>();
-        let _ = std::any::type_name::<NestedGreeterClient<Channel>>();
-        let _ = std::any::type_name::<NestedGreeterServer<()>>();
+        let _ = type_name::<GreeterClient<Channel>>();
+        let _ = type_name::<GreeterServer<()>>();
+        let _ = type_name::<NestedGreeterClient<Channel>>();
+        let _ = type_name::<NestedGreeterServer<()>>();
         fn _server_trait_bound<T: Greeter>() {}
         fn _nested_server_trait_bound<T: NestedGreeter>() {}
         let _ = <HelloRequest<Global> as Message>::FULL_NAME;

@@ -9,7 +9,7 @@ use crate::metadata::Metadata;
 /// `Result<message, Status>` (metadata stays outside the stream). Trailers
 /// (`grpc-status` / `grpc-message`) are produced by the invoke / open-stream
 /// layer after the body finishes.
-#[derive(Debug)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Response<T> {
     metadata: Metadata,
     body: T,
@@ -137,5 +137,15 @@ mod tests {
         assert_eq!(md.get("x-alloc").unwrap(), "bump");
         assert_eq!(out.x(), 100);
         assert_eq!(out.y(), 120);
+    }
+
+    #[test]
+    fn derived_clone_default_and_eq() {
+        let default_resp: Response<i32> = Response::default();
+        assert_eq!(default_resp, Response::new(0));
+        let mut resp = Response::new(5_i32);
+        resp.metadata_mut().insert_str("x-k", "v").unwrap();
+        assert_eq!(resp.clone(), resp);
+        assert_ne!(resp, default_resp);
     }
 }

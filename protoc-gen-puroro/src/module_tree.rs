@@ -15,7 +15,7 @@
 
 pub mod layout;
 
-pub(crate) use layout::nested_root_alias;
+pub(crate) use self::layout::nested_root_alias;
 
 use crate::descriptor::ProtoFqn;
 use crate::error::{Error, Result};

@@ -42,7 +42,7 @@ Comma-separated `key=value` pairs:
 | `tonic` | on when services exist | Emit `pub mod tonic` stubs + package glob re-exports (requires Cargo feature `tonic`; generated `tonic` dep uses `default-features = false`, `codegen` + `transport`, or `codegen` only when `tonic_client=false`); `false` suppresses |
 | `tonic_client` | on | Emit `{service}_client` under `tonic` when `tonic` is on |
 | `tonic_server` | on | Emit `{service}_server` under `tonic` when `tonic` is on |
-| `rpc` | off | Emit `pub mod rpc` companion stubs + package globs (requires Cargo feature `puroro-rpc`; `false` suppresses even if `rpc_client` / `rpc_server` are set; pair with `tonic=false` if built without `--features tonic`) |
+| `rpc` | off | Emit `pub mod rpc` companion stubs + package globs (bare `rpc` is shorthand for `rpc=true`; requires Cargo feature `puroro-rpc`; `false` suppresses even if `rpc_client` / `rpc_server` are set; pair with `tonic=false` if built without `--features tonic`) |
 | `rpc_client` | follows `rpc` (`false` if `rpc` unset) | Emit `{service}_client` under `rpc` (gated on generated feature `rpc-h2`, which enables `puroro-rpc/h2`) |
 | `rpc_server` | follows `rpc` (`false` if `rpc` unset) | Emit `{service}_server` under `rpc` (gated on generated feature `rpc`, with no `h2` / `tokio` dependency) |
 
@@ -52,9 +52,9 @@ Generated `Cargo.toml` feature layout for `puroro-rpc`:
 - Client only (`rpc=true,rpc_server=false` or `rpc_client=true`): only `rpc-h2 = ["dep:puroro-rpc", "puroro-rpc/h2"]` is emitted, and `pub mod rpc` / its globs are gated on `rpc-h2`.
 - Until `puroro-rpc` is published on crates.io, `puroro-rpc` is pulled from git (`https://github.com/wada314/puroro`); add `[patch.crates-io]` for `puroro` and `puroro-rt` (matching `rev`/`tag`) — and `[patch."https://github.com/wada314/puroro"]` for `puroro-rpc` when using a local checkout (see the comment in the generated `Cargo.toml`).
 
-The generate → depend → implement → call walkthrough for those stubs lives in the
-[puroro README — gRPC stubs (tonic)](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic)
-(and on docs.rs under [`puroro::tonic`](https://docs.rs/puroro/latest/puroro/tonic/index.html)).
+The generate → depend → implement → call walkthroughs live in the root `puroro` README:
+- [gRPC stubs (tonic)](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic) (and on docs.rs under [`puroro::tonic`](https://docs.rs/puroro/latest/puroro/tonic/index.html))
+- [Allocator-aware companion (`puroro-rpc`, experimental)](https://github.com/wada314/puroro/blob/master/README.md#allocator-aware-companion-experimental) (and [`puroro-rpc/README.md`](https://github.com/wada314/puroro/blob/master/puroro-rpc/README.md))
 
 ## Build the plugin from a checkout
 
