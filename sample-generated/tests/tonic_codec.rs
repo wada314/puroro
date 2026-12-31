@@ -108,8 +108,8 @@ async fn streaming_decode_with_required_field_succeeds() {
         .await
         .expect("status")
         .expect("one message");
-    assert_eq!(got.owner_id().get(), "alice");
-    assert_eq!(got.title().get(), "valid task");
+    assert_eq!(got.owner_id(), Some("alice"));
+    assert_eq!(got.title(), Some("valid task"));
     assert!(stream.message().await.expect("eof status").is_none());
 }
 

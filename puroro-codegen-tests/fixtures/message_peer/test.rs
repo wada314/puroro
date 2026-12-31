@@ -15,7 +15,7 @@ fn assignee_mut_creates_and_clear_removes() {
     let mut task = Task::new();
     task.assignee_mut().street_mut().push_str("Main");
     assert!(task.assignee().is_some());
-    assert_eq!(task.assignee().unwrap().street().get(), "Main");
+    assert_eq!(task.assignee().unwrap().street(), Some("Main"));
 
     task.clear_assignee();
     assert!(task.assignee().is_none());
@@ -32,7 +32,7 @@ fn empty_child_still_encodes_presence() {
 
     let decoded: Task = Task::decode(&bytes[..]).expect("decode");
     assert!(decoded.assignee().is_some());
-    assert!(!decoded.assignee().unwrap().street().is_set());
+    assert!(!decoded.assignee().unwrap().street().is_some());
 }
 
 #[test]
@@ -58,7 +58,7 @@ fn child_fields_merge_across_occurrences() {
     wire.extend_from_slice(&b);
 
     let task: Task = Task::decode(&wire[..]).expect("decode");
-    assert_eq!(task.assignee().unwrap().street().get(), "B");
+    assert_eq!(task.assignee().unwrap().street(), Some("B"));
 }
 
 #[test]
@@ -66,6 +66,6 @@ fn round_trip() {
     let mut task = Task::new();
     task.assignee_mut().street_mut().push_str("Oak");
     let decoded: Task = Task::decode(&task.encode_to_vec()[..]).expect("decode");
-    assert_eq!(decoded.assignee().unwrap().street().get(), "Oak");
+    assert_eq!(decoded.assignee().unwrap().street(), Some("Oak"));
     assert_eq!(decoded, task);
 }

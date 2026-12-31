@@ -11,16 +11,16 @@ fn keyword_package_and_enum_round_trip() {
     let mut item = Item::new();
     *item.kind_mut() = Kind::TYPE;
     *item.mode_mut() = Match::UNSPECIFIED;
-    assert_eq!(item.kind().get(), Kind::TYPE);
-    assert_eq!(item.mode().get(), Match::UNSPECIFIED);
+    assert_eq!(item.kind(), Kind::TYPE);
+    assert_eq!(item.mode(), Match::UNSPECIFIED);
 
     let decoded: Item = Item::decode(&item.encode_to_vec()[..]).expect("decode");
-    assert_eq!(decoded.kind().get(), Kind::TYPE);
-    assert_eq!(decoded.mode().get(), Match::UNSPECIFIED);
+    assert_eq!(decoded.kind(), Kind::TYPE);
+    assert_eq!(decoded.mode(), Match::UNSPECIFIED);
 
     let mut fallback = Item::new();
     *fallback.kind_mut() = Kind::SELF;
     let decoded_fallback: Item =
         Item::decode(&fallback.encode_to_vec()[..]).expect("decode KIND_self");
-    assert_eq!(decoded_fallback.kind().get(), Kind::SELF);
+    assert_eq!(decoded_fallback.kind(), Kind::SELF);
 }

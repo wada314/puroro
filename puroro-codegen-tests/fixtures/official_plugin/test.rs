@@ -42,11 +42,11 @@ fn code_generator_response_round_trip() {
 
     let decoded: CodeGeneratorResponse =
         CodeGeneratorResponse::decode(&resp.encode_to_vec()[..]).expect("decode");
-    assert_eq!(decoded.error().get(), b"boom");
-    assert_eq!(decoded.supported_features().get(), 3);
+    assert_eq!(decoded.error(), Some(b"boom".as_slice()));
+    assert_eq!(decoded.supported_features(), Some(3));
     assert_eq!(decoded.file().len(), 1);
-    assert_eq!(decoded.file()[0].name().get(), b"out.rs");
-    assert_eq!(decoded.file()[0].content().get(), b"fn main() {}");
+    assert_eq!(decoded.file()[0].name(), Some(b"out.rs".as_slice()));
+    assert_eq!(decoded.file()[0].content(), Some(b"fn main() {}".as_slice()));
 }
 
 #[test]
@@ -60,8 +60,8 @@ fn file_descriptor_proto_name_round_trip() {
 
     let decoded: FileDescriptorProto =
         FileDescriptorProto::decode(&file.encode_to_vec()[..]).expect("decode");
-    assert_eq!(decoded.name().get(), b"demo.proto");
-    assert_eq!(decoded.package().get(), b"demo");
+    assert_eq!(decoded.name(), Some(b"demo.proto".as_slice()));
+    assert_eq!(decoded.package(), Some(b"demo".as_slice()));
     assert_eq!(decoded.message_type().len(), 1);
-    assert_eq!(decoded.message_type()[0].name().get(), b"Task");
+    assert_eq!(decoded.message_type()[0].name(), Some(b"Task".as_slice()));
 }

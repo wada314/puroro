@@ -18,9 +18,9 @@ fn header_round_trip_eager() {
     assert!(bytes.contains(&0x0c));
 
     let decoded: Envelope = Envelope::decode(bytes.as_slice()).unwrap();
-    assert_eq!(decoded.header().unwrap().name().get(), b"hdr");
-    assert_eq!(decoded.header().unwrap().id().get(), 7);
-    assert_eq!(decoded.note().get(), b"n");
+    assert_eq!(decoded.header().unwrap().name(), Some(b"hdr".as_slice()));
+    assert_eq!(decoded.header().unwrap().id(), Some(7));
+    assert_eq!(decoded.note(), Some(b"n".as_slice()));
     assert_eq!(decoded, env);
 }
 
@@ -33,7 +33,7 @@ fn empty_header_still_encodes_group_frame() {
 
     let decoded: Envelope = Envelope::decode(bytes.as_slice()).unwrap();
     assert!(decoded.header().is_some());
-    assert!(!decoded.header().unwrap().name().is_set());
+    assert!(!decoded.header().unwrap().name().is_some());
 }
 
 #[test]
@@ -49,8 +49,8 @@ fn repeated_item_appends() {
 
     let decoded: Envelope = Envelope::decode(env.encode_to_vec().as_slice()).unwrap();
     assert_eq!(decoded.item().len(), 2);
-    assert_eq!(decoded.item()[0].qty().get(), 1);
-    assert_eq!(decoded.item()[1].qty().get(), 2);
+    assert_eq!(decoded.item()[0].qty(), Some(1));
+    assert_eq!(decoded.item()[1].qty(), Some(2));
 }
 
 #[test]

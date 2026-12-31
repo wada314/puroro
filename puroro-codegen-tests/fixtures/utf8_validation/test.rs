@@ -22,21 +22,21 @@ fn verify_rejects_invalid_utf8() {
 fn verify_accepts_valid_utf8_round_trip() {
     let mut msg = Utf8Fields::new();
     msg.verified_mut().set("こんにちは");
-    assert_eq!(msg.verified().get(), "こんにちは");
+    assert_eq!(msg.verified(), Some("こんにちは"));
 
     let decoded: Utf8Fields = Utf8Fields::decode(&msg.encode_to_vec()[..]).expect("decode");
-    assert_eq!(decoded.verified().get(), "こんにちは");
+    assert_eq!(decoded.verified(), Some("こんにちは"));
 }
 
 #[test]
 fn none_sso_accepts_invalid_utf8_and_round_trips() {
     let msg: Utf8Fields = Utf8Fields::decode(&len_field(2, &[0xff])[..]).expect("NONE decode");
-    assert!(msg.raw().is_set());
-    assert_eq!(msg.raw().get(), b"\xff");
+    assert!(msg.raw().is_some());
+    assert_eq!(msg.raw(), Some(b"\xff".as_slice()));
 
     let encoded = msg.encode_to_vec();
     let again: Utf8Fields = Utf8Fields::decode(&encoded[..]).expect("NONE re-decode");
-    assert_eq!(again.raw().get(), b"\xff");
+    assert_eq!(again.raw(), Some(b"\xff".as_slice()));
 }
 
 #[test]
@@ -52,5 +52,5 @@ fn none_still_round_trips_valid_utf8() {
     let mut msg = Utf8Fields::new();
     msg.raw_mut().set(b"ok");
     let decoded: Utf8Fields = Utf8Fields::decode(&msg.encode_to_vec()[..]).expect("decode");
-    assert_eq!(decoded.raw().get(), b"ok");
+    assert_eq!(decoded.raw(), Some(b"ok".as_slice()));
 }

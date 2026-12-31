@@ -75,18 +75,18 @@ fn encode(street: &str, city: &str, postal_code: u32, latitude: f64) -> Vec<u8> 
 }
 
 fn eager_street(msg: &Address) -> usize {
-    msg.street().get().len()
+    msg.street().unwrap_or_default().len()
 }
 
 fn eager_postal(msg: &Address) -> u32 {
-    msg.postal_code().get()
+    msg.postal_code().unwrap_or_default()
 }
 
 fn eager_all(msg: &Address) -> usize {
-    msg.street().get().len()
-        + msg.city().get().len()
-        + msg.postal_code().get() as usize
-        + msg.latitude().get().to_bits() as usize
+    msg.street().unwrap_or_default().len()
+        + msg.city().unwrap_or_default().len()
+        + msg.postal_code().unwrap_or_default() as usize
+        + msg.latitude().unwrap_or_default().to_bits() as usize
 }
 
 fn view_street(view: &AddressView) -> usize {

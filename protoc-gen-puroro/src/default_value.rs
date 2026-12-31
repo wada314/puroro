@@ -39,8 +39,9 @@ pub enum DefaultLit {
 
 /// Parse a descriptor default for a singular scalar / enum field.
 ///
-/// Returns `Ok(None)` when the value equals the protobuf type zero (caller keeps
-/// `ProtoDefault`). Message / group wires are rejected.
+/// Returns `Ok(None)` when the value equals the effective default matching
+/// `Default::default()` (protobuf type zero, or the first enumerator for enums;
+/// caller keeps `ProtoDefault`). Message / group wires are rejected.
 pub fn interpret_custom_default(
     field_name: &ProtoIdent,
     raw: &str,
@@ -95,11 +96,11 @@ fn is_type_zero(lit: &DefaultLit, wire: &WireTypeKind<'_>) -> bool {
         DefaultLit::F64Bits(bits) => *bits == 0.0f64.to_bits(),
         DefaultLit::Str(s) => s.is_empty(),
         DefaultLit::Bytes(b) => b.is_empty(),
-        DefaultLit::Enum { value_name, .. } => match wire {
+        DefaultLit::Enum { number, .. } => match wire {
             WireTypeKind::Enum { ty, .. } => ty
                 .values()
                 .next()
-                .is_some_and(|first| first.name() == value_name),
+                .is_some_and(|first| first.number() == *number),
             _ => false,
         },
     }
@@ -391,5 +392,132 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(d.lit, DefaultLit::Bytes(vec![b'a', 0, b'b', b'\n', 0xff]));
+    }
+
+    #[test]
+    fn enum_alias_of_first_value_is_type_zero() {
+        use crate::descriptor::features::EnumType;
+        use crate::descriptor::test_helpers as desc;
+        use crate::descriptor::{FieldDesc, FieldType, MessageDesc, ProtoFile, ProtoFqn, Syntax};
+        use crate::resolved::{Arena, TypeRef, resolve};
+
+        let files = vec![ProtoFile {
+            syntax: Syntax::Proto2,
+            enums: vec![desc::enumeration(
+                "Code",
+                vec![
+                    desc::enum_value("OK", 0),
+                    desc::enum_value("SUCCESS", 0),
+                    desc::enum_value("ERR", 1),
+                ],
+            )],
+            messages: vec![MessageDesc {
+                fields: vec![FieldDesc {
+                    type_name: Some(ProtoFqn::parse(".Code")),
+                    ..desc::field("code", 1, FieldType::Enum)
+                }],
+                ..desc::message("Holder")
+            }],
+            ..desc::proto_file("e.proto", "")
+        }];
+        let arena = Arena::new();
+        let file_set = resolve(&arena, &files).unwrap();
+        let file = file_set.files().next().unwrap();
+        let msg = file.messages().next().unwrap();
+        let f = msg.fields().next().unwrap();
+        let TypeRef::Enum(ty) = f.type_ref() else {
+            panic!("expected enum");
+        };
+        let wire = WireTypeKind::Enum {
+            ty,
+            openness: EnumType::Closed,
+        };
+        assert!(
+            interpret_custom_default(&field("code"), "SUCCESS", &wire)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            interpret_custom_default(&field("code"), "ERR", &wire)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn float_double_zero_vs_special_defaults() {
+        for wire in [WireTypeKind::Float, WireTypeKind::Double] {
+            for zero in ["0", "0.0", "+0.0"] {
+                assert!(
+                    interpret_custom_default(&field("f"), zero, &wire)
+                        .unwrap()
+                        .is_none(),
+                    "expected type default for {zero}"
+                );
+            }
+            for non_zero in ["-0.0", "nan", "inf", "-inf"] {
+                assert!(
+                    interpret_custom_default(&field("f"), non_zero, &wire)
+                        .unwrap()
+                        .is_some(),
+                    "expected custom default for {non_zero}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nonzero_first_enum_and_alias_are_type_default() {
+        use crate::descriptor::features::EnumType;
+        use crate::descriptor::test_helpers as desc;
+        use crate::descriptor::{FieldDesc, FieldType, MessageDesc, ProtoFile, ProtoFqn, Syntax};
+        use crate::resolved::{Arena, TypeRef, resolve};
+
+        let files = vec![ProtoFile {
+            syntax: Syntax::Proto2,
+            enums: vec![desc::enumeration(
+                "Kind",
+                vec![
+                    desc::enum_value("KIND_A", 1),
+                    desc::enum_value("KIND_A_ALIAS", 1),
+                    desc::enum_value("KIND_B", 2),
+                ],
+            )],
+            messages: vec![MessageDesc {
+                fields: vec![FieldDesc {
+                    type_name: Some(ProtoFqn::parse(".Kind")),
+                    ..desc::field("kind", 1, FieldType::Enum)
+                }],
+                ..desc::message("Holder")
+            }],
+            ..desc::proto_file("nz.proto", "")
+        }];
+        let arena = Arena::new();
+        let file_set = resolve(&arena, &files).unwrap();
+        let file = file_set.files().next().unwrap();
+        let msg = file.messages().next().unwrap();
+        let f = msg.fields().next().unwrap();
+        let TypeRef::Enum(ty) = f.type_ref() else {
+            panic!("expected enum");
+        };
+        let wire = WireTypeKind::Enum {
+            ty,
+            openness: EnumType::Closed,
+        };
+        assert!(
+            interpret_custom_default(&field("kind"), "KIND_A", &wire)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            interpret_custom_default(&field("kind"), "KIND_A_ALIAS", &wire)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            interpret_custom_default(&field("kind"), "KIND_B", &wire)
+                .unwrap()
+                .is_some()
+        );
     }
 }

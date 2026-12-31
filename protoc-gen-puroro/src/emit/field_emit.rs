@@ -173,10 +173,14 @@ impl OneofVariantEmit {
 
 /// Variant-specific accessor and nested-validation facts for a [`OneofVariantEmit`].
 pub(super) enum OneofVariantKind {
-    /// Non-message variant (`.optional()`, `.value_mut()`).
+    /// Non-message variant (`.get()` / `.optional()`, `.value_mut()`).
     Value {
-        /// Optional view — `i32`, `&'a str`, `Status`.
-        optional_ty: Type,
+        /// `'a`-annotated view for `OneofView::Ref` and `Optional` — `i32`, `&'a str`, `Status`.
+        ref_ty: Type,
+        /// Elided-lifetime payload inside `Option<…>` — `i32`, `&str`, `Status`.
+        option_ty: Box<Type>,
+        /// Whether `ref_ty` borrows `'a` (`&'a str` / `&'a [u8]`) rather than being `'static` (`Copy` scalar/enum).
+        borrows_self: bool,
         /// `_mut` `DerefMut` target — `i32`, `::puroro::String<A>`, `Vec<u8, A>`.
         mut_target: Box<Type>,
         /// `_mut` return: `DerefMut` vs `StringMut` / `BytesMut` (SSO).
@@ -227,19 +231,30 @@ impl SingularMutStyle {
 
 /// Variant-specific accessor and nested-validation facts for a [`SingularEmit`].
 pub(super) enum SingularKind {
-    /// Implicit-presence scalar / string / bytes (`.value()`).
+    /// Implicit-presence scalar / string / bytes / open enum (`.value()`).
     Value {
-        /// IMPLICIT `.value()` return — e.g. `i32`, `&str`, `&[u8]`.
+        /// IMPLICIT `.value()` return — e.g. `i32`, `&str`, `&[u8]`, `Status`.
         implicit_ty: Type,
         /// `_mut` `DerefMut` target — e.g. `i32`, `::puroro::String<A>`, `Vec<u8, A>`.
         mut_target: Type,
         /// `_mut` return: `DerefMut` vs `StringMut` / `BytesMut` (SSO).
         mut_style: SingularMutStyle,
     },
-    /// Explicit / legacy-required scalar / string / bytes, or any enum (`.optional()`).
+    /// Explicit / legacy-required non-message field whose effective default equals `T::default()` (`.get()`).
+    Option {
+        /// Payload inside `Option<…>` — e.g. `i32`, `&str`, `&[u8]`, `MyEnum`.
+        option_ty: Type,
+        /// `_mut` `DerefMut` target — e.g. `i32`, `::puroro::String<A>`, `Vec<u8, A>`.
+        mut_target: Type,
+        /// `_mut` return: `DerefMut` vs `StringMut` / `BytesMut` (SSO).
+        mut_style: SingularMutStyle,
+    },
+    /// Explicit / legacy-required non-message field with a non-type-default `[default = …]` (`.optional()`).
     Optional {
         /// Payload inside `Optional<…>` — e.g. `i32`, `&'a str`, `MyEnum`.
         optional_ty: Type,
+        /// Whether `optional_ty` borrows `'a` (`&'a str` / `&'a [u8]`) rather than being `'static` (`Copy` scalar/enum).
+        borrows_self: bool,
         /// `_mut` `DerefMut` target — e.g. `i32`, `::puroro::String<A>`, `Vec<u8, A>`.
         mut_target: Type,
         /// `_mut` return: `DerefMut` vs `StringMut` / `BytesMut` (SSO).

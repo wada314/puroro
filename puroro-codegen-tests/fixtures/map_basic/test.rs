@@ -136,12 +136,12 @@ fn message_value_entry_mut_round_trip() {
         peer.name_mut().push_str("alice");
         *peer.age_mut() = 10;
     }
-    assert_eq!(msg.peers().get(9).unwrap().name().get(), "alice");
-    assert_eq!(msg.peers().get(9).unwrap().age().get(), 10);
+    assert_eq!(msg.peers().get(9).unwrap().name(), Some("alice"));
+    assert_eq!(msg.peers().get(9).unwrap().age(), Some(10));
 
     let decoded: Holder = Holder::decode(&msg.encode_to_vec()[..]).expect("decode");
-    assert_eq!(decoded.peers().get(9).unwrap().name().get(), "alice");
-    assert_eq!(decoded.peers().get(9).unwrap().age().get(), 10);
+    assert_eq!(decoded.peers().get(9).unwrap().name(), Some("alice"));
+    assert_eq!(decoded.peers().get(9).unwrap().age(), Some(10));
     let _: Peer = Peer::new();
 }
 
@@ -172,10 +172,10 @@ fn decode_merge_duplicate_message_value_replaces_entire_entry() {
     let peers = decoded.peers();
     let peer = peers.get(9).expect("peer present");
     assert!(
-        !peer.name().is_set(),
+        !peer.name().is_some(),
         "map last-wins replaces the value; field-merge would keep name=alice"
     );
-    assert_eq!(peer.age().get(), 20);
+    assert_eq!(peer.age(), Some(20));
 }
 
 #[test]

@@ -10,7 +10,7 @@ puroro is an independent experiment. It is pre-1.0 and the API changes. Use `goo
 
 ## What this repository is
 
-`puroro` is the user-facing runtime for that experiment: [`Message`](https://github.com/wada314/puroro/blob/master/src/message.rs) (encode, decode, merge, validate, unknown fields), [`Optional`](https://github.com/wada314/puroro/blob/master/src/optional.rs) for explicit-presence fields (like `Option`, with a `[default = "foo"]` proto default), and the mutator traits generated code returns.
+`puroro` is the user-facing runtime for that experiment: [`Message`](https://github.com/wada314/puroro/blob/master/src/message.rs) (encode, decode, merge, validate, unknown fields), [`Optional`](https://github.com/wada314/puroro/blob/master/src/optional.rs) for explicit-presence/oneof fields with a non-type-default `[default = "foo"]` proto default (`Option<T>` is used when the effective default equals `T::default()`), and the mutator traits generated code returns.
 
 `.proto` files are compiled with the `protoc-gen-puroro` plugin (`protoc --puroro_out=…`). Install that crate's binary and leave it on `PATH`. Application code depends on the generated crate. Traits such as `Message` and `StringMut` are in that crate's `puroro` module. It should not import `puroro-rt`.
 
@@ -103,17 +103,18 @@ The application crate depends on the generated crate. The path is the `--puroro_
 bookstore = { path = "../bookstore" }
 ```
 
-`Shelf::new`, `title`, `get`, and `is_set` are methods on `Shelf`. `encode_to_vec`, `decode`, and `set` are methods of traits in `bookstore::puroro`. `title()` returns [`Optional<&str, …>`](https://github.com/wada314/puroro/blob/master/src/optional.rs). That type follows `std::option::Option`: `is_set()` reports whether the field was set, and `get()` returns that value. When `title` is absent, `get()` returns the editions default `"foo"`. `Optional` does not convert to `Option`, because that conversion drops the default. `None` would only record that the field is absent, and `"foo"` would be gone. If the `.proto` file has a field `encode`, call the codec method as `Message::encode(&shelf)`. Another generated crate re-exports the same `puroro` when Cargo resolves one `puroro` version. Import `Message` from one of those crates.
+`Shelf::new`, `title`, `get`, `unwrap_or_default`, `is_some`, and `is_none` are methods on `Shelf` / `Optional`. `encode_to_vec`, `decode`, and `set` are methods of traits in `bookstore::puroro`. Explicit-presence fields whose effective default equals `T::default()` return `Option<T>`. Because `title` declares `[default = "foo"]`, `title()` returns [`Optional<&str, …>`](https://github.com/wada314/puroro/blob/master/src/optional.rs). `Optional` is not compatible with `std::option::Option` and does not convert to `Option`, because dropping the default loses `"foo"`. `is_some()`, `is_none()`, and `unwrap_or_default()` work across `Option` ↔ `Optional` switches; `get()` is kept on `Optional` only so callers explicitly relying on a custom default fail to compile if `[default = …]` is removed. If the `.proto` file has a field `encode`, call the codec method as `Message::encode(&shelf)`. Another generated crate re-exports the same `puroro` when Cargo resolves one `puroro` version. Import `Message` from one of those crates.
 
 ```rust
 use bookstore::demo::Shelf;
 use bookstore::puroro::{Message, StringMut};
 
 let mut shelf = Shelf::new();
-assert!(!shelf.title().is_set());
+assert!(shelf.title().is_none());
 assert_eq!(shelf.title().get(), "foo");
+assert_eq!(shelf.title().unwrap_or_default(), "foo");
 shelf.title_mut().set("Shore");
-assert!(shelf.title().is_set());
+assert!(shelf.title().is_some());
 assert_eq!(shelf.title().get(), "Shore");
 
 let bytes = shelf.encode_to_vec();

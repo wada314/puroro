@@ -119,7 +119,7 @@ fn owned_student_roundtrip() {
     *student.location_mut().y_mut() = 7;
 
     let decoded: Student = Student::decode(&student.encode_to_vec()[..]).expect("decode");
-    assert_eq!(decoded.year().get(), 2024);
+    assert_eq!(decoded.year(), Some(2024));
     let loc = decoded.location().expect("location");
     assert_eq!(loc.x(), 3);
     assert_eq!(loc.y(), 7);
@@ -145,9 +145,9 @@ fn two_hop_roundtrip_and_assign() {
     *school.student_mut().location_mut().y_mut() = 7;
 
     let decoded: School = School::decode(&school.encode_to_vec()[..]).expect("decode");
-    assert_eq!(decoded.name().get(), "North");
+    assert_eq!(decoded.name(), Some("North"));
     let student = decoded.student().expect("student");
-    assert_eq!(student.year().get(), 2024);
+    assert_eq!(student.year(), Some(2024));
     let loc = student.location().expect("location");
     assert_eq!(loc.x(), 3);
     assert_eq!(loc.y(), 7);
@@ -159,7 +159,7 @@ fn two_hop_roundtrip_and_assign() {
     *p.y_mut() = 13;
     src.set_location(p);
     school.set_student(src);
-    assert_eq!(school.student().unwrap().year().get(), 1999);
+    assert_eq!(school.student().unwrap().year(), Some(1999));
     assert_eq!(school.student().unwrap().location().unwrap().x(), 11);
     assert_eq!(school.student().unwrap().location().unwrap().y(), 13);
 }
@@ -170,18 +170,18 @@ fn student_year_does_not_set_school_name_bit() {
     assert_eq!(BIT_NAME, 0);
 
     let mut school = School::new();
-    assert!(!school.name().is_set());
+    assert!(!school.name().is_some());
     *school.student_mut().year_mut() = 2024;
 
     assert!(
-        !school.name().is_set(),
+        !school.name().is_some(),
         "year presence must not land on School's name bit"
     );
-    assert_eq!(school.student().unwrap().year().get(), 2024);
+    assert_eq!(school.student().unwrap().year(), Some(2024));
 
     let decoded: School = School::decode(&school.encode_to_vec()[..]).expect("decode");
-    assert!(!decoded.name().is_set());
-    assert_eq!(decoded.student().unwrap().year().get(), 2024);
+    assert!(!decoded.name().is_some());
+    assert_eq!(decoded.student().unwrap().year(), Some(2024));
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn two_hop_merge_and_clear() {
 
     school.merge_from(&mut &other.encode_to_vec()[..]).unwrap();
     let student = school.student().unwrap();
-    assert_eq!(student.year().get(), 1);
+    assert_eq!(student.year(), Some(1));
     let loc = student.location().expect("location");
     assert_eq!(loc.x(), 10);
     assert_eq!(loc.y(), 20);
@@ -285,28 +285,28 @@ fn inlined_home_heap_string_clone_and_clear() {
         .set(&heap_street);
 
     assert!(
-        !school.name().is_set(),
+        !school.name().is_some(),
         "Address SSO heap bit must not land on School name"
     );
     {
         let student = school.student().unwrap();
         let home = student.home().unwrap();
-        assert_eq!(home.street().get(), heap_street);
+        assert_eq!(home.street(), Some(heap_street.as_str()));
     }
 
     let cloned = school.clone();
     {
         let cloned_student = cloned.student().unwrap();
         let cloned_home = cloned_student.home().unwrap();
-        assert_eq!(cloned_home.street().get(), heap_street);
-        assert!(!cloned.name().is_set());
+        assert_eq!(cloned_home.street(), Some(heap_street.as_str()));
+        assert!(!cloned.name().is_some());
     }
 
     let decoded: School = School::decode(&school.encode_to_vec()[..]).expect("decode");
     {
         let decoded_student = decoded.student().unwrap();
         let decoded_home = decoded_student.home().unwrap();
-        assert_eq!(decoded_home.street().get(), heap_street);
+        assert_eq!(decoded_home.street(), Some(heap_street.as_str()));
     }
 
     school.clear_student();
@@ -323,7 +323,7 @@ fn inlined_home_heap_string_clone_and_clear() {
     {
         let assigned = school.student().unwrap();
         let assigned_home = assigned.home().unwrap();
-        assert_eq!(assigned_home.street().get(), heap_street);
-        assert_eq!(assigned_home.city().get(), "Kyoto");
+        assert_eq!(assigned_home.street(), Some(heap_street.as_str()));
+        assert_eq!(assigned_home.city(), Some("Kyoto"));
     }
 }

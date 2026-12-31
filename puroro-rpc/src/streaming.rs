@@ -693,8 +693,8 @@ mod tests {
         let decoded = block_on(stream.message())
             .expect("status ok")
             .expect("one task");
-        assert_eq!(decoded.owner_id().get(), "alice");
-        assert_eq!(decoded.title().get(), "with owner");
+        assert_eq!(decoded.owner_id().unwrap_or_default(), "alice");
+        assert_eq!(decoded.title().unwrap_or_default(), "with owner");
         assert!(block_on(stream.message()).expect("eof").is_none());
     }
 

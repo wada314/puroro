@@ -99,6 +99,13 @@ Unknown `SGroup` is preserved, skipped, or rejected through the matching `EGroup
 
 Singular `string` / `bytes` SSO stores `[MaybeUninit<u8>; INLINE_CAP]` plus a length byte. Only that prefix is initialized. Short decode copies the wire bytes once into the prefix, and the first merge writes an absent slot in place. Do not zero the tail or read it as `[u8]`. Layout and merge rules: [`IMPLEMENTATION.md` §17.2](IMPLEMENTATION.md#172-string--bytes-inline-optimisation).
 
+## `Optional` philosophy
+
+- **Model 2 (effective-default split):** `IMPLICIT` scalar / `string` / `bytes` / **open enum** getters return bare `T`. `EXPLICIT` / `LEGACY_REQUIRED` / `oneof` non-message getters return `Option<T>` when the effective protobuf default equals `T::default()` (including redundant `[default = 0]` / `false` / alias of first enum value), and `::puroro::Optional<T, impl ::puroro::HasDefault<T> + use<…>>` only when a custom `[default = …]` differs from `T::default()`. Singular and `oneof` message fields stay `Option<&M>`.
+- **Not compatible with `Option<T>`:** Do not add `Optional -> Option` conversions (`to_option`, `into_option`, `get_opt`, `From<Optional> for Option`, `AsRef<Option>`). Do not add `unwrap`, `expect`, `unwrap_or(fallback)`, `unwrap_or_else`, `map`, `and_then`, `ok_or`, `Deref`, `PartialEq<Option<T>>`, `PartialEq<T>`, cross-`D` equality, `PartialOrd`, or `Ord`.
+- **Allowed surface:** `Option -> Optional` via `Optional::new` and `From<Option<T>>`. Bridge methods `is_some(&self)`, `is_none(&self)`, and value-receiver `unwrap_or_default(self)` match `Option` across `Option` ↔ `Optional` switches. Keep `get(&self)` (no `is_set()`) as an opt-in custom-default read that fails to compile if `[default = …]` is removed.
+- **Manual traits & precise capturing:** `Clone`, `Copy`, `Default`, `From<Option<T>>`, `Debug` (`Set`/`Unset`), and same-`D` presence-aware `PartialEq` / `Eq` carry no extra bounds on `D`. Generated `Optional` getters emit `+ use<A>` for non-borrowing `Copy` payloads and `+ use<'a, A>` for `&'a str` / `&'a [u8]`.
+
 ## Where to read next
 
 - Crate landing page (GitHub repository root and the crates.io page): [`README.md`](README.md). It tells most users to use Google's `google-protobuf` instead.

@@ -78,7 +78,7 @@ fn variant_ref_tys(oneof: &OneofEmit) -> Vec<TokenStream> {
         .iter()
         .map(|v| match &v.kind {
             OneofVariantKind::Message { child_ty, .. } => quote! { &'a #child_ty },
-            OneofVariantKind::Value { optional_ty, .. } => quote! { #optional_ty },
+            OneofVariantKind::Value { ref_ty, .. } => quote! { #ref_ty },
         })
         .collect()
 }

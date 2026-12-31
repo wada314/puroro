@@ -13,7 +13,7 @@ fn nested_path_round_trip() {
     msg.mid_mut().leaf_mut().name_mut().push_str("deep");
 
     let decoded: L1 = L1::decode(&msg.encode_to_vec()[..]).expect("decode");
-    assert_eq!(decoded.mid().unwrap().leaf().unwrap().name().get(), "deep");
+    assert_eq!(decoded.mid().unwrap().leaf().unwrap().name(), Some("deep"));
 
     // Keep a value use so the nested path stays referenced without a
     // type-only `let _: T = T::new()` smoke assert.

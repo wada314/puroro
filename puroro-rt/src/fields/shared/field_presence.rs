@@ -51,7 +51,7 @@ pub trait FieldPresence: Copy {
     where
         F: FnOnce() -> bool;
 
-    /// `true` when the field is considered present for accessor APIs (`has_*`, `Optional`).
+    /// `true` when the field is considered present for accessor APIs (`Option`, `Optional`).
     ///
     /// `is_payload_empty` is evaluated only when the policy depends on the stored
     /// value (e.g. [`Implicit`]); bitfield-backed policies ignore it.

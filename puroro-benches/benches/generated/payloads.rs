@@ -114,7 +114,7 @@ pub fn switch_oneof(task: &mut Task) -> usize {
     *task.webhook_id_mut() = 9;
     n = n.wrapping_add(task.webhook_id().get() as usize);
     *task.urgent_mut() = true;
-    n = n.wrapping_add(usize::from(task.urgent().get()));
+    n = n.wrapping_add(usize::from(task.urgent().unwrap_or_default()));
     task.clear_notification();
     n.wrapping_add(usize::from(task.notification().case().is_some()))
 }
@@ -148,10 +148,10 @@ fn unknown_heavy_bytes() -> Vec<u8> {
 }
 
 fn touch_address(addr: &Address) -> usize {
-    addr.street().get().len()
-        + addr.city().get().len()
-        + addr.postal_code().get() as usize
-        + addr.latitude().get().to_bits() as usize
+    addr.street().unwrap_or_default().len()
+        + addr.city().unwrap_or_default().len()
+        + addr.postal_code().unwrap_or_default() as usize
+        + addr.latitude().unwrap_or_default().to_bits() as usize
 }
 
 fn touch_point(point: &Point) -> usize {
@@ -160,27 +160,27 @@ fn touch_point(point: &Point) -> usize {
 
 /// Sparse access: one explicit string.
 pub fn read_one(task: &Task) -> usize {
-    task.title().get().len()
+    task.title().unwrap_or_default().len()
 }
 
 /// Touch every generated getter on the typical `Task`.
 pub fn read_all(task: &Task) -> usize {
     let mut n = 0usize;
-    n = n.wrapping_add(task.title().get().len());
+    n = n.wrapping_add(task.title().unwrap_or_default().len());
     n = n.wrapping_add(task.score() as usize);
     n = n.wrapping_add(task.max_retries().get() as usize);
-    n = n.wrapping_add(task.owner_id().get().len());
-    n = n.wrapping_add(task.payload().get().len());
+    n = n.wrapping_add(task.owner_id().unwrap_or_default().len());
+    n = n.wrapping_add(task.payload().unwrap_or_default().len());
     n = n.wrapping_add(task.tag_ids().iter().copied().sum::<i32>() as usize);
     n = n.wrapping_add(task.scores().len());
     n = n.wrapping_add(task.labels().iter().map(|s| s.len()).sum());
-    n = n.wrapping_add(task.status().is_set() as usize);
-    n = n.wrapping_add(task.priority().is_set() as usize);
+    n = n.wrapping_add((task.status() != Status::UNSPECIFIED) as usize);
+    n = n.wrapping_add(task.priority().is_some() as usize);
     if let Some(assignee) = task.assignee() {
         n = n.wrapping_add(touch_address(assignee));
     }
     n = n.wrapping_add(task.done() as usize);
-    n = n.wrapping_add(task.flag().is_set() as usize);
+    n = n.wrapping_add(task.flag().is_some() as usize);
     for watcher in task.watchers() {
         n = n.wrapping_add(touch_address(watcher));
     }
@@ -190,7 +190,7 @@ pub fn read_all(task: &Task) -> usize {
     if let Some(origin) = task.origin() {
         n = n.wrapping_add(touch_point(origin));
     }
-    n = n.wrapping_add(task.email_address().get().len());
+    n = n.wrapping_add(task.email_address().unwrap_or_default().len());
     n = n.wrapping_add(task.notification().case().is_some() as usize);
     n
 }

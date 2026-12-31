@@ -11,7 +11,7 @@ use ::puroro::{DecodeError, Message};
 fn keep_preserves_unknown_tag() {
     let wire = [0x08_u8, 0x03, 0x50, 0x05]; // n=3, field 10 = 5
     let msg: Keep = Keep::decode(&wire[..]).expect("decode");
-    assert_eq!(msg.n().get(), 3);
+    assert_eq!(msg.n(), Some(3));
     assert_eq!(msg.unknown_fields().count(), 1);
     assert_eq!(msg.encode_to_vec(), wire);
 }
@@ -33,7 +33,7 @@ fn discard_child_drops_unknowns_under_preserve_and_discard_parents() {
 fn discard_drops_unknown_tag() {
     let wire = [0x08_u8, 0x03, 0x50, 0x05]; // n=3, field 10 = 5
     let msg: Discard = Discard::decode(&wire[..]).expect("decode");
-    assert_eq!(msg.n().get(), 3);
+    assert_eq!(msg.n(), Some(3));
     assert!(msg.unknown_fields().next().is_none());
     assert_eq!(msg.encode_to_vec(), [0x08, 0x03]);
 }
@@ -52,7 +52,7 @@ fn discard_oneof_drops_unknown_and_keeps_variant() {
     wire.extend_from_slice(&[0x50, 0x05]);
 
     let msg: DiscardChoice = DiscardChoice::decode(&wire[..]).expect("decode");
-    assert_eq!(msg.a().get(), 7);
+    assert_eq!(msg.a(), Some(7));
     assert!(msg.unknown_fields().next().is_none());
     assert_eq!(msg.encode_to_vec(), [0x08, 0x07]);
 }
@@ -61,7 +61,7 @@ fn discard_oneof_drops_unknown_and_keeps_variant() {
 fn reject_fails_unknown_tag_and_keeps_known_field_round_trip() {
     let known = [0x08_u8, 0x03];
     let msg: Reject = Reject::decode(&known[..]).expect("decode");
-    assert_eq!(msg.n().get(), 3);
+    assert_eq!(msg.n(), Some(3));
     assert!(msg.unknown_fields().next().is_none());
     assert_eq!(msg.encode_to_vec(), known);
 
@@ -83,7 +83,7 @@ fn reject_message_matches_discard_size() {
 fn reject_oneof_keeps_variant_and_fails_unknown() {
     let known = [0x08_u8, 0x07];
     let msg: RejectChoice = RejectChoice::decode(&known[..]).expect("decode");
-    assert_eq!(msg.a().get(), 7);
+    assert_eq!(msg.a(), Some(7));
     assert_eq!(msg.encode_to_vec(), known);
 
     let mut wire = known.to_vec();
@@ -101,7 +101,7 @@ fn reject_parent_keeps_child_unknowns() {
     let wire = [0x0a_u8, 0x04, 0x08, 0x03, 0x50, 0x05];
     let msg: RejectParent = RejectParent::decode(&wire[..]).expect("decode");
     let child = msg.child().expect("child");
-    assert_eq!(child.n().get(), 3);
+    assert_eq!(child.n(), Some(3));
     assert_eq!(child.unknown_fields().count(), 1);
     assert!(msg.unknown_fields().next().is_none());
     assert_eq!(msg.encode_to_vec(), wire);
@@ -122,8 +122,8 @@ fn reject_closed_enum_unknown_is_not_an_error() {
     // field 1 varint 99
     let wire = [0x08_u8, 99];
     let msg: RejectClosed = RejectClosed::decode(&wire[..]).expect("decode");
-    assert!(!msg.status().is_set());
-    assert_eq!(msg.status().get(), Status::UNSPECIFIED);
+    assert!(!msg.status().is_some());
+    assert_eq!(msg.status(), None);
     assert!(msg.unknown_fields().next().is_none());
     assert!(msg.encode_to_vec().is_empty());
 }
@@ -133,8 +133,8 @@ fn discard_closed_enum_unknown_is_dropped() {
     // field 1 varint 99
     let wire = [0x08_u8, 99];
     let msg: DiscardClosed = DiscardClosed::decode(&wire[..]).expect("decode");
-    assert!(!msg.status().is_set());
-    assert_eq!(msg.status().get(), Status::UNSPECIFIED);
+    assert!(!msg.status().is_some());
+    assert_eq!(msg.status(), None);
     assert!(msg.unknown_fields().next().is_none());
     assert!(msg.encode_to_vec().is_empty());
 }

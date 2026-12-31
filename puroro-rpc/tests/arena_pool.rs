@@ -116,8 +116,8 @@ impl<AReq: Allocator + Clone> MockTaskHandler<AReq, Global> for GenericHandler {
         let body = request.into_body();
         Ok(Response::new(make_task(
             Global,
-            body.owner_id().get(),
-            body.title().get(),
+            body.owner_id().unwrap_or_default(),
+            body.title().unwrap_or_default(),
         )))
     }
 }
@@ -132,8 +132,8 @@ impl<'a> MockTaskHandler<&'a Bump, Global> for BumpOnlyHandler {
         let body = request.into_body();
         Ok(Response::new(make_task(
             Global,
-            body.owner_id().get(),
-            body.title().get(),
+            body.owner_id().unwrap_or_default(),
+            body.title().unwrap_or_default(),
         )))
     }
 }
@@ -185,8 +185,8 @@ impl<'a> Service<&'a Bump> for PoolTestService {
                         let req = request.into_body();
                         Ok(Response::new(make_task(
                             Global,
-                            req.owner_id().get(),
-                            req.title().get(),
+                            req.owner_id().unwrap_or_default(),
+                            req.title().unwrap_or_default(),
                         )))
                     },
                 )
@@ -201,7 +201,11 @@ impl<'a> Service<&'a Bump> for PoolTestService {
                     |request| async move {
                         let alloc = request.alloc();
                         let req = request.into_body();
-                        let reply = make_task(alloc, req.owner_id().get(), req.title().get());
+                        let reply = make_task(
+                            alloc,
+                            req.owner_id().unwrap_or_default(),
+                            req.title().unwrap_or_default(),
+                        );
                         self.record_bytes(alloc);
                         Ok(Response::new(reply))
                     },
@@ -217,8 +221,8 @@ impl<'a> Service<&'a Bump> for PoolTestService {
                     |request| async move {
                         let alloc = request.alloc();
                         let req = request.into_body();
-                        let owner = req.owner_id().get().to_owned();
-                        let title = req.title().get().to_owned();
+                        let owner = req.owner_id().unwrap_or_default().to_owned();
+                        let title = req.title().unwrap_or_default().to_owned();
                         self.record_bytes(alloc);
                         let items = (0..2)
                             .map(move |i| Ok(make_task(alloc, &owner, &format!("{title}:{i}"))));
@@ -240,7 +244,7 @@ impl<'a> Service<&'a Bump> for PoolTestService {
                         let mut total_len = 0_usize;
                         while let Some(item) = inbound.message().await? {
                             count += 1;
-                            total_len += item.title().get().len();
+                            total_len += item.title().unwrap_or_default().len();
                             self.record_bytes(alloc);
                         }
                         Ok(Response::new(make_task(
@@ -265,8 +269,8 @@ impl<'a> Service<&'a Bump> for PoolTestService {
                         while let Some(item) = inbound.message().await? {
                             echoed.push(Ok(make_task(
                                 alloc,
-                                item.owner_id().get(),
-                                item.title().get(),
+                                item.owner_id().unwrap_or_default(),
+                                item.title().unwrap_or_default(),
                             )));
                             self.record_bytes(alloc);
                         }
@@ -327,8 +331,8 @@ fn local_arena_pool_reuses_and_bounds_memory_across_500_rpcs() {
         let out = server.handle(path, Metadata::new(), &framed);
         assert_eq!(out.grpc_status_code(), Code::Ok);
         let reply = Task::<Global>::decode(decode_frame(&out.body).expect("frame")).expect("task");
-        assert_eq!(reply.owner_id().get(), "alice");
-        assert_eq!(reply.title().get().len(), PAYLOAD_LEN);
+        assert_eq!(reply.owner_id().unwrap_or_default(), "alice");
+        assert_eq!(reply.title().unwrap_or_default().len(), PAYLOAD_LEN);
     }
 
     assert_eq!(inits.get(), 1);
@@ -380,8 +384,8 @@ fn arena_pool_reuses_and_bounds_memory_across_500_rpcs() {
         let out = server.handle(path, Metadata::new(), &framed);
         assert_eq!(out.grpc_status_code(), Code::Ok);
         let reply = Task::<Global>::decode(decode_frame(&out.body).expect("frame")).expect("task");
-        assert_eq!(reply.owner_id().get(), "bob");
-        assert_eq!(reply.title().get().len(), PAYLOAD_LEN);
+        assert_eq!(reply.owner_id().unwrap_or_default(), "bob");
+        assert_eq!(reply.title().unwrap_or_default().len(), PAYLOAD_LEN);
     }
 
     assert_eq!(inits.load(Ordering::Relaxed), 1);
@@ -466,7 +470,10 @@ fn router_optional_service_streaming_and_generated_wrapper_shapes() {
     let frames = decode_frames(&ss_out.body).expect("ss frames");
     assert_eq!(frames.len(), 2);
     assert_eq!(
-        Task::<Global>::decode(frames[1]).unwrap().title().get(),
+        Task::<Global>::decode(frames[1])
+            .unwrap()
+            .title()
+            .unwrap_or_default(),
         format!("{title}:1")
     );
 
@@ -476,7 +483,10 @@ fn router_optional_service_streaming_and_generated_wrapper_shapes() {
     let cs_out = server.handle(CS_PATH, Metadata::new(), &cs_body);
     assert_eq!(cs_out.grpc_status_code(), Code::Ok);
     let cs_reply = Task::<Global>::decode(decode_frame(&cs_out.body).unwrap()).unwrap();
-    assert_eq!(cs_reply.title().get(), format!("2:{}", 2 * title.len()));
+    assert_eq!(
+        cs_reply.title().unwrap_or_default(),
+        format!("2:{}", 2 * title.len())
+    );
 
     // Bidi
     let bidi_out = server.handle(BIDI_PATH, Metadata::new(), &cs_body);
@@ -488,7 +498,7 @@ fn router_optional_service_streaming_and_generated_wrapper_shapes() {
     let gen_out = server.handle(SECOND_PATH, Metadata::new(), &framed);
     assert_eq!(gen_out.grpc_status_code(), Code::Ok);
     let gen_reply = Task::<Global>::decode(decode_frame(&gen_out.body).unwrap()).unwrap();
-    assert_eq!(gen_reply.title().get(), title);
+    assert_eq!(gen_reply.title().unwrap_or_default(), title);
 
     assert_eq!(inits.get(), 1);
     assert_eq!(resets.get(), 4);
@@ -635,8 +645,8 @@ fn custom_request_alloc_family_works_end_to_end() {
                     let body = request.into_body();
                     Ok(Response::new(make_task(
                         Global,
-                        body.owner_id().get(),
-                        &format!("tag={}:{}", alloc.tag, body.title().get()),
+                        body.owner_id().unwrap_or_default(),
+                        &format!("tag={}:{}", alloc.tag, body.title().unwrap_or_default()),
                     )))
                 },
             )
@@ -659,7 +669,10 @@ fn custom_request_alloc_family_works_end_to_end() {
         let out = server.handle(ECHO_GLOBAL_PATH, Metadata::new(), &framed);
         assert_eq!(out.grpc_status_code(), Code::Ok);
         let reply = Task::<Global>::decode(decode_frame(&out.body).unwrap()).unwrap();
-        assert_eq!(reply.title().get(), format!("tag={expected_tag}:hello"));
+        assert_eq!(
+            reply.title().unwrap_or_default(),
+            format!("tag={expected_tag}:hello")
+        );
     }
     assert_eq!(provider.released.get(), 3);
 }

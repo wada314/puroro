@@ -25,19 +25,19 @@ pub trait MessageFallible {
     type Error;
     type Alloc: Allocator + Clone;
 
-    fn title(&self) -> Result<Optional<&str, impl HasDefault<&str>>, Self::Error>;
+    fn title(&self) -> Result<Option<&str>, Self::Error>;
     fn score(&self) -> Result<i32, Self::Error>;
-    fn max_retries(&self) -> Result<Optional<i32, impl HasDefault<i32>>, Self::Error>;
-    fn owner_id(&self) -> Result<Optional<&str, impl HasDefault<&str>>, Self::Error>;
-    fn payload(&self) -> Result<Optional<&[u8], impl HasDefault<&[u8]>>, Self::Error>;
+    fn max_retries(&self) -> Result<Optional<i32, impl HasDefault<i32> + use<Self>>, Self::Error>;
+    fn owner_id(&self) -> Result<Option<&str>, Self::Error>;
+    fn payload(&self) -> Result<Option<&[u8]>, Self::Error>;
     fn tag_ids(&self) -> Result<&[i32], Self::Error>;
     fn scores(&self) -> Result<&[i32], Self::Error>;
     fn labels(&self) -> Result<&[impl Deref<Target = str>], Self::Error>;
-    fn status(&self) -> Result<Optional<Status, impl HasDefault<Status>>, Self::Error>;
-    fn priority(&self) -> Result<Optional<Priority, impl HasDefault<Priority>>, Self::Error>;
+    fn status(&self) -> Result<Status, Self::Error>;
+    fn priority(&self) -> Result<Option<Priority>, Self::Error>;
     fn assignee(&self) -> Result<Option<&Address<Self::Alloc>>, Self::Error>;
     fn done(&self) -> Result<bool, Self::Error>;
-    fn flag(&self) -> Result<Optional<bool, impl HasDefault<bool>>, Self::Error>;
+    fn flag(&self) -> Result<Option<bool>, Self::Error>;
     fn watchers(&self) -> Result<&[Address<Self::Alloc>], Self::Error>;
     fn votes(&self) -> Result<&[bool], Self::Error>;
     fn attributes(&self) -> Result<impl MapRef<str, i32> + '_, Self::Error>;
@@ -48,18 +48,18 @@ pub trait MessageFallible {
         impl OneofView<Case = NotificationCase, Ref = NotificationRef<'_, Self::Alloc>> + '_,
         Self::Error,
     >;
-    fn email_address(&self) -> Result<Optional<&str, impl HasDefault<&str>>, Self::Error>;
-    fn phone_number(&self) -> Result<Optional<&str, impl HasDefault<&str>>, Self::Error>;
-    fn webhook_id(&self) -> Result<Optional<i32, impl HasDefault<i32>>, Self::Error>;
+    fn email_address(&self) -> Result<Option<&str>, Self::Error>;
+    fn phone_number(&self) -> Result<Option<&str>, Self::Error>;
+    fn webhook_id(&self) -> Result<Optional<i32, impl HasDefault<i32> + use<Self>>, Self::Error>;
     fn postal(&self) -> Result<Option<&Address<Self::Alloc>>, Self::Error>;
-    fn urgent(&self) -> Result<Optional<bool, impl HasDefault<bool>>, Self::Error>;
+    fn urgent(&self) -> Result<Option<bool>, Self::Error>;
 }
 
 impl<A: Allocator + Clone> MessageFallible for Task<A> {
     type Error = Infallible;
     type Alloc = A;
 
-    fn title(&self) -> Result<Optional<&str, impl HasDefault<&str>>, Self::Error> {
+    fn title(&self) -> Result<Option<&str>, Self::Error> {
         Ok(Task::title(self))
     }
 
@@ -67,15 +67,15 @@ impl<A: Allocator + Clone> MessageFallible for Task<A> {
         Ok(Task::score(self))
     }
 
-    fn max_retries(&self) -> Result<Optional<i32, impl HasDefault<i32>>, Self::Error> {
+    fn max_retries(&self) -> Result<Optional<i32, impl HasDefault<i32> + use<A>>, Self::Error> {
         Ok(Task::max_retries(self))
     }
 
-    fn owner_id(&self) -> Result<Optional<&str, impl HasDefault<&str>>, Self::Error> {
+    fn owner_id(&self) -> Result<Option<&str>, Self::Error> {
         Ok(Task::owner_id(self))
     }
 
-    fn payload(&self) -> Result<Optional<&[u8], impl HasDefault<&[u8]>>, Self::Error> {
+    fn payload(&self) -> Result<Option<&[u8]>, Self::Error> {
         Ok(Task::payload(self))
     }
 
@@ -91,11 +91,11 @@ impl<A: Allocator + Clone> MessageFallible for Task<A> {
         Ok(Task::labels(self))
     }
 
-    fn status(&self) -> Result<Optional<Status, impl HasDefault<Status>>, Self::Error> {
+    fn status(&self) -> Result<Status, Self::Error> {
         Ok(Task::status(self))
     }
 
-    fn priority(&self) -> Result<Optional<Priority, impl HasDefault<Priority>>, Self::Error> {
+    fn priority(&self) -> Result<Option<Priority>, Self::Error> {
         Ok(Task::priority(self))
     }
 
@@ -107,7 +107,7 @@ impl<A: Allocator + Clone> MessageFallible for Task<A> {
         Ok(Task::done(self))
     }
 
-    fn flag(&self) -> Result<Optional<bool, impl HasDefault<bool>>, Self::Error> {
+    fn flag(&self) -> Result<Option<bool>, Self::Error> {
         Ok(Task::flag(self))
     }
 
@@ -136,15 +136,15 @@ impl<A: Allocator + Clone> MessageFallible for Task<A> {
         Ok(Task::notification(self))
     }
 
-    fn email_address(&self) -> Result<Optional<&str, impl HasDefault<&str>>, Self::Error> {
+    fn email_address(&self) -> Result<Option<&str>, Self::Error> {
         Ok(Task::email_address(self))
     }
 
-    fn phone_number(&self) -> Result<Optional<&str, impl HasDefault<&str>>, Self::Error> {
+    fn phone_number(&self) -> Result<Option<&str>, Self::Error> {
         Ok(Task::phone_number(self))
     }
 
-    fn webhook_id(&self) -> Result<Optional<i32, impl HasDefault<i32>>, Self::Error> {
+    fn webhook_id(&self) -> Result<Optional<i32, impl HasDefault<i32> + use<A>>, Self::Error> {
         Ok(Task::webhook_id(self))
     }
 
@@ -152,7 +152,7 @@ impl<A: Allocator + Clone> MessageFallible for Task<A> {
         Ok(Task::postal(self))
     }
 
-    fn urgent(&self) -> Result<Optional<bool, impl HasDefault<bool>>, Self::Error> {
+    fn urgent(&self) -> Result<Option<bool>, Self::Error> {
         Ok(Task::urgent(self))
     }
 }

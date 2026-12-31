@@ -104,5 +104,5 @@ fn to_owned_matches_eager_decode_including_unknowns() {
     let owned = view.to_owned(Global).unwrap();
     let eager = Address::<Global>::decode(buf.as_slice()).unwrap();
     assert_eq!(owned, eager);
-    assert_eq!(owned.street().get(), "Main St");
+    assert_eq!(owned.street(), Some("Main St"));
 }

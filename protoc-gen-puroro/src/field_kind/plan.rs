@@ -300,6 +300,12 @@ fn plan_field<'a>(
             } else {
                 PlannedLayout::Inline
             };
+            if matches!(presence, SingularPresence::Implicit) && field.default_value().is_some() {
+                return Err(Error::Codegen(format!(
+                    "field `{}`: implicit-presence fields cannot have default values",
+                    field.name()
+                )));
+            }
             let custom_default = match field.default_value() {
                 Some(raw) => interpret_custom_default(field.name(), raw, &wire)?,
                 None => None,

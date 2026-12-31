@@ -485,8 +485,8 @@ mod tests {
         valid.title_mut().set("ship");
         let valid_bytes = Message::encode_to_vec(&valid);
         let decoded: Task<&Bump> = decode_message_payload(&valid_bytes, &bump).expect("valid task");
-        assert_eq!(decoded.owner_id().get(), "alice");
-        assert_eq!(decoded.title().get(), "ship");
+        assert_eq!(decoded.owner_id().unwrap_or_default(), "alice");
+        assert_eq!(decoded.title().unwrap_or_default(), "ship");
 
         let mut missing = Task::new_in(&bump);
         missing.title_mut().set("no owner");
