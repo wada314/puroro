@@ -1,8 +1,10 @@
 //! Compile-time default markers for generated field types.
 //!
-//! Fields with a proto `[default = …]` option use a message-specific ZST in the
-//! generated `{message}/defaults.rs` submodule. All other fields rely on the
-//! default type parameter [`ProtoDefault`] (protobuf type zero).
+//! Fields with a non-type-default proto `[default = …]` option use a
+//! message-specific ZST in the generated `{message}/defaults.rs` submodule
+//! (returned via [`Optional`](::puroro::Optional)). All other fields keep the
+//! default type parameter [`ProtoDefault`] (protobuf type zero); explicit
+//! getters for those fields return `Option<T>`.
 
 use ::puroro::HasDefault;
 

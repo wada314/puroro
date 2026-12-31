@@ -28,10 +28,12 @@
 //! | `postal` | `Address` message | [`SingularField`] + [`ProtoMessage`] (inlined `M`) | `&Address<A>` | `&mut Address<A>` |
 //! | `urgent` | `bool` | [`SingularField`] + [`ProtoBool`] | `bool` | `SingularFieldAccess::Mut` (named bit handle) |
 //!
-//! Per-variant **immutable** getters return [`Optional`](::puroro::Optional) whose
-//! `D` is the field wrapper's default marker: when the case is unset or another
-//! variant, `get()` yields that proto default (custom or type-zero) without
-//! selecting the variant — same contract as official const getters.
+//! Per-variant **immutable** getters return `Option<T>` when the effective
+//! default equals `T::default()`, or [`Optional`](::puroro::Optional) when the
+//! variant declares a custom `[default = …]` (such as `webhook_id`). When the
+//! case is unset or another variant, `Optional::get()` / `unwrap_or_default()`
+//! yields that custom default without selecting the variant — same contract as
+//! official const getters.
 //!
 //! The scalar variant owns no heap, so its `OneofDeallocate` arm is a no-op; the
 //! LEN and message variants free their storage through the message allocator.

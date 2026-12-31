@@ -187,16 +187,16 @@ impl Service<Global> for GlobalService {
                     writer,
                     |request| async move {
                         let req = request.into_body();
-                        let title = req.title().get();
+                        let title = req.title().unwrap_or_default();
                         let items = vec![
                             Ok(make_task(
                                 Global,
-                                req.owner_id().get(),
+                                req.owner_id().unwrap_or_default(),
                                 &format!("{title}-1"),
                             )),
                             Ok(make_task(
                                 Global,
-                                req.owner_id().get(),
+                                req.owner_id().unwrap_or_default(),
                                 &format!("{title}-2"),
                             )),
                         ];
@@ -276,8 +276,8 @@ impl<'a> Service<&'a Bump> for LocalBumpService {
                 self.calls.set(self.calls.get() + 1);
                 let reply = make_task(
                     alloc,
-                    req.owner_id().get(),
-                    &format!("local:{}", req.title().get()),
+                    req.owner_id().unwrap_or_default(),
+                    &format!("local:{}", req.title().unwrap_or_default()),
                 );
                 let used = alloc.allocated_bytes();
                 if used > self.max_alloc_bytes.get() {
@@ -323,8 +323,8 @@ impl<'a> Service<&'a Bump> for ArenaPoolService {
                         let req = request.into_body();
                         Ok(Response::new(make_task(
                             alloc,
-                            req.owner_id().get(),
-                            req.title().get(),
+                            req.owner_id().unwrap_or_default(),
+                            req.title().unwrap_or_default(),
                         )))
                     },
                 )
@@ -357,8 +357,8 @@ impl<'a> Service<&'a Bump> for ArenaPoolService {
                         }
                         Ok(Response::new(make_task(
                             alloc,
-                            req.owner_id().get(),
-                            req.title().get(),
+                            req.owner_id().unwrap_or_default(),
+                            req.title().unwrap_or_default(),
                         )))
                     },
                 )
@@ -386,8 +386,8 @@ async fn serve_io_over_duplex_with_global_server() {
 
         let unary_resp = send_task_request(&mut send_req, ECHO_PATH, "alice", "hello").await;
         let unary_reply = read_grpc_task(unary_resp, "duplex global unary").await;
-        assert_eq!(unary_reply.owner_id().get(), "alice");
-        assert_eq!(unary_reply.title().get(), "hello");
+        assert_eq!(unary_reply.owner_id().unwrap_or_default(), "alice");
+        assert_eq!(unary_reply.title().unwrap_or_default(), "hello");
 
         let stream_resp = send_task_request(&mut send_req, STREAM_PATH, "bob", "item").await;
         let raw_stream = read_grpc_body(stream_resp, "duplex global stream").await;
@@ -395,8 +395,8 @@ async fn serve_io_over_duplex_with_global_server() {
         assert_eq!(frames.len(), 2);
         let first = Task::<Global>::decode(frames[0]).expect("decode first");
         let second = Task::<Global>::decode(frames[1]).expect("decode second");
-        assert_eq!(first.title().get(), "item-1");
-        assert_eq!(second.title().get(), "item-2");
+        assert_eq!(first.title().unwrap_or_default(), "item-1");
+        assert_eq!(second.title().unwrap_or_default(), "item-2");
 
         drop(send_req);
         let _ = timeout(Duration::from_secs(5), conn_task).await;
@@ -446,8 +446,11 @@ async fn serve_io_over_duplex_with_local_bump_server() {
                     send_task_request(&mut send_req, ECHO_PATH, "local-owner", &"x".repeat(512))
                         .await;
                 let reply = read_grpc_task(resp, "duplex local bump unary").await;
-                assert_eq!(reply.owner_id().get(), "local-owner");
-                assert_eq!(reply.title().get(), format!("local:{}", "x".repeat(512)));
+                assert_eq!(reply.owner_id().unwrap_or_default(), "local-owner");
+                assert_eq!(
+                    reply.title().unwrap_or_default(),
+                    format!("local:{}", "x".repeat(512))
+                );
 
                 drop(send_req);
                 let _ = timeout(Duration::from_secs(5), conn_task).await;
@@ -491,8 +494,8 @@ async fn serve_listener_serves_prebound_ephemeral_port() {
         .await
         .expect("unary")
         .into_body();
-    assert_eq!(reply.owner_id().get(), "prebound");
-    assert_eq!(reply.title().get(), "ping");
+    assert_eq!(reply.owner_id().unwrap_or_default(), "prebound");
+    assert_eq!(reply.title().unwrap_or_default(), "ping");
 
     drop(channel);
     serve_task.abort();
@@ -551,7 +554,7 @@ async fn serve_listener_with_shutdown_drains_inflight_and_idle_connections_and_s
         .await
         .expect("warmup unary")
         .into_body();
-    assert_eq!(warmup.title().get(), "warmup");
+    assert_eq!(warmup.title().unwrap_or_default(), "warmup");
 
     // Connection 2: start an in-flight gated unary RPC.
     let active_channel = Channel::connect(format!("http://{addr}"))
@@ -607,8 +610,8 @@ async fn serve_listener_with_shutdown_drains_inflight_and_idle_connections_and_s
         .expect("inflight join")
         .expect("inflight ok")
         .into_body();
-    assert_eq!(reply.owner_id().get(), "inflight");
-    assert_eq!(reply.title().get(), "drain-me");
+    assert_eq!(reply.owner_id().unwrap_or_default(), "inflight");
+    assert_eq!(reply.title().unwrap_or_default(), "drain-me");
 
     // Both `idle_channel` and `active_channel` are intentionally still open;
     // graceful shutdown must complete via GOAWAY without waiting for clients.
@@ -680,7 +683,7 @@ async fn serve_with_shutdown_exits_cleanly_after_handling_requests() {
             .await
             .expect("unary")
             .into_body();
-        assert_eq!(reply.title().get(), expected);
+        assert_eq!(reply.title().unwrap_or_default(), expected);
     }
 
     shutdown_tx.send(()).expect("shutdown");
@@ -748,7 +751,7 @@ async fn serve_listener_with_shutdown_does_not_hang_on_unhandshaked_tcp() {
         .await
         .expect("healthy unary")
         .into_body();
-    assert_eq!(reply.title().get(), "healthy");
+    assert_eq!(reply.title().unwrap_or_default(), "healthy");
 
     shutdown_tx.send(()).expect("shutdown");
     timeout(Duration::from_secs(5), serve_task)
@@ -912,8 +915,8 @@ async fn serve_io_with_shutdown_local_arena_pool_and_channel_from_io() {
                 .expect("inflight join")
                 .expect("inflight ok")
                 .into_body();
-            assert_eq!(reply.owner_id().get(), "local");
-            assert_eq!(reply.title().get(), "graceful");
+            assert_eq!(reply.owner_id().unwrap_or_default(), "local");
+            assert_eq!(reply.title().unwrap_or_default(), "graceful");
 
             timeout(Duration::from_secs(5), serve_task)
                 .await

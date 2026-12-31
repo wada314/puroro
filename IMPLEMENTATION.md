@@ -364,15 +364,15 @@ Rust payload type alone does **not** identify protobuf encoding (`i32` can be in
 | `ValueSlot<T>` | `T` for `Implicit` / `Oneof`; `MaybeUninit<T>` for `Explicit` / `LegacyRequired` |
 | `slot_init_mut` / `slot_init_view` | Borrow-free init markers for [`ValueSlot`](puroro-rt/src/fields/shared/value_slot.rs) |
 | `should_emit(common, is_payload_empty)` | Encode omit rule |
-| `is_set(common, is_payload_empty)` | `Optional::is_set` / presence checks |
+| `is_set(common, is_payload_empty)` | `Option` / `Optional::is_some` / presence checks |
 | `payload_is_empty(slot)` | Empty / type-zero check via `ProtoEmpty` (`Implicit` only) |
 
 | Marker | Encode | Slot init | Bitfield | Accessors |
 |---|---|---|---|---|
-| `Implicit` | Omit when payload empty / type-zero | Always initialized | No-op | `value()` |
-| `Explicit<BIT>` | Omit when bit unset | Lazy via `with_mut(...).get_mut()` | Set on `set` / `merge` / `value_mut` | `optional`, `clear` |
+| `Implicit` | Omit when payload empty / type-zero | Always initialized | No-op | `value()` (includes open enums) |
+| `Explicit<BIT>` | Omit when bit unset | Lazy via `with_mut(...).get_mut()` | Set on `set` / `merge` / `value_mut` | `get()` (`Option`) or `optional()` (`Optional`), `clear` |
 | `LegacyRequired<BIT>` | Same as `Explicit` | Same as `Explicit` | Same as `Explicit` | Same + `validate_required` |
-| `Oneof` | Always emit when variant active | Always initialized | No-op (slot tracks presence) | `value()` / `value_mut()` |
+| `Oneof` | Always emit when variant active | Always initialized | No-op (slot tracks presence) | `get()` / `optional()` / `value_mut()` |
 
 [`RequiredFieldPresence`](puroro-rt/src/fields/shared/field_presence.rs) adds `validate_present` for `LegacyRequired`.
 
@@ -709,12 +709,12 @@ Storage is `ManuallyDrop<P::ValueSlot<L::Slot>>` — `T` / `MaybeUninit<T>` (inc
 |---|---|---|
 | Encode | Omit when empty / type-zero | Omit when bit unset |
 | Merge | `bind_mut(&mut common).merge(wire, buf)` | same (sets bit via `SlotInitMut`) |
-| Getter | `bind(&common).value()` | `bind(&common).optional()` |
+| Getter | `bind(&common).value()` | `bind(&common).get()` (`Option`) or `bind(&common).optional()` (`Optional`) |
 | Mutator | `bind_mut(&mut common).value_mut()` → `L::Mut` | same (sets bit) |
 | Clear | `bind_mut(&mut common).clear()` | same |
 | Release (LEN) | `deallocate(&common)` from message `Drop` | same |
 
-Encode / `deallocate` / `validate_required` stay as plain field methods that take `&common` directly. Enum fields use `ProtoEnum<E, Open|Closed>`; closed-enum unknown values surface as `DecodeError::UnknownClosedEnum` and are diverted by singular `merge`. `Optional` is a concrete struct (DESIGN.md §3); no `Option<T>` conversion.
+Encode / `deallocate` / `validate_required` stay as plain field methods that take `&common` directly. Enum fields use `ProtoEnum<E, Open|Closed>`; closed-enum unknown values surface as `DecodeError::UnknownClosedEnum` and are diverted by singular `merge`. `IMPLICIT` open enums use `value()` (bare `E`). Explicit / legacy-required non-message fields emit `Option<T>` when the effective default equals `T::default()` and `Optional<T, impl HasDefault<T> + use<…>>` when a custom `[default = …]` differs from `T::default()` (DESIGN.md §3; no `Optional -> Option` conversion).
 
 ### Bit-packed `bool` (`ProtoBool` + `BitPacked`)
 
@@ -819,7 +819,7 @@ The sample `oneof notification` is deliberately **heterogeneous** — LEN, VARIN
 
 **Variants own field wrappers, not raw storage.** Each variant holds the same field wrapper an ordinary singular field of that kind uses (`SingularField` — including `ProtoBool` + `BitPacked<VALUE_BIT>` for `bool` and `ProtoMessage<M>` for messages), so `value` / `value_mut` / `deallocate` are reused. The wrapper's presence is inert here (`Oneof` / `FieldPresence::Oneof`), so presence-aware omit rules are never consulted; bool still packs its value into `_common.bits`. Markers are allocator-free; unmanaged payloads and field wrappers carry `A` (type only / `PhantomData`); the owned allocator instance stays on the message.
 
-The oneof drives each variant with the **field's own** primitives. Empty construction installs via `StringSlotNew` / `BytesSlotNew` / `DefaultIn` on the variant field wrapper. Merging is `slot.bind_mut(common).variant_mut::<FIELD_…>().bind_mut(common).merge(wire, buf)`. Generated read getters call `self.record.field::<{FIELD_…}>().optional()` / `.get()`. Inside the `Record::field` bind, the catalog path is `slot.bind(common).variant_of::<FIELD_…>()`. [`OneofVariant`](puroro-rt/src/fields/oneof_variant.rs) is keyed by proto field number (no per-variant marker ZSTs).
+The oneof drives each variant with the **field's own** primitives. Empty construction installs via `StringSlotNew` / `BytesSlotNew` / `DefaultIn` on the variant field wrapper. Merging is `slot.bind_mut(common).variant_mut::<FIELD_…>().bind_mut(common).merge(wire, buf)`. Generated read getters call `self.record.field::<{FIELD_…}>().get()` (`Option`) or `.optional()` (`Optional` when a non-type-default `[default = …]` is declared). Inside the `Record::field` bind, the catalog path is `slot.bind(common).variant_of::<FIELD_…>()`. [`OneofVariant`](puroro-rt/src/fields/oneof_variant.rs) is keyed by proto field number (no per-variant marker ZSTs).
 
 **A boxed message variant uses `SingularField<ProtoMessage<…>, Oneof, …, Boxed>` — always-present `UnmanagedBox<M, A>`, not `Option`. An inlined oneof message variant uses `ProtoMessage` + default `Inline` (`Slot = M`), still under `Oneof` (no presence bit).** Switching away deallocates the child (its own `Drop` releases its unknowns) then [`OneofGroup::after_deallocate`](puroro-rt/src/fields/oneof.rs), which clears bits the group owns on the parent (sample: email/phone SSO, `urgent` value). Do not zero a contiguous parent range that includes neighbouring non-oneof bits (`done` / `flag`). `with_mut` does not wipe on oneof install because presence is always-initialized.
 

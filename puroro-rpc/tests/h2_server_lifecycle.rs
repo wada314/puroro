@@ -307,7 +307,7 @@ impl Service<Global> for LifecycleService {
                         let title = if reply_len > 0 {
                             "x".repeat(reply_len)
                         } else {
-                            req_task.title().get().to_owned()
+                            req_task.title().unwrap_or_default().to_owned()
                         };
                         Ok(Response::new(task_with_title(&title)))
                     },
@@ -499,8 +499,8 @@ async fn goaway_while_unary_handler_gated_flushes_large_response_intact() {
             .expect("resp timeout")
             .expect("resp");
         let reply = read_grpc_response_task(resp, "goaway unary").await;
-        assert_eq!(reply.title().get().len(), LARGE_PAYLOAD_LEN);
-        assert!(reply.title().get().bytes().all(|b| b == b'x'));
+        assert_eq!(reply.title().unwrap_or_default().len(), LARGE_PAYLOAD_LEN);
+        assert!(reply.title().unwrap_or_default().bytes().all(|b| b == b'x'));
 
         drop(send_stream);
         drop(ping_pong);
@@ -589,7 +589,7 @@ async fn goaway_while_streaming_request_in_flight_completes_intact() {
             .expect("resp timeout")
             .expect("resp");
         let reply = read_grpc_response_task(resp, "goaway streaming").await;
-        assert_eq!(reply.title().get(), "count=2");
+        assert_eq!(reply.title().unwrap_or_default(), "count=2");
 
         drop(send_stream);
         drop(ping_pong);
@@ -799,7 +799,7 @@ async fn http_validation_rejects_non_post_and_invalid_content_type_preserving_si
                 .expect("valid timeout")
                 .expect("valid resp");
             let reply = read_grpc_response_task(resp, ct).await;
-            assert_eq!(reply.title().get(), "hello");
+            assert_eq!(reply.title().unwrap_or_default(), "hello");
         }
 
         // Finish half-open sibling stream 1 and verify it receives both messages intact.
@@ -812,7 +812,7 @@ async fn http_validation_rejects_non_post_and_invalid_content_type_preserving_si
             .expect("sibling timeout")
             .expect("sibling resp");
         let reply = read_grpc_response_task(resp, "sibling").await;
-        assert_eq!(reply.title().get(), "count=2");
+        assert_eq!(reply.title().unwrap_or_default(), "count=2");
 
         drop(sibling_send);
         drop(send_req);
@@ -893,7 +893,7 @@ async fn serve_multiplexes_many_concurrent_tcp_connections_across_worker_pool() 
                 .await
                 .expect("barrier unary")
                 .into_body();
-            assert_eq!(reply.title().get(), expected);
+            assert_eq!(reply.title().unwrap_or_default(), expected);
 
             // Follow-up RPC on the same connection confirms it stays healthy.
             let follow_up = channel
@@ -905,7 +905,7 @@ async fn serve_multiplexes_many_concurrent_tcp_connections_across_worker_pool() 
                 .await
                 .expect("follow-up unary")
                 .into_body();
-            assert_eq!(follow_up.title().get(), "");
+            assert_eq!(follow_up.title().unwrap_or_default(), "");
             drop(channel);
         }));
     }

@@ -197,7 +197,7 @@ impl Service<Global> for ReliabilityService {
                         let mut count = 0_usize;
                         while let Some(item) = inbound.next().await {
                             let task = item?;
-                            if task.title().get() == "fail" {
+                            if task.title().unwrap_or_default() == "fail" {
                                 return Err(Status::new(Code::FailedPrecondition, err_msg));
                             }
                             count += 1;
@@ -660,7 +660,15 @@ async fn http_status_invalid_content_type_and_missing_trailers_map_to_grpc_error
             .await
             .expect("headers")
             .into_body();
-        assert_eq!(ss.next().await.unwrap().unwrap().title().get(), "hello");
+        assert_eq!(
+            ss.next()
+                .await
+                .unwrap()
+                .unwrap()
+                .title()
+                .unwrap_or_default(),
+            "hello"
+        );
         let err = ss.next().await.unwrap().expect_err("missing trailers ss");
         assert_eq!(err.code(), Code::Unknown);
 
@@ -670,7 +678,15 @@ async fn http_status_invalid_content_type_and_missing_trailers_map_to_grpc_error
             .await
             .expect("headers")
             .into_body();
-        assert_eq!(bidi.next().await.unwrap().unwrap().title().get(), "hello");
+        assert_eq!(
+            bidi.next()
+                .await
+                .unwrap()
+                .unwrap()
+                .title()
+                .unwrap_or_default(),
+            "hello"
+        );
         let err = bidi
             .next()
             .await
@@ -735,7 +751,16 @@ async fn grpc_message_percent_encoding_round_trip_in_trailers() {
             .await
             .expect("headers")
             .into_body();
-        assert_eq!(stream.next().await.unwrap().unwrap().title().get(), "first");
+        assert_eq!(
+            stream
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .title()
+                .unwrap_or_default(),
+            "first"
+        );
         let err = stream.next().await.unwrap().expect_err("stream error");
         assert_eq!(err.code(), Code::Internal);
         assert_eq!(err.message(), err_msg);
@@ -800,7 +825,7 @@ async fn inbound_backpressure_stalls_peer_until_handler_consumes() {
             .expect("reply timeout")
             .expect("reply item")
             .expect("reply ok");
-        assert_eq!(reply.title().get(), format!("count={total}"));
+        assert_eq!(reply.title().unwrap_or_default(), format!("count={total}"));
         assert!(inbound.next().await.is_none());
         assert_eq!(pulled.load(Ordering::SeqCst), total);
 
@@ -841,7 +866,7 @@ async fn multi_window_single_message_succeeds() {
         .expect("unary timeout")
         .expect("unary ok")
         .into_body();
-        assert_eq!(reply.title().get().len(), big.len());
+        assert_eq!(reply.title().unwrap_or_default().len(), big.len());
 
         let mut stream = timeout(
             Duration::from_secs(5),
@@ -860,7 +885,7 @@ async fn multi_window_single_message_succeeds() {
             .expect("stream item timeout")
             .expect("stream item")
             .expect("stream ok");
-        assert_eq!(item.title().get().len(), big.len());
+        assert_eq!(item.title().unwrap_or_default().len(), big.len());
         assert!(stream.next().await.is_none());
 
         drop(channel);
@@ -1094,7 +1119,7 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
             .await
             .expect("server exact unary")
             .into_body();
-        assert_eq!(reply.title().get(), title_c);
+        assert_eq!(reply.title().unwrap_or_default(), title_c);
 
         let mut ss = channel
             .call_server_streaming::<Task<Global>, Task<Global>>(
@@ -1111,7 +1136,7 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
                 .unwrap()
                 .expect("server exact ss")
                 .title()
-                .get(),
+                .unwrap_or_default(),
             title_c
         );
         assert!(ss.next().await.is_none());
@@ -1125,7 +1150,7 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
             .await
             .expect("server exact cs")
             .into_body();
-        assert_eq!(cs.title().get(), title_c);
+        assert_eq!(cs.title().unwrap_or_default(), title_c);
 
         let mut bidi = channel
             .call_bidi::<_, Task<Global>, Task<Global>>(
@@ -1142,7 +1167,7 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
                 .unwrap()
                 .expect("server exact bidi")
                 .title()
-                .get(),
+                .unwrap_or_default(),
             title_c
         );
         assert!(bidi.next().await.is_none());
@@ -1163,7 +1188,7 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
                 .unwrap()
                 .expect("server exact open_bidi item")
                 .title()
-                .get(),
+                .unwrap_or_default(),
             title_c
         );
         assert!(inbound.next().await.is_none());
@@ -1283,7 +1308,7 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
             .await
             .expect("client exact unary")
             .into_body();
-        assert_eq!(reply.title().get(), title_c);
+        assert_eq!(reply.title().unwrap_or_default(), title_c);
 
         let mut ss = channel
             .call_server_streaming::<Task<Global>, Task<Global>>(
@@ -1300,7 +1325,7 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
                 .unwrap()
                 .expect("client exact ss")
                 .title()
-                .get(),
+                .unwrap_or_default(),
             title_c
         );
         assert!(ss.next().await.is_none());
@@ -1314,7 +1339,7 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
             .await
             .expect("client exact cs")
             .into_body();
-        assert_eq!(cs.title().get(), title_c);
+        assert_eq!(cs.title().unwrap_or_default(), title_c);
 
         let mut bidi = channel
             .call_bidi::<_, Task<Global>, Task<Global>>(
@@ -1331,7 +1356,7 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
                 .unwrap()
                 .expect("client exact bidi")
                 .title()
-                .get(),
+                .unwrap_or_default(),
             title_c
         );
         assert!(bidi.next().await.is_none());
@@ -1352,7 +1377,7 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
                 .unwrap()
                 .expect("client exact open_bidi item")
                 .title()
-                .get(),
+                .unwrap_or_default(),
             title_c
         );
         assert!(inbound.next().await.is_none());
@@ -1473,7 +1498,7 @@ async fn max_encoding_message_size_enforced_on_server_and_client() {
                 .unwrap()
                 .expect("ok echo")
                 .title()
-                .get(),
+                .unwrap_or_default(),
             "ok"
         );
         assert!(inbound.next().await.is_none());
@@ -1777,8 +1802,8 @@ async fn client_unary_and_client_streaming_validate_may_have_required() {
             .await
             .expect("unary valid task")
             .into_body();
-        assert_eq!(ok.owner_id().get(), "owner");
-        assert_eq!(ok.title().get(), "ok");
+        assert_eq!(ok.owner_id().unwrap_or_default(), "owner");
+        assert_eq!(ok.title().unwrap_or_default(), "ok");
 
         let err = channel
             .call_client_streaming::<_, Task<Global>, Task<Global>>(
@@ -1800,8 +1825,8 @@ async fn client_unary_and_client_streaming_validate_may_have_required() {
             .await
             .expect("client-streaming valid task")
             .into_body();
-        assert_eq!(ok.owner_id().get(), "owner");
-        assert_eq!(ok.title().get(), "ok");
+        assert_eq!(ok.owner_id().unwrap_or_default(), "owner");
+        assert_eq!(ok.title().unwrap_or_default(), "ok");
     };
 
     let ((), ()) = ::tokio::join!(
@@ -1965,8 +1990,8 @@ async fn read_unary_outcome_handles_split_frame_headers() {
         .expect("split valid unary timeout")
         .expect("split valid unary")
         .into_body();
-        assert_eq!(task.owner_id().get(), "owner");
-        assert_eq!(task.title().get(), "split-ok");
+        assert_eq!(task.owner_id().unwrap_or_default(), "owner");
+        assert_eq!(task.title().unwrap_or_default(), "split-ok");
 
         let pt = timeout(
             Duration::from_secs(2),
@@ -2007,8 +2032,8 @@ async fn read_unary_outcome_handles_split_frame_headers() {
         .expect("split 4+1 unary timeout")
         .expect("split 4+1 unary")
         .into_body();
-        assert_eq!(task.owner_id().get(), "owner");
-        assert_eq!(task.title().get(), "split-ok");
+        assert_eq!(task.owner_id().unwrap_or_default(), "owner");
+        assert_eq!(task.title().unwrap_or_default(), "split-ok");
 
         let err = timeout(
             Duration::from_secs(2),
@@ -2229,7 +2254,7 @@ async fn single_frame_rejects_trailing_bytes_without_end_stream() {
         .expect("empty chunk unary timeout")
         .expect("empty chunk before trailers should succeed")
         .into_body();
-        assert_eq!(empty_chunk_ok.title().get(), "first-only");
+        assert_eq!(empty_chunk_ok.title().unwrap_or_default(), "first-only");
 
         let raw = timeout(
             Duration::from_secs(2),
@@ -2262,7 +2287,11 @@ async fn call_bidi_client_speaks_first_preserves_client_errors() {
                 let mut conn = h2_server::handshake(tcp).await.expect("handshake");
                 let mut handler = None;
                 while let Some(next) = conn.accept().await {
-                    let (req, mut respond) = next.expect("stream ok");
+                    // The client fails locally (oversized / stream error) and drops the channel,
+                    // which can close the socket before the server accepts the stream.
+                    let Ok((req, mut respond)) = next else {
+                        break;
+                    };
                     handler = Some(::tokio::spawn(async move {
                         let mut body = req.into_body();
                         // Client-speaks-first: wait for the client stream to end/reset
@@ -2381,7 +2410,7 @@ async fn call_bidi_client_speaks_first_preserves_client_errors() {
             .expect("echo item timed out")
             .expect("echo item present")
             .expect("echo item ok");
-        assert_eq!(echoed.title().get(), "after-reset");
+        assert_eq!(echoed.title().unwrap_or_default(), "after-reset");
         assert!(ok_stream.next().await.is_none());
         drop(ok_stream);
         drop(tight);
@@ -2402,8 +2431,16 @@ async fn cancelling_call_server_streaming_and_call_bidi_aborts_send_task() {
         let mut headers_rx_tx = Some(headers_rx_tx);
         let mut server_saw_abort_tx = Some(server_saw_abort_tx);
         let mut reader = None;
+        let mut accepted = false;
         while let Some(next) = conn.accept().await {
-            let (req, _respond) = next.expect("stream ok");
+            let (req, _respond) = match next {
+                Ok(pair) => {
+                    accepted = true;
+                    pair
+                }
+                Err(err) if !accepted => panic!("initial stream accept failed: {err}"),
+                Err(_) => break,
+            };
             if let Some(tx) = headers_rx_tx.take() {
                 let _ = tx.send(());
             }
@@ -2444,7 +2481,7 @@ async fn cancelling_call_server_streaming_and_call_bidi_aborts_send_task() {
         let mut headers_rx_rx = headers_rx_rx;
         ::tokio::select! {
             res = &mut call_fut => panic!("call_server_streaming completed unexpectedly: {res:?}"),
-            _ = &mut headers_rx_rx => {}
+            res = &mut headers_rx_rx => res.expect("server should accept headers"),
         }
         drop(call_fut);
         timeout(Duration::from_secs(2), server_saw_abort_rx)
@@ -2479,8 +2516,16 @@ async fn cancelling_call_server_streaming_and_call_bidi_aborts_send_task() {
         let mut conn = h2_server::handshake(tcp).await.expect("handshake");
         let mut headers_rx_tx = Some(headers_rx_tx);
         let mut release_server_rx = Some(release_server_rx);
+        let mut accepted = false;
         while let Some(next) = conn.accept().await {
-            let (_req, _respond) = next.expect("stream ok");
+            let (_req, _respond) = match next {
+                Ok(pair) => {
+                    accepted = true;
+                    pair
+                }
+                Err(err) if !accepted => panic!("initial stream accept failed: {err}"),
+                Err(_) => break,
+            };
             if let Some(tx) = headers_rx_tx.take() {
                 let _ = tx.send(());
             }
@@ -2507,7 +2552,7 @@ async fn cancelling_call_server_streaming_and_call_bidi_aborts_send_task() {
         let mut headers_rx_rx = headers_rx_rx;
         ::tokio::select! {
             res = &mut call_fut => panic!("call_bidi completed unexpectedly: {res:?}"),
-            _ = &mut headers_rx_rx => {}
+            res = &mut headers_rx_rx => res.expect("server should accept headers"),
         }
         drop(call_fut);
         timeout(Duration::from_secs(2), dropped_rx)

@@ -99,19 +99,40 @@ fn render_variant_accessors(
             Ok((getter, mutator))
         }
         OneofVariantKind::Value {
-            optional_ty,
+            ref_ty,
+            option_ty,
+            borrows_self,
             mut_target,
             mut_style,
         } => {
-            let getter = quote! {
-                #vdoc
-                pub fn #vname<'a>(
-                    &'a self,
-                ) -> ::puroro::Optional<#optional_ty, impl ::puroro::HasDefault<#optional_ty>>
-                where
-                    A: 'a,
-                {
-                    #get.optional()
+            let getter = if variant.custom_default.is_some() {
+                if *borrows_self {
+                    quote! {
+                        #vdoc
+                        pub fn #vname<'a>(
+                            &'a self,
+                        ) -> ::puroro::Optional<#ref_ty, impl ::puroro::HasDefault<#ref_ty> + use<'a, A>>
+                        {
+                            #get.optional()
+                        }
+                    }
+                } else {
+                    quote! {
+                        #vdoc
+                        pub fn #vname(
+                            &self,
+                        ) -> ::puroro::Optional<#ref_ty, impl ::puroro::HasDefault<#ref_ty> + use<A>>
+                        {
+                            #get.optional()
+                        }
+                    }
+                }
+            } else {
+                quote! {
+                    #vdoc
+                    pub fn #vname(&self) -> ::core::option::Option<#option_ty> {
+                        #get.get()
+                    }
                 }
             };
             let mut_ret = mut_style.return_ty(&parse_quote! { 's }, mut_target);

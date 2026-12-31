@@ -81,17 +81,17 @@ fn address_clone_and_eq() {
 fn string_set_and_set_string() {
     let mut addr = Address::new();
     addr.street_mut().set("short");
-    assert_eq!(addr.street().get(), "short");
+    assert_eq!(addr.street(), Some("short"));
 
     let long = "x".repeat(INLINE_CAP + 8);
     addr.street_mut()
         .set_string(AllocString::from_str_in(&long, Global));
-    assert_eq!(addr.street().get(), long);
+    assert_eq!(addr.street(), Some(long.as_str()));
 
     // Moving a short `AllocString` still works (may demote to inline).
     addr.city_mut()
         .set_string(AllocString::from_str_in("Osaka", Global));
-    assert_eq!(addr.city().get(), "Osaka");
+    assert_eq!(addr.city(), Some("Osaka"));
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn encode_to_vec_in_matches_encode_to_vec_for_nested() {
 
     let mut decoded = Task::new_in(alloc);
     decoded.merge_from(&mut custom.as_slice()).expect("decode");
-    assert_eq!(decoded.title().get(), "alloc encode");
+    assert_eq!(decoded.title(), Some("alloc encode"));
     assert_eq!(decoded.origin().unwrap().x(), 3);
     assert_eq!(decoded.origin().unwrap().y(), 7);
 }
@@ -174,37 +174,36 @@ fn task_fields_roundtrip() {
     let bytes = task.encode_to_vec();
     let decoded: Task = Task::decode(&bytes[..]).unwrap();
 
-    assert_eq!(decoded.title().get(), "Write docs");
+    assert_eq!(decoded.title(), Some("Write docs"));
     assert_eq!(decoded.score(), 42);
     assert_eq!(decoded.max_retries().get(), 5);
-    assert!(decoded.owner_id().is_set());
-    assert_eq!(decoded.payload().get(), b"data");
+    assert!(decoded.owner_id().is_some());
+    assert_eq!(decoded.payload(), Some(b"data".as_slice()));
     assert_eq!(decoded.tag_ids(), &[10, 20]);
     assert_eq!(decoded.scores(), &[1]);
     assert_eq!(decoded.labels().len(), 1);
     assert_eq!(&*decoded.labels()[0], "urgent");
-    assert_eq!(decoded.status().get(), Status::PENDING);
-    assert!(decoded.status().is_set());
-    assert_eq!(decoded.priority().get(), Priority::HIGH);
-    assert!(decoded.priority().is_set());
+    assert_eq!(decoded.status(), Status::PENDING);
+    assert_eq!(decoded.priority(), Some(Priority::HIGH));
+    assert!(decoded.priority().is_some());
     assert!(decoded.done());
-    assert!(decoded.flag().is_set());
-    assert!(!decoded.flag().get());
+    assert!(decoded.flag().is_some());
+    assert_eq!(decoded.flag(), Some(false));
     assert!(matches!(
         decoded.notification().as_ref(),
         Some(Notification::EmailAddress(s)) if s == "a@example.com"
     ));
     let a = decoded.assignee().unwrap();
-    assert_eq!(a.street().get(), "1 Main St");
-    assert_eq!(a.city().get(), "Tokyo");
-    assert_eq!(a.postal_code().get(), 1000001);
-    assert!((a.latitude().get() - 35.6812).abs() < 1e-9);
+    assert_eq!(a.street(), Some("1 Main St"));
+    assert_eq!(a.city(), Some("Tokyo"));
+    assert_eq!(a.postal_code(), Some(1000001));
+    assert!((a.latitude().unwrap() - 35.6812).abs() < 1e-9);
     assert_eq!(decoded.watchers().len(), 1);
     assert_eq!(
-        decoded.watchers().first().unwrap().street().get(),
-        "2 Side Rd"
+        decoded.watchers().first().unwrap().street(),
+        Some("2 Side Rd")
     );
-    assert_eq!(decoded.watchers().first().unwrap().city().get(), "Osaka");
+    assert_eq!(decoded.watchers().first().unwrap().city(), Some("Osaka"));
     assert_eq!(decoded.votes(), &[true, false]);
     assert_eq!(decoded.attributes().len(), 2);
     assert_eq!(decoded.attributes().get("region").copied(), Some(81));
@@ -243,7 +242,7 @@ fn map_message_values_are_owned_messages() {
     }
     let homes = field.bind(&common);
     assert_eq!(homes.len(), 1);
-    assert_eq!(homes.get("home").unwrap().street().get(), "1 Main");
+    assert_eq!(homes.get("home").unwrap().street(), Some("1 Main"));
     field.deallocate(&common);
 }
 
@@ -266,7 +265,7 @@ fn oneof_varint_variant_roundtrip() {
         decoded.notification().as_ref(),
         Some(Notification::WebhookId(4321))
     ));
-    assert!(decoded.webhook_id().is_set());
+    assert!(decoded.webhook_id().is_some());
     assert_eq!(decoded.webhook_id().get(), 4321);
 }
 
@@ -292,8 +291,8 @@ fn oneof_message_variant_roundtrip() {
     let Some(Notification::Postal(addr)) = decoded.notification().as_ref() else {
         panic!("expected postal variant");
     };
-    assert_eq!(addr.street().get(), "5 Oak Ave");
-    assert_eq!(addr.city().get(), "Kyoto");
+    assert_eq!(addr.street(), Some("5 Oak Ave"));
+    assert_eq!(addr.city(), Some("Kyoto"));
 }
 
 #[test]
@@ -314,8 +313,8 @@ fn oneof_bool_variant_roundtrip() {
         decoded.notification().as_ref(),
         Some(Notification::Urgent(true))
     ));
-    assert!(decoded.urgent().is_set());
-    assert!(decoded.urgent().get());
+    assert!(decoded.urgent().is_some());
+    assert_eq!(decoded.urgent(), Some(true));
 
     // Type-default false is still emitted when the oneof case is selected.
     *task.urgent_mut() = false;
@@ -342,12 +341,12 @@ fn implicit_clear_omits_from_wire() {
     task.clear_status();
 
     assert_eq!(task.score(), 0);
-    assert!(!task.status().is_set());
+    assert_eq!(task.status(), Status::UNSPECIFIED);
 
     let bytes = task.encode_to_vec();
     let decoded: Task = Task::decode(&bytes[..]).unwrap();
     assert_eq!(decoded.score(), 0);
-    assert!(!decoded.status().is_set());
+    assert_eq!(decoded.status(), Status::UNSPECIFIED);
 }
 
 #[test]
@@ -368,19 +367,19 @@ fn explicit_bool_preserves_false() {
     let mut task = Task::new();
     task.owner_id_mut().push_str("user-1");
     *task.flag_mut() = false;
-    assert!(task.flag().is_set());
-    assert!(!task.flag().get());
+    assert!(task.flag().is_some());
+    assert_eq!(task.flag(), Some(false));
 
     let bytes = task.encode_to_vec();
     let decoded: Task = Task::decode(&bytes[..]).unwrap();
-    assert!(decoded.flag().is_set());
-    assert!(!decoded.flag().get());
+    assert!(decoded.flag().is_some());
+    assert_eq!(decoded.flag(), Some(false));
 
     task.clear_flag();
-    assert!(!task.flag().is_set());
+    assert!(!task.flag().is_some());
     let bytes = task.encode_to_vec();
     let decoded: Task = Task::decode(&bytes[..]).unwrap();
-    assert!(!decoded.flag().is_set());
+    assert!(!decoded.flag().is_some());
 }
 
 // ---------------------------------------------------------------------------
@@ -476,8 +475,8 @@ fn repeated_merge_appends() {
     assert_eq!(&*task.labels()[0], "a");
     assert_eq!(&*task.labels()[1], "b");
     assert_eq!(task.watchers().len(), 2);
-    assert_eq!(task.watchers().first().unwrap().city().get(), "A");
-    assert_eq!(task.watchers().get(1).unwrap().city().get(), "B");
+    assert_eq!(task.watchers().first().unwrap().city(), Some("A"));
+    assert_eq!(task.watchers().get(1).unwrap().city(), Some("B"));
     assert_eq!(task.votes(), &[true, false]);
 }
 
@@ -545,10 +544,10 @@ fn repeated_message_roundtrip() {
     let decoded: Task = Task::decode(&bytes[..]).unwrap();
 
     assert_eq!(decoded.watchers().len(), 2);
-    assert_eq!(decoded.watchers().first().unwrap().street().get(), "1 Main");
-    assert_eq!(decoded.watchers().first().unwrap().city().get(), "Tokyo");
-    assert_eq!(decoded.watchers().get(1).unwrap().street().get(), "2 Oak");
-    assert_eq!(decoded.watchers().get(1).unwrap().city().get(), "Kyoto");
+    assert_eq!(decoded.watchers().first().unwrap().street(), Some("1 Main"));
+    assert_eq!(decoded.watchers().first().unwrap().city(), Some("Tokyo"));
+    assert_eq!(decoded.watchers().get(1).unwrap().street(), Some("2 Oak"));
+    assert_eq!(decoded.watchers().get(1).unwrap().city(), Some("Kyoto"));
 }
 
 // ---------------------------------------------------------------------------
@@ -559,13 +558,13 @@ fn repeated_message_roundtrip() {
 fn max_retries_uses_custom_default_when_unset() {
     let mut task = Task::new();
     task.owner_id_mut().push_str("user-1");
-    assert!(!task.max_retries().is_set());
+    assert!(!task.max_retries().is_some());
     assert_eq!(task.max_retries().get(), 3);
     *task.max_retries_mut() = 0;
-    assert!(task.max_retries().is_set());
+    assert!(task.max_retries().is_some());
     assert_eq!(task.max_retries().get(), 0);
     task.clear_max_retries();
-    assert!(!task.max_retries().is_set());
+    assert!(!task.max_retries().is_some());
     assert_eq!(task.max_retries().get(), 3);
 }
 
@@ -577,7 +576,7 @@ fn oneof_scalar_getter_uses_custom_default_when_unset() {
     task.owner_id_mut().push_str("user-1");
 
     assert!(task.notification().case().is_none());
-    assert!(!task.webhook_id().is_set());
+    assert!(!task.webhook_id().is_some());
     assert_eq!(task.webhook_id().get(), -1);
 
     task.email_address_mut().push_str("a@example.com");
@@ -585,11 +584,12 @@ fn oneof_scalar_getter_uses_custom_default_when_unset() {
         task.notification().case(),
         Some(NotificationCase::EmailAddress)
     );
-    assert!(!task.webhook_id().is_set());
+    assert!(!task.webhook_id().is_some());
     assert_eq!(task.webhook_id().get(), -1);
     // String members without [default] still fall back to the type default.
-    assert!(!task.phone_number().is_set());
-    assert_eq!(task.phone_number().get(), "");
+    assert!(!task.phone_number().is_some());
+    assert_eq!(task.phone_number(), None);
+    assert_eq!(task.phone_number().unwrap_or_default(), "");
 }
 
 #[test]
@@ -616,27 +616,30 @@ fn oneof_inlined_postal_heap_string_switch_and_clone() {
     let mut task = Task::new();
     task.owner_id_mut().push_str("user-1");
     task.postal_mut().street_mut().set(&heap_street);
-    assert_eq!(task.postal().unwrap().street().get(), heap_street);
+    assert_eq!(task.postal().unwrap().street(), Some(heap_street.as_str()));
 
     let cloned = task.clone();
-    assert_eq!(cloned.postal().unwrap().street().get(), heap_street);
+    assert_eq!(
+        cloned.postal().unwrap().street(),
+        Some(heap_street.as_str())
+    );
 
     task.email_address_mut().set("a@example.com");
     assert!(task.postal().is_none());
-    assert_eq!(task.email_address().get(), "a@example.com");
+    assert_eq!(task.email_address(), Some("a@example.com"));
 
     {
         let postal = task.postal_mut();
-        assert!(!postal.street().is_set());
+        assert!(!postal.street().is_some());
         postal.street_mut().set(&heap_street);
     }
-    assert_eq!(task.postal().unwrap().street().get(), heap_street);
+    assert_eq!(task.postal().unwrap().street(), Some(heap_street.as_str()));
 
     *task.urgent_mut() = true;
     assert!(task.postal().is_none());
-    assert!(task.urgent().get());
+    assert_eq!(task.urgent(), Some(true));
     *task.webhook_id_mut() = 1;
-    assert!(!task.urgent().is_set());
+    assert!(!task.urgent().is_some());
     assert!(!*task.urgent_mut());
 }
 
@@ -647,9 +650,9 @@ fn oneof_heap_email_switch_clears_sso_bit() {
     task.owner_id_mut().push_str("user-1");
     task.email_address_mut().set(&heap_email);
     *task.webhook_id_mut() = 7;
-    assert_eq!(task.email_address().get(), "");
+    assert_eq!(task.email_address(), None);
     task.email_address_mut().set(&heap_email);
-    assert_eq!(task.email_address().get(), heap_email);
+    assert_eq!(task.email_address(), Some(heap_email.as_str()));
 }
 
 #[test]
@@ -675,7 +678,7 @@ fn oneof_inlined_postal_unknown_cleared_on_switch() {
 
     task.merge_from(&mut &bytes[..]).unwrap();
     assert!(task.unknown_fields().next().is_none());
-    assert_eq!(task.postal().unwrap().street().get(), "Oak");
+    assert_eq!(task.postal().unwrap().street(), Some("Oak"));
     let encoded = task.encode_to_vec();
     let postal_len = find_len_field(&encoded, 15).expect("postal LEN on wire");
     assert!(
@@ -757,8 +760,9 @@ fn closed_enum_unknown_goes_to_unknown_fields() {
 
     task.merge_from(&mut &bytes[..]).unwrap();
 
-    assert!(!task.priority().is_set());
-    assert_eq!(task.priority().get(), Priority::UNSPECIFIED);
+    assert!(!task.priority().is_some());
+    assert_eq!(task.priority(), None);
+    assert_eq!(task.priority().unwrap_or_default(), Priority::UNSPECIFIED);
     let unknowns: Vec<_> = task.unknown_fields().collect();
     assert_eq!(unknowns.len(), 1);
     assert_eq!(unknowns[0].number(), 10);
@@ -782,8 +786,8 @@ fn open_enum_unknown_stays_in_field() {
 
     task.merge_from(&mut &bytes[..]).unwrap();
 
-    assert!(task.status().is_set());
-    assert_eq!(task.status().get(), Status::from(99));
+    assert_ne!(task.status(), Status::UNSPECIFIED);
+    assert_eq!(task.status(), Status::from(99));
     assert!(task.unknown_fields().next().is_none());
 }
 

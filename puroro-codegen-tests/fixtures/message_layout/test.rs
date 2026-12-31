@@ -28,7 +28,7 @@ fn auto_inlined_origin_round_trip() {
 fn boxed_assignee_still_optional() {
     let mut holder = Holder::new();
     holder.assignee_mut().street_mut().push_str("Main");
-    assert_eq!(holder.assignee().unwrap().street().get(), "Main");
+    assert_eq!(holder.assignee().unwrap().street(), Some("Main"));
     holder.clear_assignee();
     assert!(holder.assignee().is_none());
 }
@@ -41,7 +41,7 @@ fn force_boxed_tiny_and_force_inlined_address() {
 
     let decoded: Holder = Holder::decode(&holder.encode_to_vec()[..]).expect("decode");
     assert_eq!(decoded.forced_box().unwrap().n(), 9);
-    assert_eq!(decoded.forced_inline().unwrap().city().get(), "Kyoto");
+    assert_eq!(decoded.forced_inline().unwrap().city(), Some("Kyoto"));
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn oneof_postal_auto_inlines_and_round_trips() {
     holder.boxed_postal_mut().city_mut().push_str("Osaka");
     let decoded: Holder = Holder::decode(&holder.encode_to_vec()[..]).expect("decode");
     assert!(decoded.postal().is_none());
-    assert_eq!(decoded.boxed_postal().unwrap().city().get(), "Osaka");
+    assert_eq!(decoded.boxed_postal().unwrap().city(), Some("Osaka"));
 }
 
 #[test]

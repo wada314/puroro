@@ -53,6 +53,12 @@ impl WireViews {
         }
     }
 
+    /// Whether [`Self::optional_ty`] borrows `'a` (`&'a str` / `&'a [u8]`)
+    /// rather than being a `'static` `Copy` payload (scalar / enum).
+    pub(super) fn borrows_self(&self) -> bool {
+        matches!(self, Self::String | Self::Bytes)
+    }
+
     /// `_mut` `DerefMut` target for non-message fields; `None` for messages.
     pub(super) fn into_mut_target(self) -> Option<Type> {
         match self {

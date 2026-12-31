@@ -112,8 +112,8 @@ where
             |request: Request<Task<AReq>>| async move {
                 let req = request.into_body();
                 let mut reply = Task::new();
-                reply.owner_id_mut().set(req.owner_id().get());
-                reply.title_mut().set(req.title().get());
+                reply.owner_id_mut().set(req.owner_id().unwrap_or_default());
+                reply.title_mut().set(req.title().unwrap_or_default());
                 Ok(Response::new(reply))
             },
         )
@@ -244,8 +244,8 @@ fn dispatch_routes_multiple_services_and_reuses_local_arena_pool() {
     assert_eq!(out.frames.len(), 1);
     let task =
         Task::<Global>::decode(decode_frame(&out.frames[0]).expect("frame")).expect("decode task");
-    assert_eq!(task.owner_id().get(), "alice");
-    assert_eq!(task.title().get(), long_title);
+    assert_eq!(task.owner_id().unwrap_or_default(), "alice");
+    assert_eq!(task.title().unwrap_or_default(), long_title);
 
     let first_chunk_bytes = last_pre_reset_bytes.get();
     assert_eq!(init_count.get(), 1);
@@ -388,7 +388,7 @@ fn dispatch_applies_server_limit_and_respects_stream_overrides() {
     assert_eq!(out.frames.len(), 1);
     let echoed =
         Task::<Global>::decode(decode_frame(&out.frames[0]).expect("frame")).expect("decode task");
-    assert_eq!(echoed.title().get().len(), 96);
+    assert_eq!(echoed.title().unwrap_or_default().len(), 96);
 
     // Tighter per-stream override (48) takes precedence over server default (256).
     let loose_server = Server::builder()

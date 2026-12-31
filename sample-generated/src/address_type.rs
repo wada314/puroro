@@ -210,32 +210,20 @@ impl<A: Allocator + Clone> RecordFields<A> for AddressFields<A> {
 }
 
 impl<A: Allocator + Clone> Address<A> {
-    pub fn street<'a>(&'a self) -> ::puroro::Optional<&'a str, impl ::puroro::HasDefault<&'a str>>
-    where
-        A: 'a,
-    {
-        self.record.field::<{ FIELD_STREET }>().optional()
+    pub fn street(&self) -> Option<&str> {
+        self.record.field::<{ FIELD_STREET }>().get()
     }
 
-    pub fn city<'a>(&'a self) -> ::puroro::Optional<&'a str, impl ::puroro::HasDefault<&'a str>>
-    where
-        A: 'a,
-    {
-        self.record.field::<{ FIELD_CITY }>().optional()
+    pub fn city(&self) -> Option<&str> {
+        self.record.field::<{ FIELD_CITY }>().get()
     }
 
-    pub fn postal_code<'a>(&'a self) -> ::puroro::Optional<u32, impl ::puroro::HasDefault<u32>>
-    where
-        A: 'a,
-    {
-        self.record.field::<{ FIELD_POSTAL_CODE }>().optional()
+    pub fn postal_code(&self) -> Option<u32> {
+        self.record.field::<{ FIELD_POSTAL_CODE }>().get()
     }
 
-    pub fn latitude<'a>(&'a self) -> ::puroro::Optional<f64, impl ::puroro::HasDefault<f64>>
-    where
-        A: 'a,
-    {
-        self.record.field::<{ FIELD_LATITUDE }>().optional()
+    pub fn latitude(&self) -> Option<f64> {
+        self.record.field::<{ FIELD_LATITUDE }>().get()
     }
 
     pub fn street_mut<'s>(&'s mut self) -> impl ::puroro::StringMut<A> + 's {

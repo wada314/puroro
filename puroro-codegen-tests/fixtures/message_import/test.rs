@@ -10,7 +10,7 @@ fn imported_address_round_trip() {
     let mut task = Task::new();
     task.assignee_mut().street_mut().push_str("Side");
     let decoded: Task = Task::decode(&task.encode_to_vec()[..]).expect("decode");
-    assert_eq!(decoded.assignee().unwrap().street().get(), "Side");
+    assert_eq!(decoded.assignee().unwrap().street(), Some("Side"));
 
     assert!(Address::new().encode_to_vec().is_empty());
 }

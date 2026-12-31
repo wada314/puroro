@@ -12,7 +12,9 @@
 //! - [`Message`] — encode / decode / merge / validate / unknown fields /
 //!   [`Message::FULL_NAME`]
 //! - [`Lazy`] — field-level deferred parsing wrapper for `(puroro.child_parse) = LAZY`
-//! - [`Optional`] / [`HasDefault`] — explicit-presence singular accessors
+//! - [`Optional`] / [`HasDefault`] — explicit-presence / oneof accessors with
+//!   a custom `[default = …]` (other explicit fields return `Option<T>`, and
+//!   `IMPLICIT` fields including open enums return bare `T`)
 //! - [`StringMut`] / [`BytesMut`] — singular `string` / `bytes` mutators
 //! - [`MapRef`] / [`MapMut`], [`RepeatedContainerMut`] / [`RepeatedStringMut`] /
 //!   [`RepeatedBytesMut`] — map and repeated mutators
@@ -32,10 +34,13 @@
 //! does not depend on it).
 //!
 //! Generated messages expose proto fields as **inherent methods** on the concrete
-//! type (`title()`, `title_mut()`, `clear_title()`, …). Explicit-presence getters
-//! return [`Optional`]; generated messages do not emit `has_*`. Codec helpers
-//! stay on [`Message`] so proto names do not collide; call them via UFCS when
-//! needed (`Message::validate(&msg)`).
+//! type (`title()`, `title_mut()`, `clear_title()`, …). Explicit-presence and
+//! oneof non-message getters return `Option<T>` when the effective default
+//! equals `T::default()`, or [`Optional`] when a custom `[default = …]` differs
+//! from `T::default()`. `IMPLICIT` fields (including open enums) return bare
+//! `T`. Generated messages do not emit `has_*`. Codec helpers stay on
+//! [`Message`] so proto names do not collide; call them via UFCS when needed
+//! (`Message::validate(&msg)`).
 //!
 //! The composable field catalog and wire helpers live in the sibling
 //! **`puroro-rt`** crate. Generated code depends on it and re-exports this
@@ -49,7 +54,7 @@
 //!
 //! let mut task = Task::decode(bytes.as_slice())?;
 //! task.title_mut().push_str("hello");
-//! assert_eq!(task.title().get(), "hello");
+//! assert_eq!(task.title(), Some("hello"));
 //! let out = task.encode_to_vec();
 //! # Ok::<(), puroro::DecodeError>(())
 //! ```

@@ -15,29 +15,29 @@ fn keyword_accessors_round_trip() {
     *msg.r#for_mut() = -9;
     msg.r#mod_mut().extend_from_slice(b"yz");
 
-    assert!(msg.r#type().is_set());
-    assert_eq!(msg.r#type().get(), 7);
-    assert_eq!(msg.r#match().get(), "x");
-    assert!(msg.r#async().is_set());
-    assert!(msg.r#async().get());
-    assert_eq!(msg.r#for().get(), -9);
-    assert_eq!(msg.r#mod().get(), b"yz");
+    assert!(msg.r#type().is_some());
+    assert_eq!(msg.r#type(), Some(7));
+    assert_eq!(msg.r#match(), Some("x"));
+    assert!(msg.r#async().is_some());
+    assert_eq!(msg.r#async(), Some(true));
+    assert_eq!(msg.r#for(), Some(-9));
+    assert_eq!(msg.r#mod(), Some(b"yz".as_slice()));
 
     let decoded: KeywordFields = KeywordFields::decode(&msg.encode_to_vec()[..]).expect("decode");
-    assert_eq!(decoded.r#type().get(), 7);
-    assert_eq!(decoded.r#match().get(), "x");
-    assert!(decoded.r#async().get());
-    assert_eq!(decoded.r#for().get(), -9);
-    assert_eq!(decoded.r#mod().get(), b"yz");
+    assert_eq!(decoded.r#type(), Some(7));
+    assert_eq!(decoded.r#match(), Some("x"));
+    assert_eq!(decoded.r#async(), Some(true));
+    assert_eq!(decoded.r#for(), Some(-9));
+    assert_eq!(decoded.r#mod(), Some(b"yz".as_slice()));
 
     msg.clear_type();
     msg.clear_match();
     msg.clear_async();
     msg.clear_for();
     msg.clear_mod();
-    assert!(!msg.r#type().is_set());
-    assert!(!msg.r#match().is_set());
-    assert!(!msg.r#async().is_set());
-    assert!(!msg.r#for().is_set());
-    assert!(!msg.r#mod().is_set());
+    assert!(!msg.r#type().is_some());
+    assert!(!msg.r#match().is_some());
+    assert!(!msg.r#async().is_some());
+    assert!(!msg.r#for().is_some());
+    assert!(!msg.r#mod().is_some());
 }

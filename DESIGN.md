@@ -81,7 +81,7 @@ The puroro project comprises several crates and tools with distinct roles:
 - **Protobuf spec compliance.** Support the canonical wire format (varints, I32, I64, LEN records, packed repeated, oneofs, unknown fields) for proto2, proto3, and editions. The compliant unknown-field behavior is preserve-and-round-trip. Opt-in `DISCARD` and `REJECT` leave that rule ([§4.9](#49-unknown-fields)). Group fields (`TYPE_GROUP` / `message_encoding=DELIMITED`) generate as `ProtoGroup<M>`. An unknown start-group is preserved on the preserve path (see [§0](#0-project-architecture)).
 - **Allocator support.** Every generated message is generic over `A: Allocator + Clone` using the `allocator-api2` crate ([why `Clone` is on the struct](#why-a-clone-is-a-struct-bound)). Arena allocators (e.g. `bumpalo`) and custom pools are first-class citizens.
 - **Performance-oriented interface.** Accessors return borrowed references (`&str`, `&[u8]`, `&[T]`), never freshly allocated containers. The `encode_to_vec` / `encode_to_bytes` convenience methods allocate; `Message::encode` writes into a caller-owned buffer. Wire-body sizing / writing (`encoded_len` / `encode_raw` with `EncodeCtx`) lives on `puroro_rt::MessageEncode`, not on `Message`.
-- **Rust idioms.** Private fields accessed via generated accessor methods; `Optional<T, impl HasDefault<T>>` for explicit-presence scalar, string, and enum fields; singular nested messages return `Option<&M>` / `&mut M` (inlined children are a full `M` with their own `MessageCommon`); no `unsafe` in user-visible APIs.
+- **Rust idioms.** Private fields accessed via generated accessor methods; `Option<T>` for explicit-presence / oneof non-message fields whose effective default equals `T::default()`, `Optional<T, impl HasDefault<T> + use<…>>` when a custom `[default = …]` differs from `T::default()`, bare `T` for `IMPLICIT` fields (including open enums); singular nested messages return `Option<&M>` / `&mut M` (inlined children are a full `M` with their own `MessageCommon`); no `unsafe` in user-visible APIs.
 - **`puroro` for users, `puroro-rt` for generators.** Library users of generated messages depend on the generated crate. That crate re-exports the runtime as `puroro` (`<crate>::puroro::Message`). A direct `puroro` dependency is optional. Generated code may use `puroro-rt` internally, but **must not surface `puroro-rt` types in public signatures** (see [§4](#public-signatures-must-not-surface-puroro-rt)).
 - **Implementation flexibility.** The public interface described here must remain stable even if internal storage representations change. Eager messages use per-message common bits (see [IMPLEMENTATION.md §10](IMPLEMENTATION.md#10-common-bit-indices)); the accessor API is unchanged if storage layout evolves.
 - **Nightly toolchain, minimal unstable features.** The `rust-toolchain.toml` pins nightly; no `#![feature(…)]` flags are used in this crate itself.
@@ -118,56 +118,64 @@ The **`puroro`** crate exposes the shared [`Message`](#message) trait and the ac
 
 ### `HasDefault` and `Optional`
 
+**Model 2 (effective-default split):**
+
+- `IMPLICIT` scalar / `string` / `bytes` / **open enum** accessors return bare `T` (`i32`, `&str`, `&[u8]`, `Status`).
+- `EXPLICIT` / `LEGACY_REQUIRED` / `oneof` non-message accessors return **`Option<T>`** when the effective protobuf default equals `T::default()` (including redundant `[default = 0]`, `[default = false]`, or an `allow_alias` alias of the first enumerator).
+- `EXPLICIT` / `LEGACY_REQUIRED` / `oneof` non-message accessors return **`Optional<T, impl HasDefault<T> + use<…>>`** only when a custom `[default = …]` differs from `T::default()` (e.g. `[default = 3]`, `[default = "foo"]`, or a non-first enum value).
+- Singular and `oneof` nested message fields stay `Option<&M>`.
+
 ```rust
 /// Implemented by a zero-sized struct that carries a compile-time default.
-/// `D` is the field wrapper's default marker (`ProtoDefault` or a custom ZST).
+/// `D` is a message-local ZST generated for a non-type-default `[default = …]`.
 pub trait HasDefault<T: Copy> {
     const DEFAULT: T;
 }
 
-/// Concrete return type for every explicit-presence field accessor.
-/// `T` — Copy scalar or reference (`&'a str`, `&'a [u8]`).
-/// `D` — zero-sized default provider; hidden behind `impl HasDefault<T>`.
+/// Concrete return type for explicit-presence / oneof field accessors whose
+/// custom `[default = …]` differs from `T::default()`.
+/// `T` — Copy scalar, enum, or reference (`&'a str`, `&'a [u8]`).
+/// `D` — zero-sized default provider; hidden behind `impl HasDefault<T> + use<…>`.
 pub struct Optional<T: Copy, D: HasDefault<T>> { … }
 
 impl<T: Copy, D: HasDefault<T>> Optional<T, D> {
     pub fn new(value: Option<T>) -> Self;
 
-    /// Value or proto-declared default; always returns something meaningful.
+    /// Value or custom proto default. Not on `Option<T>`, so callers relying
+    /// specifically on `[default = …]` fail to compile if it is removed.
     pub fn get(&self) -> T;
 
-    /// True when explicitly set; false when using the proto default.
-    pub fn is_set(&self) -> bool;
+    /// Value or custom proto default (by value, matching `Option::unwrap_or_default`).
+    pub fn unwrap_or_default(self) -> T;
 
-    // No get_opt() / From<Optional> for Option<T>:
-    // Converting to Option<T> would conflate "not set" with "no value",
-    // undermining the default-value semantics of Optional.
+    /// True when explicitly set; false when absent.
+    pub fn is_some(&self) -> bool;
+
+    /// True when absent (reading yields `D::DEFAULT`).
+    pub fn is_none(&self) -> bool;
 }
 ```
 
-`Optional` is a **concrete struct** (not a trait), so the borrow checker can always verify its trivial drop — enabling direct chaining for both scalar and string accessors.
+**Manual trait impls (no extra bounds on `D`):** `Clone`, `Copy`, `Default` (`new(None)`), `From<Option<T>>`, `Debug` (`Set(v)` / `Unset(default)`), and `PartialEq` / `Eq` (same `D` only, presence-aware: `Unset(3) != Set(3)`).
 
-**No `Option<T>` conversion is provided.**  Proto explicit-presence fields always carry a meaningful value (either the explicit value or the declared default).  If presence matters, call `is_set()` first:
+**Philosophy (`Option` vs `Optional` non-compatibility).** `Optional` is **not** compatible with `std::option::Option`:
 
-```rust
-if task.max_retries().is_set() {
-    // get() returns the explicit value
-} else {
-    // get() still works — returns the proto default (3)
-}
-```
+- No `Optional -> Option` conversions (`to_option`, `into_option`, `get_opt`, `From<Optional> for Option`, `AsRef<Option>`).
+- No `unwrap`, `expect`, `unwrap_or(fallback)`, `unwrap_or_else`, `map`, `and_then`, `ok_or`, `Deref`, `PartialEq<Option<T>>`, `PartialEq<T>`, cross-`D` equality, `PartialOrd`, or `Ord`.
+- `Option -> Optional` **is** allowed via `Optional::new` and `From<Option<T>>`.
+- `is_some(&self)`, `is_none(&self)`, and `unwrap_or_default(self)` bridge `Option` ↔ `Optional` switches for callers that only check presence or follow the schema default. `get(&self)` stays `Optional`-only (no `is_set()`).
+- Generated `Optional` getters emit `+ use<A>` for non-borrowing `Copy` payloads (so `Copy` values survive `&mut self` calls under Rust 2024 RPIT rules) and `+ use<'a, A>` for `&'a str` / `&'a [u8]`.
 
 ```rust
-pub fn max_retries(&self) -> Optional<i32, impl HasDefault<i32>> { … }
-pub fn title<'s>(&'s self) -> Optional<&'s str, impl HasDefault<&'s str>> { … }
+pub fn max_retries(&self) -> Optional<i32, impl HasDefault<i32> + use<A>> { … }
+pub fn title(&self) -> Option<&str> { … } // no custom default
 
-// Both chain directly without a let binding:
-let n: i32  = task.max_retries().get();
-let s: &str = task.title().get();
-if task.max_retries().is_set() { … }
+let n: i32 = task.max_retries().get(); // or .unwrap_or_default()
+let s: &str = task.title().unwrap_or_default();
+if task.max_retries().is_some() { … }
 ```
 
-The concrete `D` type is the field wrapper's default marker (`ProtoDefault`, or a message-local ZST such as `MaxRetriesDefault` for `[default = 3]`). Callers never name it: accessors return `Optional<…, impl HasDefault<T>>`.
+The concrete `D` type for custom-default fields is a message-local ZST such as `MaxRetriesDefault` for `[default = 3]`. Callers never name it: accessors return `Optional<…, impl HasDefault<T> + use<…>>`.
 
 ### `Message`
 
@@ -442,11 +450,12 @@ The normative generated API is the concrete message struct's inherent `impl` blo
 | Field kind | Getter | Mutator | Clear |
 |---|---|---|---|
 | IMPLICIT scalar (`score`, `done`) | bare value (`i32`, `bool`, …) | `*_mut()` → `impl DerefMut<Target = T>` | `clear_*()` |
-| EXPLICIT / LEGACY_REQUIRED scalar, enum | `Optional<…, impl HasDefault<…>>` | `*_mut()` → `impl DerefMut<Target = …>` | `clear_*()` |
-| Singular string (VERIFY, default SSO) | `Optional<&str, …>` or `&str` | `*_mut()` → `impl StringMut<A>` | `clear_*()` |
+| EXPLICIT / LEGACY_REQUIRED scalar, enum (no custom default) | `Option<T>` | `*_mut()` → `impl DerefMut<Target = …>` | `clear_*()` |
+| EXPLICIT / LEGACY_REQUIRED scalar, enum (custom `[default = …]`) | `Optional<T, impl HasDefault<T> + use<A>>` | `*_mut()` → `impl DerefMut<Target = …>` | `clear_*()` |
+| Singular string (VERIFY, default SSO) | `Option<&str>`, `Optional<&str, impl HasDefault<&str> + use<'a, A>>`, or `&str` | `*_mut()` → `impl StringMut<A>` | `clear_*()` |
 | Singular string (`utf8_validation=NONE`) | same views as bytes (`&[u8]`) | `*_mut()` → `impl BytesMut<A>` | `clear_*()` |
-| Singular bytes (default SSO) | `Optional<&[u8], …>` or `&[u8]` | `*_mut()` → `impl BytesMut<A>` | `clear_*()` |
-| IMPLICIT open enum (`status`) | `Optional` (`is_set` when non-zero) | `*_mut()` → `impl DerefMut<Target = E>` | `clear_*()` |
+| Singular bytes (default SSO) | `Option<&[u8]>`, `Optional<&[u8], impl HasDefault<&[u8]> + use<'a, A>>`, or `&[u8]` | `*_mut()` → `impl BytesMut<A>` | `clear_*()` |
+| IMPLICIT open enum (`status`) | bare enum (`E`) | `*_mut()` → `impl DerefMut<Target = E>` | `clear_*()` |
 | Nested message (`assignee`, `origin`) | `Option<&Child>` (`Address<A>`, `Point<A>`) | `*_mut()` → `&mut Child` (creates if absent) | `clear_*()` (+ `set_*` move-replace) |
 | Repeated packable | `&[T]` | `*_mut()` → `impl DerefMut<Target = Vec<T, A>>` (`allocator_api2`) | `clear_*()` |
 | Repeated message (`watchers`) | `&[Address<A>]` | `impl DerefMut<Target = Vec<Address<A>, A>>` (`push(addr)`) | `clear_*()` |
@@ -454,16 +463,19 @@ The normative generated API is the concrete message struct's inherent `impl` blo
 | Repeated string (`utf8_validation=NONE`) | `&[impl Deref<Target = [u8]>]` | `*_mut()` → `impl RepeatedBytesMut<A>` | `clear_*()` |
 | Map (scalar / string value) | `impl MapRef<K, V>` (`get` → `Option<&V>`) | `impl MapMut<K, V, MutTarget = …>` | `clear_*()` (or `*_mut().clear()`) |
 | Map (message value) | [`MapRef`](src/map.rs) (`get` → `Option<&M>`) | [`MapMut`](src/map.rs) (`entry_mut` → `&mut M`) | `clear_*()` |
-| Oneof group | `impl OneofView` (`case()` / `as_ref()`); `postal()` → `Option<&Address<A>>` | `impl OneofViewMut` + per-variant `*_mut()` (`postal_mut()` → `&mut Address<A>`) | `clear_notification()` |
+| Oneof group | `impl OneofView` (`case()` / `as_ref()`); `postal()` → `Option<&Address<A>>`; value variants → `Option<T>` or `Optional<T, …>` | `impl OneofViewMut` + per-variant `*_mut()` (`postal_mut()` → `&mut Address<A>`) | `clear_notification()` |
 
-Presence for EXPLICIT fields is checked with `field().is_set()` / `field().get()` — there are **no** generated `has_*`, `*_raw`, or `push_*` helpers. Nested messages use `set_*` as move-replace of the slot. Mutation is otherwise via `_mut` (+ `clear_*`); see also [§5.1 Mutation API](#51-chosen-design-single-type-parameter).
+Presence for EXPLICIT fields is checked with `field().is_some()` / `field().is_none()` (and `unwrap_or_default()` or `Optional::get()` for values) — there are **no** generated `has_*`, `*_raw`, or `push_*` helpers. Nested messages use `set_*` as move-replace of the slot. Mutation is otherwise via `_mut` (+ `clear_*`); see also [§5.1 Mutation API](#51-chosen-design-single-type-parameter).
 
 ```rust
-// EXPLICIT string — `push_str` needs `use puroro::StringMut`
-let s: &str = task.title().get();
-if task.title().is_set() { … }
+// EXPLICIT string (no custom default) — `set` / `push_str` need `use puroro::StringMut`
+let s: &str = task.title().unwrap_or_default();
+if task.title().is_some() { … }
 task.title_mut().push_str("Fix bug");
 task.clear_title();
+
+// EXPLICIT scalar with `[default = 3]`
+let retries: i32 = task.max_retries().get(); // or .unwrap_or_default()
 
 // IMPLICIT scalar
 *task.score_mut() = 42;
@@ -603,23 +615,23 @@ Singular `bool` uses the same accessor shape; storage is bit-packed into the mes
 
 #### Explicit presence (`features.field_presence = EXPLICIT`, edition 2024 default)
 
-Equivalent to proto2 `optional`. Presence is tracked independently of value. The **`Optional` accessor is the primary read API**; mutation uses `_mut` / `clear_*` (no generated `has_*`, `*_raw`, or `set_*`):
+Equivalent to proto2 `optional`. Presence is tracked independently of value. Under Model 2, getters return `Option<T>` when the effective default equals `T::default()`, or **`Optional<T, impl HasDefault<T> + use<A>>`** when a custom `[default = …]` differs from `T::default()`. Mutation uses `_mut` / `clear_*` (no generated `has_*`, `*_raw`, or `set_*`):
 
 | Method | Return type | Description |
 |---|---|---|
-| `max_retries()` | `Optional<i32, impl HasDefault<i32>>` | `get()` and `is_set()` |
+| `max_retries()` | `Optional<i32, impl HasDefault<i32> + use<A>>` | `get()`, `unwrap_or_default()`, `is_some()`, `is_none()` (custom `[default = 3]`) |
 | `max_retries_mut()` | `impl DerefMut<Target = i32>` | Sets the presence bit on acquire |
 | `clear_max_retries()` | `()` | Clears the presence bit |
 
-Wire rule: field absent when `max_retries().is_set()` is `false`; present even when the value is zero.
+Wire rule: field absent when `max_retries().is_none()`; present even when the value is zero.
 
-The `[default = 3]` option means `max_retries().get()` returns `3` when unset (field wrapper `D = MaxRetriesDefault`).
+The `[default = 3]` option means `max_retries().get()` (and `unwrap_or_default()`) returns `3` when unset (field wrapper `D = MaxRetriesDefault`). Fields without a non-type-default `[default = …]` return `Option<T>`.
 
-Because `Optional` is a concrete struct with no custom `Drop`, chaining compiles directly:
+Because `Optional` is `Copy` and uses `+ use<A>` for non-borrowing scalars, chaining and holding values across `&mut self` both compile directly:
 
 ```rust
-let n: i32 = task.max_retries().get();  // value or default
-if task.max_retries().is_set() { … }    // presence check
+let n: i32 = task.max_retries().get(); // or .unwrap_or_default()
+if task.max_retries().is_some() { … }  // presence check
 *task.max_retries_mut() = 5;
 ```
 
@@ -641,7 +653,7 @@ Both presence modes apply uniformly across every entry in this table.
 
 ### 4.2 String fields
 
-String getters yield a borrowed `&str` (via `Optional::get` when presence-tracked) when `utf8_validation=VERIFY`. The default singular layout is SSO ([`InlineOrHeap`](IMPLEMENTATION.md#172-string--bytes-inline-optimisation)); `_mut` returns [`StringMut`](src/string_mut.rs) (`set` / `set_string` / `clear` / `push_str` / `push` / `truncate`). Callers need `use puroro::StringMut` for those methods. `(puroro.string_layout) = STRING_LAYOUT_HEAP` selects heap `UnmanagedString` and `impl DerefMut<Target = ::puroro::String<A>>` instead.
+String getters yield a borrowed `&str` (directly for `IMPLICIT`, `Option<&str>` for `EXPLICIT` without custom default, or `Optional<&str, impl HasDefault<&str> + use<'a, A>>` with a non-empty `[default = …]`) when `utf8_validation=VERIFY`. The default singular layout is SSO ([`InlineOrHeap`](IMPLEMENTATION.md#172-string--bytes-inline-optimisation)); `_mut` returns [`StringMut`](src/string_mut.rs) (`set` / `set_string` / `clear` / `push_str` / `push` / `truncate`). Callers need `use puroro::StringMut` for those methods. `(puroro.string_layout) = STRING_LAYOUT_HEAP` selects heap `UnmanagedString` and `impl DerefMut<Target = ::puroro::String<A>>` instead.
 
 Short SSO values live in the message. Bytes past the string length in that slot are uninitialized and are not part of the value: getters, equality, and encode observe the logical `&str` only. Do not read the message's raw memory for a zeroed tail.
 
@@ -657,17 +669,17 @@ pub fn clear_name(&mut self);
 
 | Method | Return type | Description |
 |---|---|---|
-| `title()` | `Optional<&'s str, impl HasDefault<&'s str>>` | `get()` and `is_set()` |
+| `title()` | `Option<&str>` (or `Optional<&'a str, impl HasDefault<&'a str> + use<'a, A>>` with custom `[default = …]`) | `is_some()`, `is_none()`, `unwrap_or_default()`, plus `Optional::get()` |
 | `title_mut()` | `impl ::puroro::StringMut<A>` | Sets presence; copy via `set` / `push_str` / etc. |
 | `clear_title()` | `()` | Marks field as unset |
 
 ```rust
-let s: &str = task.title().get();   // value or default
-if task.title().is_set() { … }
+let s: &str = task.title().unwrap_or_default(); // "" or custom default
+if task.title().is_some() { … }
 task.title_mut().push_str("Fix bug");
 ```
 
-Wire rule: absent when `title().is_set()` is false (EXPLICIT) or `""` (IMPLICIT).
+Wire rule: absent when `title().is_none()` (EXPLICIT) or `""` (IMPLICIT).
 
 **UTF-8 validation** (Editions `utf8_validation` feature): when `VERIFY` (proto3 / edition 2023–2024 default), invalid UTF-8 in a string payload is `DecodeError::InvalidUtf8`. Generated fields use `ProtoString` and the `&str` / `StringMut` accessors above. That error is a failed decode of a known field. It is not written into the unknown-field set. Closed-enum unknowns stay on the divert path: the wire value is a legal varint the schema does not name, and the spec keeps the parse successful. A `VERIFY` string is a field the schema does name, with a payload Editions require the parser to reject. `decode` / `merge_from` return `InvalidUtf8`.
 
@@ -693,7 +705,7 @@ pub fn clear_payload(&mut self);
 
 | Method | Return type | Description |
 |---|---|---|
-| `payload()` | `Optional<&'s [u8], impl HasDefault<&'s [u8]>>` | `get()` and `is_set()` |
+| `payload()` | `Option<&[u8]>` (or `Optional<&'a [u8], impl HasDefault<&'a [u8]> + use<'a, A>>` with custom `[default = …]`) | `is_some()`, `is_none()`, `unwrap_or_default()`, plus `Optional::get()` |
 | `payload_mut()` | `impl ::puroro::BytesMut<A>` | Sets presence; copy via `set` / `extend_from_slice` / etc. |
 | `clear_payload()` | `()` | Marks field as unset |
 
@@ -814,42 +826,42 @@ Resolution, for a message field:
 
 ### 4.6 Enum fields
 
-The wire encoding is always VARINT. Open vs closed is reflected in the **generated enum newtype** (see [Generated enum type](#generated-enum-type) below); field accessors use the same [`Optional`](#hasdefault-and-optional) pattern as other singular fields — no `Result` wrapper.
+The wire encoding is always VARINT. Open vs closed is reflected in the **generated enum newtype** (see [Generated enum type](#generated-enum-type) below). Under Model 2, `IMPLICIT` open enum fields return the bare enum type `E`, while `EXPLICIT` / `LEGACY_REQUIRED` enum fields return `Option<E>` (when the effective default equals the first enumerator) or `Optional<E, impl HasDefault<E> + use<A>>` (when a custom `[default = …]` names a different value).
 
 **Spec reference:** [Enum Behavior](https://protobuf.dev/programming-guides/enum/) (and Editions [`features.enum_type`](https://protobuf.dev/editions/features/#enum_type)). For an unrecognized wire integer:
 
-| Kind | Storage | Accessor `is_set` | Accessor value |
+| Kind | Storage | Accessor presence | Accessor value |
 |---|---|---|---|
-| Open | field | set | that integer |
-| Closed | unknown field set | unset | enum default |
+| Open | field | `IMPLICIT`: none (bare `E`); `EXPLICIT`: `is_some()` | that integer |
+| Closed | unknown field set | `is_none()` / `None` | enum default |
 
 #### Open enum (`enum_type = OPEN`, edition 2024 default)
 
 Unknown wire values are stored in the field. The generated type accepts any `i32` (`From<i32>`); converting a known named value back to `i32` is fallible (`TryFrom<Status> for i32`).
 
 ```rust
-pub fn status(&self) -> Optional<Status, impl HasDefault<Status>> {
-    self.record.field::<{ task::FIELD_STATUS }>().optional()
+pub fn status(&self) -> Status {
+    self.record.field::<{ task::FIELD_STATUS }>().value()
 }
 pub fn status_mut(&mut self) -> impl DerefMut<Target = Status> + '_;
 pub fn clear_status(&mut self);
 ```
 
-IMPLICIT presence: `is_set()` is `true` when the wire value is non-zero; `get()` returns `Status::UNSPECIFIED` when unset.
+IMPLICIT presence: returns bare `Status` (`Status::UNSPECIFIED` when unset or zero; omitted on wire when zero).
 
 #### Closed enum (`enum_type = CLOSED`)
 
 Unknown wire values are diverted to unknown fields on decode. The generated type accepts only known values (`TryFrom<i32>`); conversion to `i32` is infallible (`From<Priority> for i32`).
 
 ```rust
-pub fn priority(&self) -> Optional<Priority, impl HasDefault<Priority>> {
-    self.record.field::<{ task::FIELD_PRIORITY }>().optional()
+pub fn priority(&self) -> Option<Priority> {
+    self.record.field::<{ task::FIELD_PRIORITY }>().get()
 }
 pub fn priority_mut(&mut self) -> impl DerefMut<Target = Priority> + '_;
 pub fn clear_priority(&mut self);
 ```
 
-EXPLICIT presence: `is_set()` tracks the presence bit; `get()` returns `Priority::UNSPECIFIED` when unset.
+EXPLICIT presence: `is_some()` tracks the presence bit; `None` when unset (or when an unknown value was diverted to unknown fields). A custom `[default = …]` differing from the first enumerator switches the getter to `Optional<Priority, impl HasDefault<Priority> + use<A>>`.
 
 #### Generated enum type
 
@@ -1021,10 +1033,10 @@ Concrete C++ codegen shapes (proto2 / editions):
 **puroro vs that contract.** The hand-written `Task` sample matches both halves:
 
 - Per-variant **`_mut`** (`email_address_mut`, …) goes through `slot.bind_mut(common).variant_mut::<FIELD_…>().bind_mut(common)`, which force-switches the case and builds a fresh wrapper via [`DefaultIn`](puroro-rt/src/fields/shared.rs) (**type** default). That matches official `mutable_*`.
-- Per-variant **getters** use `self.record.field::<{ FIELD_… }>().optional()`. That projects the shared slot through `HasField` and binds it. The catalog path inside that bind is `slot.bind(&common).variant_of::<FIELD_…>()`. The field wrapper's `D` type parameter is the proto default marker (`ProtoDefault`, or a message-local ZST such as `WebhookIdDefault` for `[default = -1]`). When the case is unset or another variant, `optional` returns `Optional::new(None)` so `is_set()` is false and `get()` yields `D::DEFAULT` — without selecting the variant. That matches official const getters.
+- Per-variant **getters** use `self.record.field::<{ FIELD_… }>().get()` (`Option<T>`) when the effective default equals `T::default()`, or `.optional()` (`Optional<T, impl HasDefault<T> + use<…>>`) when a custom `[default = X]` differs from `T::default()`. The catalog path inside that bind is `slot.bind(&common).variant_of::<FIELD_…>()`. For custom defaults, a message-local ZST such as `WebhookIdDefault` (`[default = -1]`) provides `D::DEFAULT`; when the case is unset or another variant, `optional()` returns `Optional::new(None)` so `is_none()` is true and `get()` / `unwrap_or_default()` yields `D::DEFAULT` without selecting the variant. That matches official const getters.
 - When the variant **is** active, getters return the **stored** value (including type zero / empty string), same as official.
 
-**Codegen rule.** `[default = X]` on a oneof scalar becomes the field wrapper's `D` (`Singular*Field<…, D>`), which flows into the read accessor (`Optional<…, D>`). It must **not** change `_mut` installation: mutators keep installing type-default storage; custom defaults must not be written into the slot merely because the caller asked for a mutable handle.
+**Codegen rule.** `[default = X]` on a oneof scalar differing from `T::default()` becomes the field wrapper's `D` (`Singular*Field<…, D>`), which switches the read accessor to `Optional<…, impl HasDefault<T> + use<…>>`. It must **not** change `_mut` installation: mutators keep installing type-default storage; custom defaults must not be written into the slot merely because the caller asked for a mutable handle.
 
 ---
 
@@ -1034,7 +1046,7 @@ Concrete C++ codegen shapes (proto2 / editions):
 
 On the wire, a `LEGACY_REQUIRED` field is indistinguishable from an `EXPLICIT` field; the constraint is schema-level only.
 
-**Accessor API** — same `Optional` + `_mut` / `clear_*` pattern as `EXPLICIT`, plus [`Message::validate`](#message) and [`Message::MAY_HAVE_REQUIRED`](#message):
+**Accessor API** — same `Option` / `Optional` + `_mut` / `clear_*` pattern as `EXPLICIT`, plus [`Message::validate`](#message) and [`Message::MAY_HAVE_REQUIRED`](#message):
 
 - **`Message::MAY_HAVE_REQUIRED`** — `const bool` computed statically by `protoc-gen-puroro` via transitive reachability over nested message fields (`true` iff the message itself or any reachable nested message declares a `LEGACY_REQUIRED` field).
 - **`Message::validate() -> Result<(), DecodeError>`** — returns `MissingRequiredField` when a direct `LEGACY_REQUIRED` field is unset, and recursively validates present nested messages (singular, oneof, repeated, and map values) whose `MAY_HAVE_REQUIRED` is `true`. Messages with `!MAY_HAVE_REQUIRED` return `Ok(())`.
@@ -1042,7 +1054,7 @@ On the wire, a `LEGACY_REQUIRED` field is indistinguishable from an `EXPLICIT` f
 
 `Message::decode` does **not** call `validate()` automatically.
 
-When a `LEGACY_REQUIRED` field was absent from the wire, `owner_id().is_set()` is `false` and `Message::validate()` returns `Err(MissingRequiredField { … })`.
+When a `LEGACY_REQUIRED` field was absent from the wire, `owner_id().is_none()` is `true` and `Message::validate()` returns `Err(MissingRequiredField { … })`.
 
 ---
 
@@ -1359,16 +1371,18 @@ Generating both `Task<A>` and `TaskBuilder<A>` would double the generated code, 
 
 ### Accessor methods instead of public fields
 
-Public struct fields are simpler but prevent changing internal representations without a breaking API change. Accessor methods decouple the interface from the implementation — for example, presence tracking uses a per-message bitfield internally while exposing `Optional` / `is_set()` unchanged.
+Public struct fields are simpler but prevent changing internal representations without a breaking API change. Accessor methods decouple the interface from the implementation — for example, presence tracking uses a per-message bitfield internally while exposing `Option` / `Optional` / `is_some()` unchanged.
 
-### `Optional<T, impl HasDefault<T>>` as a concrete struct
+### `Optional<T, impl HasDefault<T> + use<…>>` as a concrete struct
 
-Explicit-presence field accessors return `Optional<T, D>` — a concrete struct rather than a trait or `Option<T>` directly.  Key benefits of this design:
+Explicit-presence and oneof non-message accessors use Model 2: fields whose effective default equals `T::default()` return `Option<T>`, while fields with a non-type-default `[default = …]` return `Optional<T, D>`. Key benefits of this design:
 
 - **Default value as compile-time constant.** `D::DEFAULT` is a `const` expression, so the "return default when not set" branch has zero runtime overhead.
-- **No RPIT drop-check restriction.** Because the concrete struct's `Drop` is trivially visible to the borrow checker, `task.title().get()` chains directly without a `let` binding — even for string fields that return `&str`.
-- **No `Option<T>` conversion.** `Optional` provides only `get()` and `is_set()` — no `get_opt()` and no `From`/`Into` for `Option<T>`.  Proto explicit-presence fields always carry a meaningful value (explicit or default); converting to `Option<T>` would conflate "not set" with "no value" and make the declared default impossible to enforce.
-- **Private default provider.** The `D` type is a zero-sized marker on the field wrapper (`ProtoDefault`, or a message-local ZST for `[default = …]`), hidden behind `impl HasDefault<T>` in the accessor return type. Callers never need to name it.
+- **Ergonomic common case.** Fields without a custom default return standard `Option<T>`, and `IMPLICIT` fields (including open enums) return bare `T`.
+- **Non-compatible with `Option<T>`.** `Optional` provides no `Optional -> Option` conversion and omits `unwrap`, `expect`, `unwrap_or(fallback)`, `unwrap_or_else`, `map`, `and_then`, `ok_or`, `Deref`, `PartialEq<Option<T>>`, `PartialEq<T>`, cross-`D` equality, `PartialOrd`, and `Ord`. `Option -> Optional` (`new` / `From`) is allowed.
+- **Controlled bridge across `[default = …]` changes.** `is_some(&self)`, `is_none(&self)`, and value-receiver `unwrap_or_default(self)` match `Option` so callers that only check presence or follow the schema default keep compiling. `get(&self)` exists only on `Optional` so callers opting into a custom default fail to compile if `[default = …]` is removed.
+- **Precise capturing.** Generated `Optional` getters use `+ use<A>` for non-borrowing `Copy` payloads (allowing `Copy` values to outlive `&mut self` under Rust 2024 RPIT rules) and `+ use<'a, A>` for `&'a str` / `&'a [u8]`.
+- **Private default provider & manual traits.** The `D` type is a zero-sized marker generated for `[default = …]`, hidden behind `impl HasDefault<T> + use<…>`. `Clone`, `Copy`, `Default`, `From<Option<T>>`, `Debug` (`Set`/`Unset`), and same-`D` presence-aware `PartialEq` / `Eq` carry no extra bounds on `D`.
 - **String defaults without unstable features.** `&'static str` cannot currently be a `const` generic parameter, but `const DEFAULT: &'a str` in a blanket `impl<'a> HasDefault<&'a str>` is fully stable on nightly.
 
 ### Slice-like return type for repeated fields
@@ -1420,7 +1434,7 @@ Planned interoperability traits:
 - **`foo::Message`** — infallible getters matching the inherent shapes in [§4.0](#40-inherent-accessors-current). Defined in the companion (`task::Message` for `message Task`). Not re-exported beside the struct.
 - **`foo::MessageFallible`** — `Result`-returning getters (`Error = Infallible` on `Task`). Same placement (`task::MessageFallible`).
 
-These traits are **not** yet emitted by `protoc-gen-puroro`. The hand-written [`sample-generated`](sample-generated/) crate implements [`task::MessageFallible`](sample-generated/src/task/fallible.rs) on `Task` (`Error = Infallible`). Other sample messages do not implement the traits. When the generator adds them, explicit-presence fields should keep `Optional` as the primary read API; convenience `has_*` wrappers (if any) would be trait defaults, not a second required surface on the concrete struct.
+These traits are **not** yet emitted by `protoc-gen-puroro`. The hand-written [`sample-generated`](sample-generated/) crate implements [`task::MessageFallible`](sample-generated/src/task/fallible.rs) on `Task` (`Error = Infallible`). Other sample messages do not implement the traits. When the generator adds them, explicit-presence fields should keep `Option` / `Optional` as the primary read API; convenience `has_*` wrappers (if any) would be trait defaults, not a second required surface on the concrete struct.
 
 ### Field-level lazy parsing
 

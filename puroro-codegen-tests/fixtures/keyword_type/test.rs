@@ -15,14 +15,14 @@ fn keyword_type_modules_round_trip() {
     holder.payload_mut().r#type_mut().push_str("kw");
     *holder.wrapper_mut().r#for_mut() = -3;
 
-    assert_eq!(holder.payload().unwrap().nest().unwrap().value().get(), 11);
-    assert_eq!(holder.payload().unwrap().r#type().get(), "kw");
-    assert_eq!(holder.wrapper().unwrap().r#for().get(), -3);
+    assert_eq!(holder.payload().unwrap().nest().unwrap().value(), Some(11));
+    assert_eq!(holder.payload().unwrap().r#type(), Some("kw"));
+    assert_eq!(holder.wrapper().unwrap().r#for(), Some(-3));
 
     let decoded: Holder = Holder::decode(&holder.encode_to_vec()[..]).expect("decode");
-    assert_eq!(decoded.payload().unwrap().nest().unwrap().value().get(), 11);
-    assert_eq!(decoded.payload().unwrap().r#type().get(), "kw");
-    assert_eq!(decoded.wrapper().unwrap().r#for().get(), -3);
+    assert_eq!(decoded.payload().unwrap().nest().unwrap().value(), Some(11));
+    assert_eq!(decoded.payload().unwrap().r#type(), Some("kw"));
+    assert_eq!(decoded.wrapper().unwrap().r#for(), Some(-3));
 
     // Keep a value use so the nested raw-ident path stays referenced.
     assert!(Match::new().encode_to_vec().is_empty());

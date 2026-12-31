@@ -7,10 +7,10 @@ use puroro::{BytesMut, Message, StringMut};
 fn default_scalars_are_zeroish() {
     let msg = Scalars::new();
     assert_eq!(msg.score(), 0);
-    assert!(!msg.title().is_set());
+    assert!(!msg.title().is_some());
     assert!(!msg.done());
-    assert!(!msg.postal_code().is_set());
-    assert!(!msg.latitude().is_set());
+    assert!(!msg.postal_code().is_some());
+    assert!(!msg.latitude().is_some());
     assert_eq!(msg.ratio(), 0.0);
     assert_eq!(msg.big_score(), 0);
     assert_eq!(msg.count(), 0);
@@ -18,9 +18,9 @@ fn default_scalars_are_zeroish() {
     assert_eq!(msg.zigzag32(), 0);
     assert_eq!(msg.zigzag64(), 0);
     assert_eq!(msg.fixed_id(), 0);
-    assert!(!msg.sfixed32_val().is_set());
-    assert!(!msg.sfixed64_val().is_set());
-    assert!(!msg.payload().is_set());
+    assert!(!msg.sfixed32_val().is_some());
+    assert!(!msg.sfixed64_val().is_some());
+    assert!(!msg.payload().is_some());
     assert!(msg.encode_to_vec().is_empty());
 }
 
@@ -45,11 +45,11 @@ fn set_and_round_trip() {
     msg.payload_mut().extend_from_slice(b"xyz");
 
     assert_eq!(msg.score(), 42);
-    assert!(msg.title().is_set());
-    assert_eq!(msg.title().get(), "hello");
+    assert!(msg.title().is_some());
+    assert_eq!(msg.title(), Some("hello"));
     assert!(msg.done());
-    assert_eq!(msg.postal_code().get(), 100);
-    assert_eq!(msg.latitude().get(), 1.5);
+    assert_eq!(msg.postal_code(), Some(100));
+    assert_eq!(msg.latitude(), Some(1.5));
     assert_eq!(msg.ratio(), 0.25);
     assert_eq!(msg.big_score(), -9_000_000_000);
     assert_eq!(msg.count(), 7);
@@ -57,17 +57,17 @@ fn set_and_round_trip() {
     assert_eq!(msg.zigzag32(), -3);
     assert_eq!(msg.zigzag64(), -4);
     assert_eq!(msg.fixed_id(), 0x1122_3344_5566_7788);
-    assert_eq!(msg.sfixed32_val().get(), -100);
-    assert_eq!(msg.sfixed64_val().get(), -200);
-    assert_eq!(msg.payload().get(), b"xyz");
+    assert_eq!(msg.sfixed32_val(), Some(-100));
+    assert_eq!(msg.sfixed64_val(), Some(-200));
+    assert_eq!(msg.payload(), Some(b"xyz".as_slice()));
 
     let bytes = msg.encode_to_vec();
     let decoded = Scalars::decode(&bytes[..]).expect("decode");
     assert_eq!(decoded.score(), 42);
-    assert_eq!(decoded.title().get(), "hello");
+    assert_eq!(decoded.title(), Some("hello"));
     assert!(decoded.done());
-    assert_eq!(decoded.postal_code().get(), 100);
-    assert_eq!(decoded.latitude().get(), 1.5);
+    assert_eq!(decoded.postal_code(), Some(100));
+    assert_eq!(decoded.latitude(), Some(1.5));
     assert_eq!(decoded.ratio(), 0.25);
     assert_eq!(decoded.big_score(), -9_000_000_000);
     assert_eq!(decoded.count(), 7);
@@ -75,9 +75,9 @@ fn set_and_round_trip() {
     assert_eq!(decoded.zigzag32(), -3);
     assert_eq!(decoded.zigzag64(), -4);
     assert_eq!(decoded.fixed_id(), 0x1122_3344_5566_7788);
-    assert_eq!(decoded.sfixed32_val().get(), -100);
-    assert_eq!(decoded.sfixed64_val().get(), -200);
-    assert_eq!(decoded.payload().get(), b"xyz");
+    assert_eq!(decoded.sfixed32_val(), Some(-100));
+    assert_eq!(decoded.sfixed64_val(), Some(-200));
+    assert_eq!(decoded.payload(), Some(b"xyz".as_slice()));
     assert_eq!(decoded, msg);
 }
 
@@ -90,7 +90,7 @@ fn clear_omits_on_encode() {
 
     msg.payload_mut().extend_from_slice(b"x");
     msg.clear_payload();
-    assert!(!msg.payload().is_set());
+    assert!(!msg.payload().is_some());
 
     assert!(msg.encode_to_vec().is_empty());
 }
@@ -138,14 +138,14 @@ fn unknown_field_preserved_with_knowns() {
 #[test]
 fn optional_string_unset_vs_empty() {
     let unset = Scalars::new();
-    assert!(!unset.title().is_set());
-    assert_eq!(unset.title().get(), "");
+    assert!(!unset.title().is_some());
+    assert_eq!(unset.title(), None);
     assert!(unset.encode_to_vec().is_empty());
 
     let mut empty = Scalars::new();
     empty.title_mut().clear(); // set presence with empty payload
-    assert!(empty.title().is_set());
-    assert_eq!(empty.title().get(), "");
+    assert!(empty.title().is_some());
+    assert_eq!(empty.title(), Some(""));
     assert!(!empty.encode_to_vec().is_empty());
 }
 

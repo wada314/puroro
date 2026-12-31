@@ -10,7 +10,7 @@ use ::bitvec::array::BitArray;
 use ::bitvec::order::Lsb0;
 use ::core::mem;
 use ::core::ops::ControlFlow;
-use ::puroro::{DecodeBuf, DecodeError, HasDefault, Optional, WireType};
+use ::puroro::{DecodeBuf, DecodeError, WireType};
 use ::puroro_rt::{
     Explicit, FieldCloneIn, FieldDeallocate, FieldPairVisitor, FieldVisitor, FieldVisitorMut,
     HasField, InlineOrHeap, MessageCommon, ProtoMessage, ProtoString, Record, RecordFields,
@@ -176,11 +176,8 @@ impl<A: Allocator + Clone> RecordFields<A> for SchoolFields<A> {
 }
 
 impl<A: Allocator + Clone> School<A> {
-    pub fn name<'a>(&'a self) -> Optional<&'a str, impl HasDefault<&'a str>>
-    where
-        A: 'a,
-    {
-        self.record.field::<{ FIELD_NAME }>().optional()
+    pub fn name(&self) -> Option<&str> {
+        self.record.field::<{ FIELD_NAME }>().get()
     }
 
     pub fn student(&self) -> Option<&Student<A>> {

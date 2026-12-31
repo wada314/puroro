@@ -1880,6 +1880,256 @@ mod tests {
         }];
         let content = generate_lib(&request);
         assert!(!content.contains("ZeroIntDefault"));
+        assert!(content.contains("pub fn zero_int(&self) -> ::core::option::Option<i32>"));
+        assert!(!content.contains("::puroro::Optional"));
+    }
+
+    #[test]
+    fn model2_option_vs_optional_and_implicit_enum() {
+        use crate::descriptor::Edition;
+        use crate::descriptor::features::{EnumType, FeatureSet, FieldPresence};
+
+        let request = desc::request(vec![ProtoFile {
+            syntax: Syntax::Editions(Edition::Edition2023),
+            enums: vec![EnumDesc {
+                features: FeatureSet {
+                    enum_type: Some(EnumType::Open),
+                    ..Default::default()
+                },
+                ..desc::enumeration(
+                    "Status",
+                    vec![
+                        desc::enum_value("UNSPECIFIED", 0),
+                        desc::enum_value("ACTIVE", 1),
+                    ],
+                )
+            }],
+            messages: vec![MessageDesc {
+                fields: vec![
+                    desc::field("plain_opt", 1, FieldType::Int32),
+                    FieldDesc {
+                        default_value: Some("5".into()),
+                        ..desc::field("custom_opt", 2, FieldType::Int32)
+                    },
+                    FieldDesc {
+                        type_name: Some(ProtoFqn::parse(".Status")),
+                        features: FeatureSet {
+                            field_presence: Some(FieldPresence::Implicit),
+                            ..Default::default()
+                        },
+                        ..desc::field("implicit_enum", 3, FieldType::Enum)
+                    },
+                    FieldDesc {
+                        type_name: Some(ProtoFqn::parse(".Status")),
+                        ..desc::field("explicit_enum", 4, FieldType::Enum)
+                    },
+                    FieldDesc {
+                        type_name: Some(ProtoFqn::parse(".Status")),
+                        default_value: Some("ACTIVE".into()),
+                        ..desc::field("custom_enum", 5, FieldType::Enum)
+                    },
+                    FieldDesc {
+                        oneof_index: Some(0),
+                        ..desc::field("plain_oneof", 6, FieldType::String)
+                    },
+                    FieldDesc {
+                        oneof_index: Some(0),
+                        default_value: Some("hi".into()),
+                        ..desc::field("custom_oneof", 7, FieldType::String)
+                    },
+                ],
+                oneofs: vec![desc::oneof("choice")],
+                ..desc::message("Holder")
+            }],
+            ..desc::proto_file("m2.proto", "")
+        }]);
+        let content = generate_lib(&request);
+        let flat = content.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains("pub fn plain_opt(&self) -> ::core::option::Option<i32>"),
+            "{content}"
+        );
+        assert!(
+            flat.contains(
+                "pub fn custom_opt( &self, ) -> ::puroro::Optional<i32, impl ::puroro::HasDefault<i32> + use<A>>"
+            ),
+            "{content}"
+        );
+        assert!(
+            flat.contains("pub fn implicit_enum(&self) -> self::_root::Status"),
+            "{content}"
+        );
+        assert!(
+            flat.contains(
+                "pub fn explicit_enum(&self) -> ::core::option::Option<self::_root::Status>"
+            ),
+            "{content}"
+        );
+        assert!(
+            flat.contains(
+                "pub fn custom_enum( &self, ) -> ::puroro::Optional< self::_root::Status, impl ::puroro::HasDefault<self::_root::Status> + use<A>, >"
+            ),
+            "{content}"
+        );
+        assert!(
+            flat.contains("pub fn plain_oneof(&self) -> ::core::option::Option<&str>"),
+            "{content}"
+        );
+        assert!(
+            flat.contains(
+                "pub fn custom_oneof<'a>( &'a self, ) -> ::puroro::Optional<&'a str, impl ::puroro::HasDefault<&'a str> + use<'a, A>>"
+            ),
+            "{content}"
+        );
+    }
+
+    #[test]
+    fn implicit_field_with_default_value_is_rejected() {
+        use crate::descriptor::Edition;
+        use crate::descriptor::features::{EnumType, FeatureSet, FieldPresence};
+
+        let request = desc::request(vec![ProtoFile {
+            syntax: Syntax::Editions(Edition::Edition2023),
+            messages: vec![MessageDesc {
+                fields: vec![FieldDesc {
+                    default_value: Some("3".into()),
+                    features: FeatureSet {
+                        field_presence: Some(FieldPresence::Implicit),
+                        ..Default::default()
+                    },
+                    ..desc::field("bad", 1, FieldType::Int32)
+                }],
+                ..desc::message("Holder")
+            }],
+            ..desc::proto_file("bad.proto", "")
+        }]);
+        let err = generate(&request).expect_err("implicit field with default should fail");
+        assert!(
+            err.to_string()
+                .contains("implicit-presence fields cannot have default values"),
+            "unexpected error: {err}"
+        );
+
+        let enum_request = desc::request(vec![ProtoFile {
+            syntax: Syntax::Editions(Edition::Edition2023),
+            enums: vec![EnumDesc {
+                features: FeatureSet {
+                    enum_type: Some(EnumType::Open),
+                    ..Default::default()
+                },
+                ..desc::enumeration(
+                    "Status",
+                    vec![
+                        desc::enum_value("UNSPECIFIED", 0),
+                        desc::enum_value("ACTIVE", 1),
+                    ],
+                )
+            }],
+            messages: vec![MessageDesc {
+                fields: vec![FieldDesc {
+                    type_name: Some(ProtoFqn::parse(".Status")),
+                    default_value: Some("ACTIVE".into()),
+                    features: FeatureSet {
+                        field_presence: Some(FieldPresence::Implicit),
+                        ..Default::default()
+                    },
+                    ..desc::field("bad_enum", 1, FieldType::Enum)
+                }],
+                ..desc::message("Holder")
+            }],
+            ..desc::proto_file("bad_enum.proto", "")
+        }]);
+        let err = generate(&enum_request).expect_err("implicit enum with default should fail");
+        assert!(
+            err.to_string()
+                .contains("implicit-presence fields cannot have default values"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn legacy_required_and_rust_enum_follow_model2() {
+        use crate::descriptor::features::{EnumType, FeatureSet, FieldPresence};
+        use crate::descriptor::{Edition, FieldLabel};
+
+        let request = desc::request(vec![ProtoFile {
+            syntax: Syntax::Editions(Edition::Edition2023),
+            enums: vec![EnumDesc {
+                features: FeatureSet {
+                    enum_type: Some(EnumType::Open),
+                    ..Default::default()
+                },
+                enum_repr: EnumRepr::RustEnum,
+                ..desc::enumeration(
+                    "Mode",
+                    vec![
+                        desc::enum_value("MODE_ZERO", 0),
+                        desc::enum_value("MODE_ONE", 1),
+                    ],
+                )
+            }],
+            messages: vec![MessageDesc {
+                fields: vec![
+                    FieldDesc {
+                        label: FieldLabel::Required,
+                        default_value: Some("0".into()),
+                        ..desc::field("req_zero", 1, FieldType::Int32)
+                    },
+                    FieldDesc {
+                        label: FieldLabel::Required,
+                        default_value: Some("7".into()),
+                        ..desc::field("req_custom", 2, FieldType::Int32)
+                    },
+                    FieldDesc {
+                        type_name: Some(ProtoFqn::parse(".Mode")),
+                        features: FeatureSet {
+                            field_presence: Some(FieldPresence::Implicit),
+                            ..Default::default()
+                        },
+                        ..desc::field("implicit_mode", 3, FieldType::Enum)
+                    },
+                    FieldDesc {
+                        type_name: Some(ProtoFqn::parse(".Mode")),
+                        ..desc::field("explicit_mode", 4, FieldType::Enum)
+                    },
+                    FieldDesc {
+                        type_name: Some(ProtoFqn::parse(".Mode")),
+                        default_value: Some("MODE_ONE".into()),
+                        ..desc::field("custom_mode", 5, FieldType::Enum)
+                    },
+                ],
+                ..desc::message("Holder")
+            }],
+            ..desc::proto_file("req_enum.proto", "")
+        }]);
+        let content = generate_lib(&request);
+        let flat = content.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains("pub fn req_zero(&self) -> ::core::option::Option<i32>"),
+            "{content}"
+        );
+        assert!(
+            flat.contains(
+                "pub fn req_custom( &self, ) -> ::puroro::Optional<i32, impl ::puroro::HasDefault<i32> + use<A>>"
+            ),
+            "{content}"
+        );
+        assert!(
+            flat.contains("pub fn implicit_mode(&self) -> self::_root::Mode"),
+            "{content}"
+        );
+        assert!(
+            flat.contains(
+                "pub fn explicit_mode(&self) -> ::core::option::Option<self::_root::Mode>"
+            ),
+            "{content}"
+        );
+        assert!(
+            flat.contains(
+                "pub fn custom_mode( &self, ) -> ::puroro::Optional< self::_root::Mode, impl ::puroro::HasDefault<self::_root::Mode> + use<A>, >"
+            ),
+            "{content}"
+        );
     }
 
     #[cfg(feature = "tonic")]
@@ -3441,7 +3691,7 @@ mod tests {
         assert!(lib.contains("pub fn clear_my_field(&mut self)"), "{lib}");
         assert!(lib.contains("mod my_choice"), "{lib}");
         assert!(lib.contains("pub enum MyChoice<"), "{lib}");
-        assert!(lib.contains("pub fn email_address<"), "{lib}");
+        assert!(lib.contains("pub fn email_address(&self)"), "{lib}");
         assert!(lib.contains("pub fn email_address_mut<"), "{lib}");
         // Wire FULL_NAME stays verbatim proto spelling.
         assert!(

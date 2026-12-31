@@ -9,7 +9,7 @@ fn defaults() {
     let msg = Outer::new();
     assert!(msg.tag_ids().is_empty());
     assert!(msg.inners().is_empty());
-    assert!(!msg.kind().is_set());
+    assert_eq!(msg.kind(), Kind::UNSPECIFIED);
     assert!(msg.child().is_none());
     assert!(msg.encode_to_vec().is_empty());
 }
@@ -27,9 +27,9 @@ fn repeated_scalars_and_messages_round_trip() {
     let decoded: Outer = Outer::decode(&msg.encode_to_vec()[..]).expect("decode");
     assert_eq!(decoded.tag_ids(), &[1, 2, 3]);
     assert_eq!(decoded.inners().len(), 1);
-    assert_eq!(decoded.inners()[0].name().get(), "x");
-    assert_eq!(decoded.kind().get(), Kind::A);
-    assert_eq!(decoded.child().unwrap().name().get(), "y");
+    assert_eq!(decoded.inners()[0].name(), Some("x"));
+    assert_eq!(decoded.kind(), Kind::A);
+    assert_eq!(decoded.child().unwrap().name(), Some("y"));
 }
 
 /// proto3 packable `repeated int32` encodes as a single LEN (PACKED default).

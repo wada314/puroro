@@ -448,36 +448,24 @@ impl<A: Allocator + Clone> RecordFields<A> for TaskFields<A> {
 }
 
 impl<A: Allocator + Clone> Task<A> {
-    pub fn title<'a>(&'a self) -> Optional<&'a str, impl HasDefault<&'a str>>
-    where
-        A: 'a,
-    {
-        self.record.field::<{ FIELD_TITLE }>().optional()
+    pub fn title(&self) -> Option<&str> {
+        self.record.field::<{ FIELD_TITLE }>().get()
     }
 
     pub fn score(&self) -> i32 {
         self.record.field::<{ FIELD_SCORE }>().value()
     }
 
-    pub fn max_retries<'a>(&'a self) -> Optional<i32, impl HasDefault<i32>>
-    where
-        A: 'a,
-    {
+    pub fn max_retries(&self) -> Optional<i32, impl HasDefault<i32> + use<A>> {
         self.record.field::<{ FIELD_MAX_RETRIES }>().optional()
     }
 
-    pub fn owner_id<'a>(&'a self) -> Optional<&'a str, impl HasDefault<&'a str>>
-    where
-        A: 'a,
-    {
-        self.record.field::<{ FIELD_OWNER_ID }>().optional()
+    pub fn owner_id(&self) -> Option<&str> {
+        self.record.field::<{ FIELD_OWNER_ID }>().get()
     }
 
-    pub fn payload<'a>(&'a self) -> Optional<&'a [u8], impl HasDefault<&'a [u8]>>
-    where
-        A: 'a,
-    {
-        self.record.field::<{ FIELD_PAYLOAD }>().optional()
+    pub fn payload(&self) -> Option<&[u8]> {
+        self.record.field::<{ FIELD_PAYLOAD }>().get()
     }
 
     pub fn tag_ids(&self) -> &[i32] {
@@ -492,18 +480,12 @@ impl<A: Allocator + Clone> Task<A> {
         self.record.field::<{ FIELD_LABELS }>().as_slice()
     }
 
-    pub fn status<'a>(&'a self) -> Optional<Status, impl HasDefault<Status>>
-    where
-        A: 'a,
-    {
-        self.record.field::<{ FIELD_STATUS }>().optional()
+    pub fn status(&self) -> Status {
+        self.record.field::<{ FIELD_STATUS }>().value()
     }
 
-    pub fn priority<'a>(&'a self) -> Optional<Priority, impl HasDefault<Priority>>
-    where
-        A: 'a,
-    {
-        self.record.field::<{ FIELD_PRIORITY }>().optional()
+    pub fn priority(&self) -> Option<Priority> {
+        self.record.field::<{ FIELD_PRIORITY }>().get()
     }
 
     pub fn assignee(&self) -> Option<&Address<A>> {
@@ -514,11 +496,8 @@ impl<A: Allocator + Clone> Task<A> {
         self.record.field::<{ FIELD_DONE }>().value()
     }
 
-    pub fn flag<'a>(&'a self) -> Optional<bool, impl HasDefault<bool>>
-    where
-        A: 'a,
-    {
-        self.record.field::<{ FIELD_FLAG }>().optional()
+    pub fn flag(&self) -> Option<bool> {
+        self.record.field::<{ FIELD_FLAG }>().get()
     }
 
     pub fn watchers(&self) -> &[Address<A>] {
@@ -550,24 +529,15 @@ impl<A: Allocator + Clone> Task<A> {
         )
     }
 
-    pub fn email_address<'a>(&'a self) -> Optional<&'a str, impl HasDefault<&'a str>>
-    where
-        A: 'a,
-    {
-        self.record.field::<{ FIELD_EMAIL_ADDRESS }>().optional()
+    pub fn email_address(&self) -> Option<&str> {
+        self.record.field::<{ FIELD_EMAIL_ADDRESS }>().get()
     }
 
-    pub fn phone_number<'a>(&'a self) -> Optional<&'a str, impl HasDefault<&'a str>>
-    where
-        A: 'a,
-    {
-        self.record.field::<{ FIELD_PHONE_NUMBER }>().optional()
+    pub fn phone_number(&self) -> Option<&str> {
+        self.record.field::<{ FIELD_PHONE_NUMBER }>().get()
     }
 
-    pub fn webhook_id<'a>(&'a self) -> Optional<i32, impl HasDefault<i32>>
-    where
-        A: 'a,
-    {
+    pub fn webhook_id(&self) -> Optional<i32, impl HasDefault<i32> + use<A>> {
         self.record.field::<{ FIELD_WEBHOOK_ID }>().optional()
     }
 
@@ -575,11 +545,8 @@ impl<A: Allocator + Clone> Task<A> {
         self.record.field::<{ FIELD_POSTAL }>().get()
     }
 
-    pub fn urgent<'a>(&'a self) -> Optional<bool, impl HasDefault<bool>>
-    where
-        A: 'a,
-    {
-        self.record.field::<{ FIELD_URGENT }>().optional()
+    pub fn urgent(&self) -> Option<bool> {
+        self.record.field::<{ FIELD_URGENT }>().get()
     }
 
     pub fn title_mut(&mut self) -> impl ::puroro::StringMut<A> + '_ {

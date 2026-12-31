@@ -298,7 +298,8 @@ impl<'a, E, Pb, A: Allocator, U: UnknownStore<A>> OneofSlotRef<'a, E, Pb, A, U> 
     /// `FIELD` is the protobuf field number for which the storage enum implements
     /// [`OneofVariant`]. Generated message getters use this so oneof members
     /// mirror ordinary fields:
-    /// `self.notification.bind(&common).variant_of::<FIELD_EMAIL_ADDRESS>().optional()`.
+    /// `self.notification.bind(&common).variant_of::<FIELD_EMAIL_ADDRESS>().get()`
+    /// (or `.optional()` when the variant has a non-type-default `[default = …]`).
     #[inline]
     pub fn variant_of<const FIELD: u32>(
         self,
@@ -519,12 +520,13 @@ where
 ///
 /// `None` when the slot is unset or holds a different variant. Produced by
 /// [`OneofSlotRef::variant_of`] so message getters can mirror ordinary fields
-/// (`self.notification.bind(&common).variant_of::<FIELD_WEBHOOK_ID>().optional()`).
+/// (`self.notification.bind(&common).variant_of::<FIELD_WEBHOOK_ID>().optional()`
+/// for a custom `[default = …]`, or `.get()` when the effective default equals `T::default()`).
 ///
 /// [`optional`](Self::optional) threads the field wrapper's default marker `D`:
 /// when this handle is empty, the returned [`Optional`](::puroro::Optional) is
-/// unset and `get()` yields `D::DEFAULT` (proto custom default or type zero)
-/// without activating the variant — matching official const oneof getters.
+/// unset and `get()` / `unwrap_or_default()` yields `D::DEFAULT` (the proto custom
+/// default) without activating the variant — matching official const oneof getters.
 pub struct OneofVariantRef<'a, F, Pb, A: Allocator, U: UnknownStore<A> = UnknownFields<A>> {
     field: Option<&'a F>,
     common: &'a MessageCommon<Pb, A, U>,

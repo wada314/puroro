@@ -11,21 +11,21 @@ where
     M::Alloc: Clone,
 {
     let mut n = 0usize;
-    n = n.wrapping_add(m.title()?.get().len());
+    n = n.wrapping_add(m.title()?.unwrap_or_default().len());
     n = n.wrapping_add(m.score()? as usize);
     n = n.wrapping_add(m.max_retries()?.get() as usize);
-    n = n.wrapping_add(m.owner_id()?.get().len());
-    n = n.wrapping_add(m.payload()?.get().len());
+    n = n.wrapping_add(m.owner_id()?.unwrap_or_default().len());
+    n = n.wrapping_add(m.payload()?.unwrap_or_default().len());
     n = n.wrapping_add(m.tag_ids()?.iter().copied().sum::<i32>() as usize);
     n = n.wrapping_add(m.scores()?.len());
     n = n.wrapping_add(m.labels()?.iter().map(|s| s.len()).sum());
-    n = n.wrapping_add(m.status()?.is_set() as usize);
-    n = n.wrapping_add(m.priority()?.is_set() as usize);
+    n = n.wrapping_add((m.status()? != Status::UNSPECIFIED) as usize);
+    n = n.wrapping_add(m.priority()?.is_some() as usize);
     if let Some(addr) = m.assignee()? {
-        n = n.wrapping_add(addr.street().get().len());
+        n = n.wrapping_add(addr.street().unwrap_or_default().len());
     }
     n = n.wrapping_add(m.done()? as usize);
-    n = n.wrapping_add(m.flag()?.is_set() as usize);
+    n = n.wrapping_add(m.flag()?.is_some() as usize);
     n = n.wrapping_add(m.watchers()?.len());
     n = n.wrapping_add(m.votes()?.len());
     n = n.wrapping_add(m.attributes()?.len());
@@ -33,13 +33,13 @@ where
         n = n.wrapping_add(origin.x() as usize);
     }
     n = n.wrapping_add(m.notification()?.case().is_some() as usize);
-    n = n.wrapping_add(m.email_address()?.get().len());
-    n = n.wrapping_add(m.phone_number()?.get().len());
+    n = n.wrapping_add(m.email_address()?.unwrap_or_default().len());
+    n = n.wrapping_add(m.phone_number()?.unwrap_or_default().len());
     n = n.wrapping_add(m.webhook_id()?.get() as usize);
     if let Some(postal) = m.postal()? {
-        n = n.wrapping_add(postal.city().get().len());
+        n = n.wrapping_add(postal.city().unwrap_or_default().len());
     }
-    n = n.wrapping_add(m.urgent()?.is_set() as usize);
+    n = n.wrapping_add(m.urgent()?.is_some() as usize);
     Ok(n)
 }
 
@@ -72,10 +72,8 @@ fn task_readable_through_fallible_trait() {
     let n = read_via_trait(&task).unwrap_or_else(|e| match e {});
     assert!(n > 0);
     assert_eq!(
-        task::MessageFallible::title(&task)
-            .unwrap_or_else(|e| match e {})
-            .get(),
-        "fallible-step-1"
+        task::MessageFallible::title(&task).unwrap_or_else(|e| match e {}),
+        Some("fallible-step-1")
     );
     assert_eq!(
         task::MessageFallible::notification(&task)

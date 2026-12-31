@@ -21,7 +21,7 @@ fn may_have_required_constants_reflect_reachability() {
 #[test]
 fn unset_fails_validate() {
     let msg = RequiredOwner::new();
-    assert!(!msg.owner().is_set());
+    assert!(!msg.owner().is_some());
     match msg.validate() {
         Err(DecodeError::MissingRequiredField { field_number }) => {
             assert_eq!(field_number, 1);
@@ -38,8 +38,8 @@ fn set_passes_validate_and_round_trips() {
     msg.validate().expect("required set");
 
     let decoded: RequiredOwner = RequiredOwner::decode(&msg.encode_to_vec()[..]).expect("decode");
-    assert_eq!(decoded.owner().get(), b"alice");
-    assert_eq!(decoded.score().get(), 7);
+    assert_eq!(decoded.owner(), Some(b"alice".as_slice()));
+    assert_eq!(decoded.score(), Some(7));
     assert!(decoded.addr().is_some());
     assert!(decoded.pos().is_some());
     decoded.validate().expect("decoded still valid");
@@ -51,7 +51,7 @@ fn clear_fails_validate_again() {
     set_all_required(&mut msg);
     msg.validate().expect("set");
     msg.clear_owner();
-    assert!(!msg.owner().is_set());
+    assert!(!msg.owner().is_some());
     assert!(matches!(
         msg.validate(),
         Err(DecodeError::MissingRequiredField { field_number: 1 })

@@ -119,7 +119,11 @@ impl<'a> Service<&'a Bump> for H2LocalService {
                     |request| async move {
                         let alloc = request.alloc();
                         let req = request.into_body();
-                        let reply = make_task(alloc, req.owner_id().get(), req.title().get());
+                        let reply = make_task(
+                            alloc,
+                            req.owner_id().unwrap_or_default(),
+                            req.title().unwrap_or_default(),
+                        );
                         self.record(alloc);
                         Ok(Response::new(reply))
                     },
@@ -140,7 +144,11 @@ impl<'a> Service<&'a Bump> for H2LocalService {
                         if let Some(barrier) = barrier {
                             barrier.wait().await;
                         }
-                        let reply = make_task(alloc, req.owner_id().get(), req.title().get());
+                        let reply = make_task(
+                            alloc,
+                            req.owner_id().unwrap_or_default(),
+                            req.title().unwrap_or_default(),
+                        );
                         self.record(alloc);
                         Ok(Response::new(reply))
                     },
@@ -164,8 +172,8 @@ impl<'a> Service<&'a Bump> for H2LocalService {
                         }
                         Ok(Response::new(make_task(
                             Global,
-                            req.owner_id().get(),
-                            req.title().get(),
+                            req.owner_id().unwrap_or_default(),
+                            req.title().unwrap_or_default(),
                         )))
                     },
                 )
@@ -203,8 +211,8 @@ impl<'a> Service<&'a Bump> for H2LocalService {
                                             }
                                             let reply = make_task(
                                                 alloc,
-                                                req.owner_id().get(),
-                                                req.title().get(),
+                                                req.owner_id().unwrap_or_default(),
+                                                req.title().unwrap_or_default(),
                                             );
                                             Some((Ok(reply), (inbound, entered_tx)))
                                         }
@@ -276,8 +284,8 @@ async fn h2_sequential_keepalive_reuses_single_local_arena() {
                 assert_eq!(outcome.grpc_status_code(), Code::Ok);
                 let reply = Task::<Global>::decode(decode_frame(&outcome.body).expect("frame"))
                     .expect("decode");
-                assert_eq!(reply.owner_id().get(), "keepalive");
-                assert_eq!(reply.title().get().len(), PAYLOAD_LEN);
+                assert_eq!(reply.owner_id().unwrap_or_default(), "keepalive");
+                assert_eq!(reply.title().unwrap_or_default().len(), PAYLOAD_LEN);
             }
             drop(client);
             timeout(Duration::from_secs(5), server_task)
@@ -588,7 +596,7 @@ async fn h2_client_disconnect_mid_bidi_resets_arena() {
                 .expect("first bidi reply timeout")
                 .expect("some")
                 .expect("ok");
-            assert_eq!(first.title().get().len(), PAYLOAD_LEN);
+            assert_eq!(first.title().unwrap_or_default().len(), PAYLOAD_LEN);
             assert_eq!(inits_check.get(), 1);
             assert_eq!(resets_check.get(), 0);
             assert_eq!(pool_check.idle_len(), 0);
@@ -681,7 +689,7 @@ async fn h2_bidi_holds_arena_while_sibling_unary_reuses_another() {
                 .expect("first bidi reply timeout")
                 .expect("some")
                 .expect("ok");
-            assert_eq!(first.title().get(), "msg-1");
+            assert_eq!(first.title().unwrap_or_default(), "msg-1");
             assert_eq!(inits_check.get(), 1);
             assert_eq!(pool_check.idle_len(), 0);
 
@@ -707,7 +715,7 @@ async fn h2_bidi_holds_arena_while_sibling_unary_reuses_another() {
                 .expect("second bidi reply timeout")
                 .expect("some")
                 .expect("ok");
-            assert_eq!(second.title().get(), "msg-2");
+            assert_eq!(second.title().unwrap_or_default(), "msg-2");
 
             bidi_tx.close().await.expect("close bidi");
             assert!(bidi_inbound.next().await.is_none());
@@ -757,7 +765,11 @@ impl<'a> Service<&'a Bump> for H2SyncService {
             |request| async move {
                 let alloc = request.alloc();
                 let req = request.into_body();
-                let reply = make_task(alloc, req.owner_id().get(), req.title().get());
+                let reply = make_task(
+                    alloc,
+                    req.owner_id().unwrap_or_default(),
+                    req.title().unwrap_or_default(),
+                );
                 self.max_seen_bytes
                     .fetch_max(alloc.allocated_bytes(), Ordering::Release);
                 Ok(Response::new(reply))
@@ -846,8 +858,8 @@ async fn h2_serve_multi_threaded_with_arena_pool() {
                 }
                 let reply = Task::<Global>::decode(decode_frame(&outcome.body).expect("frame"))
                     .expect("decode");
-                assert_eq!(reply.owner_id().get(), "worker");
-                assert_eq!(reply.title().get().len(), PAYLOAD_LEN);
+                assert_eq!(reply.owner_id().unwrap_or_default(), "worker");
+                assert_eq!(reply.title().unwrap_or_default().len(), PAYLOAD_LEN);
             }
             drop(client);
         }));

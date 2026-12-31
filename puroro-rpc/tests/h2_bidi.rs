@@ -1104,7 +1104,7 @@ async fn open_bidi_bump_heap_payload_resets_arena() {
                                     reply.owner_id_mut().set("owner");
                                     reply
                                         .title_mut()
-                                        .set(&format!("echo:{}", msg.title().get()));
+                                        .set(&format!("echo:{}", msg.title().unwrap_or_default()));
                                     if tx.unbounded_send(Ok(reply)).is_err() {
                                         break;
                                     }
@@ -1173,7 +1173,7 @@ async fn open_bidi_bump_heap_payload_resets_arena() {
                 .expect("reply timeout")
                 .expect("reply")
                 .expect("ok");
-            assert_eq!(reply.title().get(), format!("echo:{title}"));
+            assert_eq!(reply.title().unwrap_or_default(), format!("echo:{title}"));
         }
 
         tx.close().await.expect("close");

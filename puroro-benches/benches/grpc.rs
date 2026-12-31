@@ -165,13 +165,13 @@ fn roundtrip_puroro_codec(
 }
 
 fn assert_task_matches<A: Allocator + Clone>(task: &Task<A>) {
-    assert_eq!(task.title().get(), TITLE);
-    assert_eq!(task.owner_id().get(), OWNER_ID);
-    assert_eq!(task.payload().get(), PAYLOAD_BYTES);
+    assert_eq!(task.title(), Some(TITLE));
+    assert_eq!(task.owner_id(), Some(OWNER_ID));
+    assert_eq!(task.payload(), Some(PAYLOAD_BYTES));
     assert_eq!(task.labels().len(), LABELS.len());
     let assignee = task.assignee().expect("assignee present");
-    assert_eq!(assignee.street().get(), ASSIGNEE_STREET);
-    assert_eq!(assignee.city().get(), ASSIGNEE_CITY);
+    assert_eq!(assignee.street(), Some(ASSIGNEE_STREET));
+    assert_eq!(assignee.city(), Some(ASSIGNEE_CITY));
     assert_eq!(task.watchers().len(), WATCHER_STREETS.len());
 }
 

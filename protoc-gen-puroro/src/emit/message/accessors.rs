@@ -130,8 +130,8 @@ fn render_singular_accessors(
             is_lazy,
             ..
         } => render_singular_message_accessors(field, field_ty, child_ty, *is_lazy, companion),
-        SingularKind::Optional {
-            optional_ty,
+        SingularKind::Option {
+            option_ty,
             mut_target,
             mut_style,
         } => {
@@ -140,11 +140,36 @@ fn render_singular_accessors(
             let doc = &field.doc;
             let getter = quote! {
                 #doc
-                pub fn #name<'a>(&'a self) -> ::puroro::Optional<#optional_ty, impl ::puroro::HasDefault<#optional_ty>>
-                where
-                    A: 'a,
-                {
-                    #get.optional()
+                pub fn #name(&self) -> ::core::option::Option<#option_ty> {
+                    #get.get()
+                }
+            };
+            render_singular_value_accessors(field, getter, mut_target, *mut_style, companion)
+        }
+        SingularKind::Optional {
+            optional_ty,
+            borrows_self,
+            mut_target,
+            mut_style,
+        } => {
+            let name = &field.name;
+            let get = record_field(companion, &field.field_const);
+            let doc = &field.doc;
+            let getter = if *borrows_self {
+                quote! {
+                    #doc
+                    pub fn #name<'a>(&'a self) -> ::puroro::Optional<#optional_ty, impl ::puroro::HasDefault<#optional_ty> + use<'a, A>>
+                    {
+                        #get.optional()
+                    }
+                }
+            } else {
+                quote! {
+                    #doc
+                    pub fn #name(&self) -> ::puroro::Optional<#optional_ty, impl ::puroro::HasDefault<#optional_ty> + use<A>>
+                    {
+                        #get.optional()
+                    }
                 }
             };
             render_singular_value_accessors(field, getter, mut_target, *mut_style, companion)

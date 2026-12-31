@@ -16,6 +16,6 @@ fn aliased_value_round_trip() {
     let mut msg = Holder::new();
     *msg.code_mut() = Code::SUCCESS;
     let decoded: Holder = Holder::decode(&msg.encode_to_vec()[..]).expect("decode");
-    assert_eq!(decoded.code().get(), Code::OK);
-    assert_eq!(decoded.code().get(), Code::SUCCESS);
+    assert_eq!(decoded.code(), Code::OK);
+    assert_eq!(decoded.code(), Code::SUCCESS);
 }

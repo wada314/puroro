@@ -30,7 +30,10 @@ pub use timestamp::TimestampError;
 mod tests {
     #[cfg(feature = "descriptors")]
     mod descriptors {
-        use crate::google::protobuf::{DescriptorProto, FileDescriptorProto, FileDescriptorSet};
+        use crate::google::protobuf::{
+            DescriptorProto, FileDescriptorProto, FileDescriptorSet, FileOptions,
+            MethodDescriptorProto,
+        };
         use ::puroro::{BytesMut, Message};
 
         #[test]
@@ -48,13 +51,32 @@ mod tests {
             let decoded: FileDescriptorSet =
                 FileDescriptorSet::decode(&set.encode_to_vec()[..]).expect("decode");
             assert_eq!(decoded.file().len(), 1);
-            assert_eq!(decoded.file()[0].name().get(), b"demo.proto");
-            assert_eq!(decoded.file()[0].package().get(), b"demo");
-            assert_eq!(decoded.file()[0].message_type()[0].name().get(), b"Task");
+            assert_eq!(decoded.file()[0].name(), Some(b"demo.proto".as_slice()));
+            assert_eq!(decoded.file()[0].package(), Some(b"demo".as_slice()));
+            assert_eq!(
+                decoded.file()[0].message_type()[0].name(),
+                Some(b"Task".as_slice())
+            );
             assert_eq!(
                 FileDescriptorSet::<::allocator_api2::alloc::Global>::FULL_NAME,
                 "google.protobuf.FileDescriptorSet"
             );
+        }
+
+        #[test]
+        fn descriptor_default_zero_is_option_and_custom_default_is_optional() {
+            // `[default = false]` matches `bool::default()`, so Model 2 emits `Option<bool>`.
+            let method = MethodDescriptorProto::new();
+            let cs: Option<bool> = method.client_streaming();
+            assert_eq!(cs, None);
+            assert!(!cs.unwrap_or_default());
+
+            // `[default = true]` differs from `bool::default()`, so Model 2 emits `Optional<bool, _>`.
+            let opts = FileOptions::new();
+            assert!(opts.cc_enable_arenas().is_none());
+            assert!(!opts.cc_enable_arenas().is_some());
+            assert!(opts.cc_enable_arenas().get());
+            assert!(opts.cc_enable_arenas().unwrap_or_default());
         }
 
         #[test]

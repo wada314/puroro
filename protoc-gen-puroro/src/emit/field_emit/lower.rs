@@ -126,9 +126,16 @@ fn emit_oneof_variant<'a>(
             }
         }
         _ => {
-            let optional_ty = common.catalog.views.optional_ty().ok_or_else(|| {
+            let borrows_self = common.catalog.views.borrows_self();
+            let ref_ty = common.catalog.views.optional_ty().ok_or_else(|| {
                 Error::internal(format!(
-                    "oneof value variant `{}` has no optional type",
+                    "oneof value variant `{}` has no ref type",
+                    field.name()
+                ))
+            })?;
+            let option_ty = common.catalog.views.implicit_ty().ok_or_else(|| {
+                Error::internal(format!(
+                    "oneof value variant `{}` has no option type",
                     field.name()
                 ))
             })?;
@@ -139,7 +146,9 @@ fn emit_oneof_variant<'a>(
                 ))
             })?;
             OneofVariantKind::Value {
-                optional_ty,
+                ref_ty,
+                option_ty: Box::new(option_ty),
+                borrows_self,
                 mut_target: Box::new(mut_target),
                 mut_style: common.mut_style,
             }
@@ -253,8 +262,15 @@ fn emit_singular<'a>(
         custom_default,
         SingularSite::Field { companion },
     )?;
-    let (marker, kind) =
-        resolve_singular_kind(field, wire, presence, common.catalog, common.mut_style, ctx)?;
+    let (marker, kind) = resolve_singular_kind(
+        field,
+        wire,
+        presence,
+        common.catalog,
+        common.mut_style,
+        common.custom_default.is_some(),
+        ctx,
+    )?;
 
     Ok(SingularEmit {
         name: name_ident,
@@ -323,34 +339,59 @@ fn resolve_singular_kind<'a>(
     presence: &PlannedPresence,
     catalog: WireCatalog,
     mut_style: SingularMutStyle,
+    has_custom_default: bool,
     ctx: &MessageEmitContext<'_, 'a>,
 ) -> Result<(Type, SingularKind)> {
     match (wire, presence) {
         (WireTypeKind::Message(child) | WireTypeKind::Group(child), _) => {
             resolve_singular_message_kind(field, wire, child, catalog, ctx)
         }
-        (_, PlannedPresence::Explicit { .. } | PlannedPresence::LegacyRequired { .. })
-        | (WireTypeKind::Enum { .. }, _) => {
-            let optional_ty = catalog.views.optional_ty().ok_or_else(|| {
-                Error::internal(format!(
-                    "non-message field `{}` has no optional type",
-                    field.name()
+        (_, PlannedPresence::Explicit { .. } | PlannedPresence::LegacyRequired { .. }) => {
+            if has_custom_default {
+                let borrows_self = catalog.views.borrows_self();
+                let optional_ty = catalog.views.optional_ty().ok_or_else(|| {
+                    Error::internal(format!(
+                        "non-message field `{}` has no optional type",
+                        field.name()
+                    ))
+                })?;
+                let mut_target = catalog.views.into_mut_target().ok_or_else(|| {
+                    Error::internal(format!(
+                        "non-message field `{}` has no mut target type",
+                        field.name()
+                    ))
+                })?;
+                Ok((
+                    catalog.marker,
+                    SingularKind::Optional {
+                        optional_ty,
+                        borrows_self,
+                        mut_target,
+                        mut_style,
+                    },
                 ))
-            })?;
-            let mut_target = catalog.views.into_mut_target().ok_or_else(|| {
-                Error::internal(format!(
-                    "non-message field `{}` has no mut target type",
-                    field.name()
+            } else {
+                let option_ty = catalog.views.implicit_ty().ok_or_else(|| {
+                    Error::internal(format!(
+                        "non-message field `{}` has no option type",
+                        field.name()
+                    ))
+                })?;
+                let mut_target = catalog.views.into_mut_target().ok_or_else(|| {
+                    Error::internal(format!(
+                        "non-message field `{}` has no mut target type",
+                        field.name()
+                    ))
+                })?;
+                Ok((
+                    catalog.marker,
+                    SingularKind::Option {
+                        option_ty,
+                        mut_target,
+                        mut_style,
+                    },
                 ))
-            })?;
-            Ok((
-                catalog.marker,
-                SingularKind::Optional {
-                    optional_ty,
-                    mut_target,
-                    mut_style,
-                },
-            ))
+            }
         }
         (_, PlannedPresence::Implicit) => {
             let implicit_ty = catalog.views.implicit_ty().ok_or_else(|| {

@@ -2,8 +2,8 @@
 
 use crate::lazy_field::lazy_field::{
     DiscardInlineLazyOuter, DiscardInlineLazyTop, Envelope, LazyDefaultOnly, LazyNode,
-    MessageDefaultLazy, Payload, RejectUnknownChild, ReqLazyNode, RequiredLazyHolder,
-    RequiredLeaf, RequiredWrapper, SmallPoint,
+    MessageDefaultLazy, Payload, RejectUnknownChild, ReqLazyNode, RequiredLazyHolder, RequiredLeaf,
+    RequiredWrapper, SmallPoint,
 };
 use ::allocator_api2::alloc::Global;
 use ::bumpalo::Bump;
@@ -58,8 +58,8 @@ fn unparsed_passthrough_encode_and_deferred_invalid_utf8_error() {
     let bad_inner = vec![0x0a, 2, 0xff, 0xfe];
     let outer_wire = encode_len_field(1, &bad_inner);
 
-    let env = Envelope::<Global>::decode(outer_wire.as_slice())
-        .expect("parent decode must stay lazy");
+    let env =
+        Envelope::<Global>::decode(outer_wire.as_slice()).expect("parent decode must stay lazy");
     let lazy = env.lazy_boxed().expect("lazy_boxed present");
     assert!(!lazy.is_parsed());
     assert_eq!(lazy.raw_bytes(), Some(bad_inner.as_slice()));
@@ -83,7 +83,7 @@ fn accessors_setters_materialize_and_into_inner() {
     // Set from concrete message (same signature as eager message fields); `Default::default()` infers `Payload`.
     env.set_lazy_boxed(Default::default());
     assert!(env.lazy_boxed().unwrap().is_parsed());
-    assert_eq!(env.lazy_boxed().unwrap().get().unwrap().count().get(), 0);
+    assert_eq!(env.lazy_boxed().unwrap().get().unwrap().count(), None);
 
     let mut p = Payload::new();
     p.text_mut().set("hello");
@@ -94,8 +94,8 @@ fn accessors_setters_materialize_and_into_inner() {
     assert!(got.is_parsed());
     assert!(got.as_parsed().is_some());
     assert!(got.raw_bytes().is_none());
-    assert_eq!(got.get().unwrap().text().get(), "hello");
-    assert_eq!(got.get().unwrap().count().get(), 7);
+    assert_eq!(got.get().unwrap().text(), Some("hello"));
+    assert_eq!(got.get().unwrap().count(), Some(7));
 
     // Mutate via lazy_boxed_mut() -> get_mut().
     env.lazy_boxed_mut()
@@ -104,8 +104,8 @@ fn accessors_setters_materialize_and_into_inner() {
         .text_mut()
         .push_str(" world");
     assert_eq!(
-        env.lazy_boxed().unwrap().get().unwrap().text().get(),
-        "hello world"
+        env.lazy_boxed().unwrap().get().unwrap().text(),
+        Some("hello world")
     );
 
     // Install a raw `Lazy<Payload>` directly via `lazy_boxed_mut()`.
@@ -121,14 +121,14 @@ fn accessors_setters_materialize_and_into_inner() {
 
     // materialize() decodes and releases raw bytes; into_inner() returns owned Payload.
     assert_eq!(
-        env.lazy_boxed_mut().materialize().unwrap().text().get(),
-        "raw-init"
+        env.lazy_boxed_mut().materialize().unwrap().text(),
+        Some("raw-init")
     );
     assert!(env.lazy_boxed().unwrap().raw_bytes().is_none());
 
     let cloned_lazy = env.lazy_boxed().unwrap().clone();
     let owned_payload = cloned_lazy.into_inner().unwrap();
-    assert_eq!(owned_payload.text().get(), "raw-init");
+    assert_eq!(owned_payload.text(), Some("raw-init"));
 
     env.clear_lazy_boxed();
     assert!(env.lazy_boxed().is_none());
@@ -148,8 +148,8 @@ fn inline_lazy_field_lifecycle_and_clear() {
     let mut env = Envelope::<Global>::decode(wire.as_slice()).unwrap();
     let lazy_sp = env.lazy_inline().expect("inline lazy present");
     assert!(!lazy_sp.is_parsed());
-    assert_eq!(lazy_sp.get().unwrap().x().get(), 10);
-    assert_eq!(lazy_sp.get().unwrap().y().get(), 20);
+    assert_eq!(lazy_sp.get().unwrap().x(), Some(10));
+    assert_eq!(lazy_sp.get().unwrap().y(), Some(20));
     assert!(lazy_sp.is_parsed());
 
     // Round-trip re-encode.
@@ -157,7 +157,7 @@ fn inline_lazy_field_lifecycle_and_clear() {
 
     // Clone preserves inline presence and value.
     let cloned = env.clone();
-    assert_eq!(cloned.lazy_inline().unwrap().get().unwrap().y().get(), 20);
+    assert_eq!(cloned.lazy_inline().unwrap().get().unwrap().y(), Some(20));
 
     env.clear_lazy_inline();
     assert!(env.lazy_inline().is_none());
@@ -182,7 +182,7 @@ fn multiple_wire_occurrences_merge_before_and_after_get() {
     both.extend_from_slice(&w2);
     let env = Envelope::<Global>::decode(both.as_slice()).unwrap();
     let inner = env.lazy_boxed().unwrap().get().unwrap();
-    assert_eq!(inner.text().get(), "second");
+    assert_eq!(inner.text(), Some("second"));
     assert_eq!(inner.nums(), &[1, 2]);
 
     // 2. First chunk decoded -> get() cached -> second chunk merges -> invalidates cache cleanly.
@@ -192,7 +192,7 @@ fn multiple_wire_occurrences_merge_before_and_after_get() {
     env2.merge_from(&mut w2.as_slice()).unwrap();
     assert!(!env2.lazy_boxed().unwrap().is_parsed());
     let inner2 = env2.lazy_boxed().unwrap().get().unwrap();
-    assert_eq!(inner2.text().get(), "second");
+    assert_eq!(inner2.text(), Some("second"));
     assert_eq!(inner2.nums(), &[1, 2]);
 
     // 3. Merging wire bytes into an already-materialized `Lazy::from_message` merges directly into M.
@@ -202,7 +202,7 @@ fn multiple_wire_occurrences_merge_before_and_after_get() {
     env3.merge_from(&mut w2.as_slice()).unwrap();
     assert!(env3.lazy_boxed().unwrap().is_parsed());
     let inner3 = env3.lazy_boxed().unwrap().get().unwrap();
-    assert_eq!(inner3.text().get(), "second");
+    assert_eq!(inner3.text(), Some("second"));
     assert_eq!(inner3.nums(), &[1, 2]);
 }
 
@@ -218,8 +218,8 @@ fn split_chunk_decode_into_lazy_field() {
     let env = Envelope::<Global>::decode(&mut chained).unwrap();
     let lazy = env.lazy_boxed().unwrap();
     assert!(!lazy.is_parsed());
-    assert_eq!(lazy.get().unwrap().text().get(), "split-across-chunks");
-    assert_eq!(lazy.get().unwrap().count().get(), 123);
+    assert_eq!(lazy.get().unwrap().text(), Some("split-across-chunks"));
+    assert_eq!(lazy.get().unwrap().count(), Some(123));
 }
 
 #[test]
@@ -231,7 +231,8 @@ fn partial_eq_always_parses_nan_and_corrupt_and_debug_stays_lazy() {
     *p_dup2.count_mut() = 5;
     let mut raw_dup = p_dup1.encode_to_vec();
     raw_dup.extend_from_slice(&p_dup2.encode_to_vec());
-    let env_unparsed = Envelope::<Global>::decode(encode_len_field(1, &raw_dup).as_slice()).unwrap();
+    let env_unparsed =
+        Envelope::<Global>::decode(encode_len_field(1, &raw_dup).as_slice()).unwrap();
 
     let mut env_parsed = Envelope::new();
     env_parsed.set_lazy_boxed(p_dup2);
@@ -276,8 +277,8 @@ fn bump_clone_in_and_non_send_allocator_do_not_parse() {
     assert!(!src_env.lazy_boxed().unwrap().is_parsed());
     assert!(!dst_env.lazy_boxed().unwrap().is_parsed());
     assert_eq!(
-        dst_env.lazy_boxed().unwrap().get().unwrap().text().get(),
-        "arena"
+        dst_env.lazy_boxed().unwrap().get().unwrap().text(),
+        Some("arena")
     );
 }
 
@@ -297,8 +298,8 @@ fn send_sync_concurrent_arc_envelope_get() {
         handles.push(thread::spawn(move || {
             barrier.wait();
             let got = env.lazy_boxed().unwrap().get().unwrap();
-            assert_eq!(got.text().get(), "concurrent");
-            assert_eq!(got.count().get(), 77);
+            assert_eq!(got.text(), Some("concurrent"));
+            assert_eq!(got.count(), Some(77));
         }));
     }
     for h in handles {
@@ -322,9 +323,9 @@ fn message_default_lazy_and_recursive_lazy_node() {
     let decoded = MessageDefaultLazy::<Global>::decode(wire.as_slice()).unwrap();
     let a: &Lazy<Payload> = decoded.a().unwrap();
     assert!(!a.is_parsed());
-    assert_eq!(a.get().unwrap().text().get(), "lazy-default");
+    assert_eq!(a.get().unwrap().text(), Some("lazy-default"));
     let b: &Payload = decoded.b().unwrap();
-    assert_eq!(b.text().get(), "eager-override");
+    assert_eq!(b.text(), Some("eager-override"));
     assert!(decoded.list().is_empty());
 
     // Recursive LazyNode decodes level-by-level.
@@ -338,14 +339,14 @@ fn message_default_lazy_and_recursive_lazy_node() {
     n0.set_next(n1);
 
     let dec0 = LazyNode::<Global>::decode(n0.encode_to_vec().as_slice()).unwrap();
-    assert_eq!(dec0.value().get(), 0);
+    assert_eq!(dec0.value(), Some(0));
     let dec1_lazy = dec0.next().unwrap();
     assert!(!dec1_lazy.is_parsed());
     let dec1 = dec1_lazy.get().unwrap();
-    assert_eq!(dec1.value().get(), 1);
+    assert_eq!(dec1.value(), Some(1));
     let dec2_lazy = dec1.next().unwrap();
     assert!(!dec2_lazy.is_parsed());
-    assert_eq!(dec2_lazy.get().unwrap().value().get(), 2);
+    assert_eq!(dec2_lazy.get().unwrap().value(), Some(2));
 }
 
 #[test]
@@ -359,8 +360,8 @@ fn may_have_required_validate_skips_non_required_and_enforces_required() {
     assert!(Envelope::<Global>::MAY_HAVE_REQUIRED);
 
     // 1. Corrupt bytes inside non-required `lazy_boxed` MUST NOT be parsed by `validate()`.
-    let mut env = Envelope::<Global>::decode(encode_len_field(1, &[0x0a, 1, 0xff]).as_slice())
-        .unwrap();
+    let mut env =
+        Envelope::<Global>::decode(encode_len_field(1, &[0x0a, 1, 0xff]).as_slice()).unwrap();
     env.validate()
         .expect("validate skips non-required lazy child without parsing");
     assert!(!env.lazy_boxed().unwrap().is_parsed());
@@ -446,7 +447,10 @@ fn recursion_limit_enforced_across_lazy_nodes_validate_and_partial_eq() {
         cur = cur.next().unwrap().get().expect("within recursion limit");
     }
     assert!(cur.next().is_none());
-    assert_eq!(root_ok, LazyNode::<Global>::decode(wire_ok.as_slice()).unwrap());
+    assert_eq!(
+        root_ok,
+        LazyNode::<Global>::decode(wire_ok.as_slice()).unwrap()
+    );
 
     // At RECURSION_LIMIT nested edges, root decode stays lazy, but deep get() hits RecursionLimitExceeded.
     let wire_over = encode_lazy_chain(RECURSION_LIMIT);
@@ -467,10 +471,15 @@ fn recursion_limit_enforced_across_lazy_nodes_validate_and_partial_eq() {
     assert_ne!(deep_a, deep_b);
 
     let req_ok = ReqLazyNode::<Global>::decode(wire_ok.as_slice()).unwrap();
-    req_ok.validate().expect("required lazy chain within recursion limit");
+    req_ok
+        .validate()
+        .expect("required lazy chain within recursion limit");
 
     let req_deep = ReqLazyNode::<Global>::decode(deep_wire.as_slice()).unwrap();
-    assert_eq!(req_deep.validate(), Err(DecodeError::RecursionLimitExceeded));
+    assert_eq!(
+        req_deep.validate(),
+        Err(DecodeError::RecursionLimitExceeded)
+    );
 }
 
 #[test]
@@ -507,8 +516,8 @@ fn inline_lazy_with_discard_unknowns_encodes_without_pointer_collision() {
     assert_eq!(direct_buf, top_wire);
 
     let rt = DiscardInlineLazyTop::<Global>::decode(direct_buf.as_slice()).unwrap();
-    assert_eq!(rt.outer().unwrap().p().unwrap().get().unwrap().x().get(), 1);
-    assert_eq!(rt.outer().unwrap().y().get(), 2);
+    assert_eq!(rt.outer().unwrap().p().unwrap().get().unwrap().x(), Some(1));
+    assert_eq!(rt.outer().unwrap().y(), Some(2));
 }
 
 #[test]
@@ -547,7 +556,10 @@ fn duplicate_malformed_frames_do_not_splice_and_get_mut_reencodes() {
     assert!(env_edit.lazy_boxed().unwrap().raw_bytes().is_none());
     let reencoded = env_edit.encode_to_vec();
     let rt = Envelope::<Global>::decode(reencoded.as_slice()).unwrap();
-    assert_eq!(rt.lazy_boxed().unwrap().get().unwrap().text().get(), "after");
+    assert_eq!(
+        rt.lazy_boxed().unwrap().get().unwrap().text(),
+        Some("after")
+    );
 }
 
 #[test]
@@ -565,4 +577,3 @@ fn reject_unknown_child_defers_unrecognized_field_until_get() {
         Err(DecodeError::UnrecognizedField { field_number: 9 })
     );
 }
-
