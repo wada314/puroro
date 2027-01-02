@@ -15,22 +15,37 @@ use ::unmanaged::{CloneIn, DeallocateIn, DefaultIn, UnmanagedBox, UnmanagedVec};
 use crate::error::DecodeError;
 use crate::message::{Message, RECURSION_LIMIT};
 
-const _: () = assert!(RECURSION_LIMIT <= u8::MAX as usize);
-
-/// Wire byte buffer plus optional LEN frame boundaries for multiple wire
-/// occurrences.
+/// Concatenated inner message wire payloads plus optional frame boundaries
+/// across multiple wire occurrences of the lazy field.
 ///
-/// The common single-occurrence case leaves `frame_ends` as `None` (no extra
-/// allocation) and feeds the whole buffer to `__merge_from_slice_with_depth`.
-/// When multiple non-empty occurrences arrive before parsing, recording each
-/// frame's end offset preserves LEN framing so malformed/truncated frames
-/// cannot splice across boundaries.
+/// Each wire occurrence strips the outer field tag and length-delimited prefix
+/// and appends the inner message's raw body bytes to `self.bytes`. When at most
+/// one non-empty occurrence has arrived, `self.frame_ends` stays `None` without
+/// an extra allocation, and decoding feeds all of `self.bytes` to
+/// `__merge_from_slice_with_depth` in one slice.
+///
+/// When two or more non-empty occurrences arrive before parsing,
+/// `self.frame_ends` records where each appended payload ends within
+/// `self.bytes`. Decoding then slices `self.bytes` along those boundaries and
+/// merges each frame separately so a malformed or truncated frame cannot splice
+/// into the next occurrence's bytes.
 ///
 /// Uses unmanaged containers so the allocator instance is stored only once on
 /// `LazyConverter`. Callers must release instances explicitly via
 /// [`RawWire::deallocate`] instead of dropping them.
 struct RawWire<A: Allocator> {
+    /// Concatenated inner message body bytes of all wire occurrences buffered
+    /// so far, excluding outer field tags and length prefixes.
     bytes: UnmanagedVec<u8, A>,
+    /// Strictly increasing exclusive end byte offsets into `self.bytes` —
+    /// measured from index `0` of `self.bytes`, not from the outer input
+    /// stream — for each non-empty wire occurrence when two or more non-empty
+    /// occurrences have been buffered.
+    ///
+    /// For example, `[end_0, end_1]` partitions `self.bytes` into frames
+    /// `self.bytes[0..end_0]` and `self.bytes[end_0..end_1]`, with the last
+    /// offset always equal to `self.bytes.len()`. `None` when `self.bytes`
+    /// contains zero or one non-empty frame.
     frame_ends: Option<UnmanagedBox<UnmanagedVec<usize, A>, A>>,
 }
 
@@ -67,6 +82,9 @@ impl<A: Allocator> RawWire<A> {
         }
     }
 
+    /// Records the boundary between the previous payload data ending at
+    /// `prev_len` and a newly appended non-empty frame ending at `new_len`,
+    /// where both values are byte offsets from the start of `self.bytes`.
     fn record_frame_boundary(&mut self, prev_len: usize, new_len: usize, alloc: A)
     where
         A: Clone,
@@ -106,7 +124,7 @@ impl<A: Allocator> RawWire<A> {
 #[derive(Clone)]
 struct LazyConverter<A> {
     alloc: A,
-    depth: u8,
+    depth: usize,
 }
 
 impl<M> Converter<M, RawWire<M::Alloc>> for LazyConverter<M::Alloc>
@@ -118,7 +136,7 @@ where
     type ToRightError = Infallible;
 
     fn convert_to_left(&self, raw: &RawWire<M::Alloc>) -> Result<M, DecodeError> {
-        let depth = usize::from(self.depth);
+        let depth = self.depth;
         if depth >= RECURSION_LIMIT {
             return Err(DecodeError::RecursionLimitExceeded);
         }
@@ -451,12 +469,11 @@ where
         on_raw: impl FnOnce(C, &mut AllocVec<u8, M::Alloc>) -> Result<(), DecodeError>,
         on_parsed: impl FnOnce(C, &mut M) -> Result<(), DecodeError>,
     ) -> Result<(), DecodeError> {
-        let depth_u8 = depth.min(usize::from(u8::MAX)) as u8;
         if self.pair.right_opt().is_some() {
             let alloc = self.pair.converter().alloc.clone();
             let conv = self.pair.converter_mut();
-            if depth_u8 > conv.depth {
-                conv.depth = depth_u8;
+            if depth > conv.depth {
+                conv.depth = depth;
             }
             let raw = self
                 .pair
