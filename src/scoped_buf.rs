@@ -1,13 +1,11 @@
 //! Length-scoped [`Buf`] wrapper for nested-message decode.
 //!
-//! Nested length-delimited (LEN) frames push an absolute end offset onto a
-//! dynamic stack so the same concrete buffer type is reused at every recursion
-//! depth (no `Take<Take<…>>` monomorphization and no `copy_to_bytes` of the
-//! payload).
+//! Nested length-delimited frames push an absolute end offset onto a dynamic
+//! stack so the same concrete buffer type is reused at every recursion depth.
 //!
 //! [`DecodeBuf`], [`ScopedBuf`], and [`LimitGuard`] are low-level runtime
 //! helpers used internally by generated `merge_from` implementations. Normal
-//! callers should pass any [`Buf`] (such as `&[u8]`) directly to
+//! callers should pass any [`Buf`], such as `&[u8]`, directly to
 //! [`Message::decode`](crate::Message::decode) or
 //! [`Message::merge_from`](crate::Message::merge_from).
 
@@ -16,8 +14,8 @@ use ::core::ops::{Deref, DerefMut};
 
 use crate::error::DecodeError;
 
-/// Low-level buffer used by nested decode: a [`Buf`] that can push / pop
-/// length-delimited (LEN) scopes.
+/// Low-level buffer used by nested decode: a [`Buf`] that can push and pop
+/// length-delimited scopes.
 ///
 /// The only implementor is [`ScopedBuf`]. Normal callers pass a plain [`Buf`]
 /// to [`Message::decode`](crate::Message::decode) or
@@ -34,7 +32,8 @@ pub trait DecodeBuf: Buf {
     /// Panics if the limit stack is empty.
     fn pop_limit(&mut self);
 
-    /// [`push_limit`](Self::push_limit) plus a guard that pops on drop.
+    /// Calls [`push_limit`](Self::push_limit) and returns a guard that pops the
+    /// limit on drop.
     #[inline]
     fn push_limit_guard(&mut self, len: usize) -> Result<LimitGuard<'_, Self>, DecodeError> {
         self.push_limit(len)?;
@@ -42,11 +41,11 @@ pub trait DecodeBuf: Buf {
     }
 }
 
-/// [`Buf`] adapter that tracks nested LEN frames via a stack of absolute ends.
+/// [`Buf`] adapter that tracks nested length-delimited frames via a stack of
+/// end offsets.
 ///
-/// Each [`push_limit`](DecodeBuf::push_limit) records `consumed + len` in `ends`.
-/// [`remaining`](Buf::remaining) is the minimum of the inner buffer's remaining
-/// bytes and the distance to the innermost end.
+/// [`remaining`](Buf::remaining) returns the minimum of the inner buffer's
+/// remaining bytes and the distance to the innermost frame end.
 pub struct ScopedBuf<'a, B: Buf> {
     inner: &'a mut B,
     /// Total bytes advanced through this wrapper.
@@ -56,7 +55,7 @@ pub struct ScopedBuf<'a, B: Buf> {
 }
 
 impl<'a, B: Buf> ScopedBuf<'a, B> {
-    /// Wrap `inner` with an empty limit stack (no length restriction).
+    /// Wrap `inner` with an empty limit stack and no length restriction.
     #[inline]
     pub fn new(inner: &'a mut B) -> Self {
         Self {

@@ -4,20 +4,19 @@ use ::allocator_api2::alloc::Allocator;
 use ::core::ops::Deref;
 use ::unmanaged::String as AllocString;
 
-/// Mutator API for a singular `string` field (`title_mut()`, …).
+/// Mutator API for a singular `string` field, such as `title_mut()`.
 ///
-/// Generated accessors return a concrete mutator that implements this trait.
-/// Short values may be stored inline. Bytes past the current length in that
-/// slot are uninitialized and are not part of the dereferenced `str`.
-/// Methods promote to the heap when the result no longer fits.
+/// Default singular `string` `_mut()` accessors return an implementation of
+/// this trait that stores short values inline and promotes longer values to
+/// allocator `A`.
 pub trait StringMut<A: Allocator>: Deref<Target = str> {
     /// Replaces the contents by copying from `s`.
     fn set(&mut self, s: &str);
 
     /// Replaces the contents by taking ownership of `s`.
     ///
-    /// Long values keep `s`'s heap buffer; short values may be stored inline
-    /// (in which case `s`'s buffer is released).
+    /// Long values keep `s`'s heap buffer; short values may be stored inline,
+    /// releasing `s`'s buffer.
     fn set_string(&mut self, s: AllocString<A>);
 
     /// Clears to an empty string.
@@ -29,6 +28,7 @@ pub trait StringMut<A: Allocator>: Deref<Target = str> {
     /// Appends a Unicode scalar value.
     fn push(&mut self, ch: char);
 
-    /// Shortens to `new_len` bytes (must be on a char boundary).
+    /// Shortens to `new_len` bytes. Panics if `new_len` is not on a char
+    /// boundary.
     fn truncate(&mut self, new_len: usize);
 }

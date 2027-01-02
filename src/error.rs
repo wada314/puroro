@@ -1,29 +1,29 @@
 //! Decode error type for the public [`Message`](crate::Message) API.
 //!
 //! [`DecodeError`] covers wire parsing, UTF-8 checks, recursion limits, and
-//! post-decode [`Message::validate`](crate::Message::validate) failures
-//! ([`DecodeError::MissingRequiredField`]). Closed-enum unknowns use
-//! [`DecodeError::UnknownClosedEnum`] internally and are diverted into the
-//! message unknown-field set rather than aborting `merge_from`.
-//! [`DecodeError::UnrecognizedField`] aborts `merge_from` when the message
-//! opts into `(puroro.unknown_fields) = UNKNOWN_FIELDS_REJECT`.
+//! post-decode [`Message::validate`](crate::Message::validate) failures via
+//! [`DecodeError::MissingRequiredField`]. [`DecodeError::UnknownClosedEnum`] is
+//! used to divert unrecognized closed-enum values to unknown-field handling
+//! rather than aborting `merge_from`. [`DecodeError::UnrecognizedField`] aborts
+//! `merge_from` when the message opts into
+//! `(puroro.unknown_fields) = UNKNOWN_FIELDS_REJECT`.
 //! [`DecodeError::SizeLimitExceeded`] reports a message or length-delimited
 //! payload larger than the allowed size.
 //!
-//! Encoding into a growing `Vec` / `BytesMut` is infallible, so there is no
+//! Encoding into a growing `Vec` or `BytesMut` is infallible, so there is no
 //! public encode error type.
 
 use ::core::fmt;
 use ::std::error::Error;
 
-/// Errors that can occur while decoding a protobuf message from the wire format.
+/// Errors returned by wire decoding and [`Message::validate`](crate::Message::validate).
 #[derive(Debug, Clone, PartialEq)]
 pub enum DecodeError {
     /// The input buffer ended before the message was complete.
     UnexpectedEof,
-    /// A varint was longer than 10 bytes (exceeds u64 range).
+    /// A varint exceeded 10 bytes or overflowed the target integer range.
     InvalidVarint,
-    /// The tag byte contained an unrecognised wire type id.
+    /// The tag byte contained an unrecognized wire type id.
     InvalidTag,
     /// A string field contained bytes that are not valid UTF-8.
     InvalidUtf8,
@@ -38,17 +38,15 @@ pub enum DecodeError {
     MissingRequiredField { field_number: u32 },
     /// A closed-enum field saw a wire value outside the known set.
     ///
-    /// This is **not** a fatal decode failure for message parsing: the singular
-    /// field `merge` path in `puroro-rt` catches it and appends `raw` to the
-    /// message's unknown fields. It lives on [`DecodeError`] so the shared
-    /// `decode` → `merge` `Result` path can divert without a separate
-    /// control-flow type.
+    /// [`Message::decode`](crate::Message::decode) and
+    /// [`Message::merge_from`](crate::Message::merge_from) never return this
+    /// variant. Instead, unrecognized closed-enum values are diverted to
+    /// unknown-field handling while leaving the field unset so accessors return
+    /// the enum default.
     ///
-    /// Spec: [Enum Behavior](https://protobuf.dev/programming-guides/enum/) —
-    /// closed enums store unrecognized values in the unknown field set; accessors
-    /// report the field as unset and return the enum default.
+    /// Spec: [Enum Behavior](https://protobuf.dev/programming-guides/enum/).
     UnknownClosedEnum {
-        /// Raw varint numeric value as read from the wire (for unknown-field round-trip).
+        /// Raw varint numeric value as read from the wire.
         raw: u64,
     },
     /// An unrecognized field number on a message that rejects unknown tags.
@@ -77,11 +75,11 @@ pub enum DecodeError {
     /// A message or length-delimited payload is larger than the allowed size.
     ///
     /// `value` is the rejected length in bytes. `limit` is the cap for that
-    /// length: the top-level message cap, or the cap for a length-delimited
-    /// field (string, bytes, embedded message, or packed repeated). A length
-    /// above `u32::MAX` is [`InvalidVarint`](Self::InvalidVarint). A length
-    /// within the cap whose payload is missing is
-    /// [`UnexpectedEof`](Self::UnexpectedEof).
+    /// length: either the top-level message cap, or the cap for a
+    /// length-delimited field such as a string, bytes, embedded message, or
+    /// packed repeated field. A length above `u32::MAX` is
+    /// [`InvalidVarint`](Self::InvalidVarint). A length within the cap whose
+    /// payload is missing is [`UnexpectedEof`](Self::UnexpectedEof).
     SizeLimitExceeded {
         /// Rejected length in bytes.
         value: u64,

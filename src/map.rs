@@ -5,10 +5,10 @@ use ::core::ops::DerefMut;
 
 /// Shared view of a `map<K, V>` field.
 ///
-/// `K` is the key view type (`str`, `[u8]`, `i32`, …) — not an owned buffer type.
-/// `V` is the shared value (`i32`, `str`, message `M`, …).
-/// [`get`](Self::get) returns [`None`] when the key is absent — not because the
-/// value is “unset” in the singular-presence sense.
+/// `K` is the key view type—such as `str`, `[u8]`, or `i32`—rather than an
+/// owned buffer type. `V` is the shared value type, such as `i32`, `str`, or a
+/// message `M`. [`get`](Self::get) returns [`None`] when the key is absent, not
+/// because the value is “unset” in the singular-presence sense.
 ///
 /// Key arguments take [`Borrow`]`<K>` so both `get(1)` and `get(&1)` work for
 /// sized keys, `get("k")` for `K = str`, and `get(b"k")` for `K = [u8]`.
@@ -26,19 +26,21 @@ pub trait MapRef<K: ?Sized, V: ?Sized> {
     fn get(&self, key: impl Borrow<K>) -> Option<&V>;
 }
 
-/// Mutable view of a `map<K, V>` field (pairs with [`MapRef`]).
+/// Mutable view of a `map<K, V>` field, paired with [`MapRef`].
 ///
-/// `V` is the shared value (`i32`, `str`, message `M`, …).
-/// [`MutTarget`](Self::MutTarget) is the `_mut` target (`i32`, [`crate::String`]`<A>`, `M`, …).
+/// `V` is the shared value type, such as `i32`, `str`, or a message `M`.
+/// [`MutTarget`](Self::MutTarget) is the `_mut` target type, such as `i32`,
+/// [`crate::String`]`<A>`, or `M`.
 ///
-/// Set values via [`entry_mut`](Self::entry_mut) then assign / fill
-/// (`*m.entry_mut("k") = 81`, `m.entry_mut(1).push_str("…")`).
-/// Key arguments take [`Borrow`]`<K>` (same as [`MapRef::get`]).
+/// Set values via [`entry_mut`](Self::entry_mut), then assign or fill them; for
+/// example, `*m.entry_mut("k") = 81` or `m.entry_mut(1).push_str("…")`. Key
+/// arguments take [`Borrow`]`<K>`, matching [`MapRef::get`].
 pub trait MapMut<K: ?Sized, V: ?Sized> {
-    /// Owned / mutator target behind [`Mut`](Self::Mut) (`i32`, [`crate::String`]`<A>`, …).
+    /// Owned or mutator target behind [`Mut`](Self::Mut), such as `i32` or
+    /// [`crate::String`]`<A>`.
     type MutTarget: ?Sized;
 
-    /// Short-lived mutable handle (`DerefMut<Target = MutTarget>`).
+    /// Short-lived mutable handle implementing `DerefMut<Target = MutTarget>`.
     type Mut<'a>: DerefMut<Target = Self::MutTarget>
     where
         Self: 'a;

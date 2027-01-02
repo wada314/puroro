@@ -1,58 +1,64 @@
 //! **puroro** — an experimental Protocol Buffers runtime for Rust.
 //!
 //! This is not an official Google product. Google publishes
-//! [`google-protobuf`](https://crates.io/crates/google-protobuf)
-//! ([Rust reference](https://protobuf.dev/reference/rust/)).
-//! Do not use this crate in most cases. The crates.io / GitHub landing page
+//! [`google-protobuf`](https://crates.io/crates/google-protobuf); see the
+//! [Rust reference](https://protobuf.dev/reference/rust/).
+//! Do not use this crate in most cases. The crates.io and GitHub landing page
 //! is the repository [`README`](https://github.com/wada314/puroro/blob/master/README.md).
 //!
-//! This crate is the public API shared by library users and generated
-//! message code:
+//! # Generated messages
 //!
-//! - [`Message`] — encode / decode / merge / validate / unknown fields /
-//!   [`Message::FULL_NAME`]
-//! - [`Lazy`] — deferred-parsing wrapper for singular message fields when
-//!   explicitly enabled on a field or message in a protobuf schema
-//! - [`Optional`] / [`HasDefault`] — explicit-presence and oneof accessors
-//!   with a custom `[default = …]`
-//! - [`StringMut`] / [`BytesMut`] — singular `string` / `bytes` mutators
-//! - [`MapRef`] / [`MapMut`], [`RepeatedContainerMut`] / [`RepeatedStringMut`] /
-//!   [`RepeatedBytesMut`] — map and repeated mutators
-//! - [`OneofView`] / [`OneofViewMut`] — oneof group views
-//! - [`DecodeError`], [`UnknownField`], [`WireType`]
-//! - Cargo feature `tonic` — optional `puroro::tonic` module (`tonic::codec::Codec`
-//!   adapter). Service stub codegen and the user walkthrough live in the
-//!   [gRPC stubs (tonic)](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic)
-//!   section of the repository README. For allocator-aware gRPC (including
-//!   `&Bump`), see the experimental sibling **`puroro-rpc`** crate
-//!   ([Allocator-aware gRPC with `puroro-rpc`](https://github.com/wada314/puroro/blob/master/README.md#allocator-aware-grpc-with-puroro-rpc-experimental))
+//! `protoc-gen-puroro` generates a standalone Rust crate that re-exports this
+//! crate as `pub use ::puroro;` at its root. Application code imports runtime
+//! traits and types through `<generated_crate>::puroro` and does not need to
+//! depend on `puroro` or `puroro-rt` directly.
 //!
-//! Generated crates also offer an opt-in `descriptors` Cargo feature that
-//! embeds an encoded `FileDescriptorSet` byte slice; see the
-//! [Embedded descriptors](https://github.com/wada314/puroro/blob/master/README.md#embedded-descriptors)
-//! section of the repository README for a concrete example. Typed
-//! `google.protobuf` descriptor messages and well-known types live in the
-//! sibling **`puroro-types`** crate (this crate does not depend on it).
-//!
-//! Generated messages expose proto fields as **inherent methods** on the concrete
-//! type (`title()`, `title_mut()`, `clear_title()`, …). Explicit-presence and
-//! oneof non-message getters return `Option<T>` when the effective default
-//! equals `T::default()`, or [`Optional`] when a custom `[default = …]` differs
-//! from `T::default()`. `IMPLICIT` fields (including open enums) return bare
-//! `T`. Generated messages do not emit `has_*`. Codec helpers stay on
-//! [`Message`] so proto names do not collide; call them with fully qualified
-//! syntax when needed, such as `Message::validate(&msg)`.
+//! Generated messages expose `.proto` fields as inherent methods such as
+//! `title()`, `title_mut()`, and `clear_title()`, and do not emit `has_*`
+//! methods. Fields that track explicit presence—editions fields by default,
+//! proto3 `optional`, and proto2 `optional` or `required`—and `oneof`
+//! non-message variants return `Option<T>` when their effective protobuf
+//! default equals `T::default()`, or [`Optional`] when a custom `[default = …]`
+//! differs from `T::default()`. Implicit-presence fields—such as proto3
+//! singular scalars, strings, bytes, and open enums—return bare `T`. Codec and
+//! validation helpers stay on [`Message`] so proto field names do not collide;
+//! call them with fully qualified syntax when needed, such as
+//! `Message::validate(&msg)`.
 //!
 //! See [`generated_code`] for the complete mapping from `.proto` schemas to
 //! generated Rust types, methods, constants, and custom options, or browse
 //! [`puroro-types`](https://wada314.github.io/puroro/puroro_types/index.html)
 //! for live rustdoc generated from `google/protobuf/*.proto`.
 //!
-//! Internal field storage types and wire-format helpers used by generated code
-//! live in the sibling **`puroro-rt`** crate. Generated code depends on it and
-//! re-exports this crate as `puroro` at the generated crate root. Application
-//! code that only uses generated messages should not need to import `puroro-rt`
-//! directly.
+//! # Runtime API
+//!
+//! - [`Message`] — encode, decode, merge, validate, unknown-field iteration,
+//!   and [`Message::FULL_NAME`]
+//! - [`Lazy`] — deferred-parsing wrapper for singular length-delimited message
+//!   fields when enabled in a `.proto` schema
+//! - [`Optional`] and [`HasDefault`] — explicit-presence and `oneof` accessors
+//!   with a custom `[default = …]`
+//! - [`StringMut`] and [`BytesMut`] — singular `string` and `bytes` mutators
+//! - [`MapRef`] and [`MapMut`] — map field views and mutators
+//! - [`RepeatedContainerMut`], [`RepeatedStringMut`], and [`RepeatedBytesMut`]
+//!   — repeated field mutators
+//! - [`OneofView`] and [`OneofViewMut`] — `oneof` group views
+//! - [`DecodeError`], [`UnknownField`], [`UnknownPayload`], and [`WireType`]
+//!
+//! # Optional features and sibling crates
+//!
+//! - Cargo feature `tonic` enables `puroro::tonic`, a `tonic::codec::Codec`
+//!   adapter. See
+//!   [gRPC stubs (tonic)](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic)
+//!   in the repository README for service stub codegen and usage.
+//! - The experimental sibling **`puroro-rpc`** crate provides allocator-aware
+//!   gRPC; see
+//!   [Allocator-aware gRPC with `puroro-rpc`](https://github.com/wada314/puroro/blob/master/README.md#allocator-aware-grpc-with-puroro-rpc-experimental).
+//! - Generated crates offer an opt-in `descriptors` Cargo feature that embeds
+//!   an encoded `FileDescriptorSet` byte slice; see
+//!   [Embedded descriptors](https://github.com/wada314/puroro/blob/master/README.md#embedded-descriptors).
+//! - Typed `google.protobuf` descriptor messages and well-known types live in
+//!   the sibling **`puroro-types`** crate.
 //!
 //! # Example
 //!
@@ -89,8 +95,9 @@ pub mod unknown;
 pub mod wire_type;
 
 /// Allocator-aware UTF-8 string buffer used by [`StringMut::set_string`],
-/// [`RepeatedStringMut`], heap-layout singular `string` fields, and `string`
-/// map values.
+/// [`RepeatedStringMut`], `string` map values, and singular `string` fields
+/// configured with `(puroro.string_layout) = STRING_LAYOUT_HEAP` in
+/// `puroro/options.proto`.
 pub use ::unmanaged::String;
 pub use bytes_mut::BytesMut;
 pub use error::DecodeError;

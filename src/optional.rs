@@ -10,7 +10,7 @@ use ::core::marker::PhantomData;
 /// explicit-presence or oneof field whose `[default = …]` differs from the
 /// protobuf type default.
 pub trait HasDefault<T: Copy> {
-    /// Proto default for this field (`[default = …]`).
+    /// The field's declared `[default = …]` value.
     const DEFAULT: T;
 }
 
@@ -34,16 +34,17 @@ pub trait HasDefault<T: Copy> {
 /// - **`Option -> Optional` is allowed** via [`Optional::new`] and
 ///   `From<Option<T>>`.
 /// - **Cross-type bridge methods.** [`is_some`](Self::is_some),
-///   [`is_none`](Self::is_none), and
-///   [`unwrap_or_default`](Self::unwrap_or_default) (by value, matching
-///   `Option::unwrap_or_default(self)`) let callers that only check presence or
+///   [`is_none`](Self::is_none), and by-value
+///   [`unwrap_or_default`](Self::unwrap_or_default), matching
+///   `Option::unwrap_or_default(self)`, let callers that only check presence or
 ///   read the schema default keep compiling across `Option` ↔ `Optional`
 ///   changes.
 /// - **Opt-in custom-default read.** [`get(&self)`](Self::get) intentionally
 ///   does not exist on `Option<T>`, so callers that rely specifically on a
 ///   custom `.proto` default fail to compile if `[default = …]` is removed.
 /// - **Equality.** `PartialEq` / `Eq` are implemented only for the **same**
-///   default marker `D`, comparing presence and value (`Unset(3) != Set(3)`).
+///   default marker `D`, comparing presence and value, so an unset field with
+///   default `3` is not equal to a field explicitly set to `3`.
 ///   `PartialEq<Option<T>>`, `PartialEq<T>`, cross-`D` equality, `PartialOrd`,
 ///   and `Ord` are intentionally omitted.
 ///
@@ -125,7 +126,7 @@ impl<T: Copy, D: HasDefault<T>> Optional<T, D> {
         }
     }
 
-    /// Set value, or the `.proto` default ([`HasDefault::DEFAULT`]) when absent.
+    /// Returns the set value, or [`HasDefault::DEFAULT`] when absent.
     ///
     /// Unlike [`unwrap_or_default`](Self::unwrap_or_default), this method does
     /// not exist on `Option<T>`, so call sites fail to compile if the custom
@@ -135,7 +136,7 @@ impl<T: Copy, D: HasDefault<T>> Optional<T, D> {
         self.value.unwrap_or(D::DEFAULT)
     }
 
-    /// Set value, or the `.proto` default ([`HasDefault::DEFAULT`]) when absent.
+    /// Returns the set value, or [`HasDefault::DEFAULT`] when absent.
     ///
     /// Takes `self` by value to match `Option::unwrap_or_default(self)` so
     /// callers following the schema default keep compiling across `Option` ↔
@@ -151,7 +152,7 @@ impl<T: Copy, D: HasDefault<T>> Optional<T, D> {
         self.value.is_some()
     }
 
-    /// `true` if unset (reading yields [`HasDefault::DEFAULT`]).
+    /// `true` if unset; reading returns [`HasDefault::DEFAULT`].
     #[inline]
     pub fn is_none(&self) -> bool {
         self.value.is_none()
