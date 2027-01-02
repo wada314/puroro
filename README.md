@@ -149,7 +149,7 @@ use puroro_types::google::protobuf::FileDescriptorSet;
 
 let fds: FileDescriptorSet =
     FileDescriptorSet::decode(bookstore::descriptors::FILE_DESCRIPTOR_SET)?;
-assert_eq!(fds.file()[0].name().get(), b"shelf.proto");
+assert_eq!(fds.file()[0].name(), Some(b"shelf.proto".as_slice()));
 ```
 
 ## gRPC stubs (tonic)
