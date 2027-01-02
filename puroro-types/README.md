@@ -25,8 +25,9 @@ With `wkt`, hand-written helpers on `Timestamp` / `Duration` convert to and from
 `std::time::{SystemTime, Duration}` and expose `normalize()` /
 `normalized()`. No-alloc-arg constructors (`from_seconds_nanos()`,
 `from_system_time()`, `try_from_std()`, and the matching `From` / `TryFrom`)
-are on the `Global` alias, same pattern as `Timestamp::new()`. Pass a custom
-allocator with the `*_in` variants. Errors are `TimestampError` /
+are implemented on `Timestamp<Global>` and `Duration<Global>` (the default
+allocator parameter), following the same pattern as `Timestamp::new()`. Pass a
+custom allocator with the `*_in` variants. Errors are `TimestampError` /
 `DurationError` at the crate root. These are not plugin output; the generator
 stays free of WKT special cases.
 
@@ -37,6 +38,8 @@ pulled into your binary (`default-features = false`, then enable one feature).
 
 Types live under `google::protobuf::…`, matching the protobuf package. The
 crate re-exports the runtime as `puroro` (same as other plugin output).
+
+## Vendored `.proto` sources
 
 Sources under `proto/google/protobuf/` are vendored from
 [protocolbuffers/protobuf](https://github.com/protocolbuffers/protobuf)

@@ -238,7 +238,7 @@ Two layers. Light identity is always on; encoded descriptor bytes are opt-in on 
 
 #### Always on — `Message::FULL_NAME`
 
-Every generated message sets [`Message::FULL_NAME`](src/message.rs) to the absolute protobuf type name **without** a leading `.` (`example.Task`, nested `example.Task.Inner`, or `Empty` when the file has no `package`). That matches `type.googleapis.com/…` URLs. The catalog owns the string as [`RecordFields::FULL_NAME`](puroro-rt/src/message_record.rs); `forward_record!(Task, TaskFields)` forwards it onto the user type from `$fields<A>`.
+Every generated message sets [`Message::FULL_NAME`](src/message.rs) to the absolute protobuf type name **without** a leading `.` (`example.Task`, nested `example.Task.Inner`, or `Task` when the file has no `package`). That matches `type.googleapis.com/…` URLs. The catalog owns the string as [`RecordFields::FULL_NAME`](puroro-rt/src/message_record.rs); `forward_record!(Task, TaskFields)` forwards it onto the user type from `$fields<A>`.
 
 This is not a reflection API: there is no field table, no dynamic get/set, and no `DynamicMessage`. Look up a message inside an embedded set by this name when needed.
 

@@ -3,8 +3,6 @@
 //! [`plan::plan_fields`] walks a resolved [`Message`],
 //! assigns common bit indices (ascending field number, one pass),
 //! and produces a [`MessageFieldPlan`] ready for catalog emission.
-//!
-//! Mapping table: [IMPLEMENTATION.md §8](../../IMPLEMENTATION.md#8-proto-field--catalog-mapping).
 
 mod plan;
 mod required;

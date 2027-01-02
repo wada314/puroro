@@ -47,11 +47,11 @@ impl<'a> UnknownField<'a> {
 
 /// Payload of an unknown field, discriminated by wire type.
 ///
-/// A group is the interior bytes only. The preserved blob still holds the
-/// start tag and the matching end tag around those bytes. Message encode
-/// writes that blob unchanged. Writing a group from this view is not
-/// implemented: [`crate::WireType::SGroup`] on the generated encode path
-/// panics.
+/// For [`UnknownPayload::Bytes`], the slice contains only the length-delimited
+/// payload bytes without the length prefix. For [`UnknownPayload::Group`], the
+/// slice contains only the bytes between the start-group and matching end-group
+/// tags without those framing tags. Re-encoding the parent message writes all
+/// preserved unknown fields back with their original wire framing intact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnknownPayload<'a> {
     /// Wire type VARINT.

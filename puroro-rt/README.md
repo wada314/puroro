@@ -1,14 +1,8 @@
 # puroro-rt
 
-Runtime crate that `protoc-gen-puroro` output names directly (`::puroro_rt::…`). A generated crate depends on this package. Application code should not import it; depend on the generated crate and [`puroro`](https://github.com/wada314/puroro).
+Internal runtime crate that `protoc-gen-puroro` output calls directly (`::puroro_rt::…`). `protoc-gen-puroro` adds `puroro-rt` automatically to each generated crate's `Cargo.toml`. Application crates should not depend on or import `puroro-rt` directly; depend only on the generated crate and import runtime traits from `<generated_crate>::puroro`. See the [`puroro`](https://github.com/wada314/puroro) repository README for usage instructions.
 
 **This is not an official Google product.** For production Rust protobuf code, use [`google-protobuf`](https://crates.io/crates/google-protobuf).
-
-```toml
-[dependencies]
-puroro = "0.15"
-puroro-rt = "0.1"
-```
 
 ## License
 

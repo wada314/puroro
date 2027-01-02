@@ -4,10 +4,11 @@
 use ::core::fmt;
 use ::core::marker::PhantomData;
 
-/// Zero-sized type carrying a compile-time default for explicit-presence fields.
+/// Compile-time default value marker for an explicit-presence field.
 ///
-/// Generated code defines a message-local ZST in `{message}/defaults.rs` when the
-/// proto field has a `[default = …]` that differs from the protobuf type default.
+/// Generated code defines a zero-sized marker implementing this trait for each
+/// explicit-presence or oneof field whose `[default = …]` differs from the
+/// protobuf type default.
 pub trait HasDefault<T: Copy> {
     /// Proto default for this field (`[default = …]`).
     const DEFAULT: T;

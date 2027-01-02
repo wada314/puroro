@@ -156,9 +156,9 @@ fn puroro_reexport() -> Item {
 /// Opt-in `FileDescriptorSet` embedding (`descriptors` feature).
 ///
 /// `file_descriptor_set` is the encoded set built from preserved
-/// `CodeGeneratorRequest.proto_file` LEN bodies (see DESIGN.md §3.1). An empty
-/// slice yields `b""` — only expected for hand-built requests without wire
-/// payloads, not for a normal `protoc` run.
+/// `CodeGeneratorRequest.proto_file` LEN bodies. An empty slice yields `b""` —
+/// only expected for hand-built requests without wire payloads, not for a
+/// normal `protoc` run.
 fn descriptors_module(file_descriptor_set: &[u8]) -> Item {
     let lit = LitByteStr::new(file_descriptor_set, Span::call_site());
     parse_quote! {

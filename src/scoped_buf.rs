@@ -1,19 +1,27 @@
 //! Length-scoped [`Buf`] wrapper for nested-message decode.
 //!
-//! Nested LEN frames push an absolute end offset onto a dynamic stack so the
-//! same concrete buffer type is reused at every recursion depth (no
-//! `Take<Take<…>>` monomorphization, no `copy_to_bytes` of the payload).
+//! Nested length-delimited (LEN) frames push an absolute end offset onto a
+//! dynamic stack so the same concrete buffer type is reused at every recursion
+//! depth (no `Take<Take<…>>` monomorphization and no `copy_to_bytes` of the
+//! payload).
+//!
+//! [`DecodeBuf`], [`ScopedBuf`], and [`LimitGuard`] are low-level runtime
+//! helpers used internally by generated `merge_from` implementations. Normal
+//! callers should pass any [`Buf`] (such as `&[u8]`) directly to
+//! [`Message::decode`](crate::Message::decode) or
+//! [`Message::merge_from`](crate::Message::merge_from).
 
 use ::bytes::Buf;
 use ::core::ops::{Deref, DerefMut};
 
 use crate::error::DecodeError;
 
-/// Buffer used by nested decode: a [`Buf`] that can push / pop LEN scopes.
+/// Low-level buffer used by nested decode: a [`Buf`] that can push / pop
+/// length-delimited (LEN) scopes.
 ///
-/// The only implementor is [`ScopedBuf`]. [`Message::merge_from`](crate::Message::merge_from)
-/// wraps an arbitrary `Buf` into a [`ScopedBuf`] before the runtime calls
-/// `MessageMerge::merge_from_with_depth`.
+/// The only implementor is [`ScopedBuf`]. Normal callers pass a plain [`Buf`]
+/// to [`Message::decode`](crate::Message::decode) or
+/// [`Message::merge_from`](crate::Message::merge_from).
 pub trait DecodeBuf: Buf {
     /// Restrict subsequent reads to the next `len` bytes of the current scope.
     ///
