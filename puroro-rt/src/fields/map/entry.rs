@@ -3,7 +3,9 @@
 use ::allocator_api2::alloc::Allocator;
 use ::bytes::BufMut;
 use ::protobuf_core::{FieldNumber, Varint};
-use ::puroro::{DecodeBuf, DecodeError, WireType};
+use ::puroro::{DecodeError, WireType};
+
+use crate::DecodeBuf;
 
 use super::MapKey;
 use crate::decode;

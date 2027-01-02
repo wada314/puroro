@@ -3,8 +3,10 @@
 use ::allocator_api2::alloc::Allocator;
 use ::bytes::{Buf, BufMut};
 use ::protobuf_core::FieldNumber;
-use ::puroro::{DecodeBuf, DecodeError, Lazy, Message, RECURSION_LIMIT};
+use ::puroro::{DecodeError, Lazy, Message, RECURSION_LIMIT};
 use ::unmanaged::{CloneIn, DeallocateIn};
+
+use crate::DecodeBuf;
 
 use crate::fields::shared::{CloneBound, DeallocateBound, MessageBindingMut};
 use crate::message_encode::{EncodeCtx, MessageEncode};
@@ -120,6 +122,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ScopedBuf;
     use crate::decode::{decode_varint, next_tag};
     use crate::encode::{encode_varint, encoded_len_varint};
     use crate::fields::shared::field_presence::{Explicit, LegacyRequired, Message as MsgPresence};
@@ -135,7 +138,7 @@ mod tests {
     use ::bytes::Buf;
     use ::core::iter;
     use ::protobuf_core::Varint;
-    use ::puroro::{ScopedBuf, UnknownField, WireType};
+    use ::puroro::{UnknownField, WireType};
 
     type Bits1 = BitArray<[u8; 1], Lsb0>;
     type TestCommon = MessageCommon<Bits1, Global>;

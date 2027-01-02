@@ -1,27 +1,27 @@
 //! Length-scoped [`Buf`] wrapper for nested-message decode.
 //!
-//! Nested length-delimited (LEN) frames push an absolute end offset onto a
-//! dynamic stack so the same concrete buffer type is reused at every recursion
-//! depth (no `Take<Take<…>>` monomorphization and no `copy_to_bytes` of the
-//! payload).
+//! Nested length-delimited frames push an absolute end offset onto a
+//! dynamic stack so the same concrete buffer type is reused at every
+//! recursion depth, avoiding `Take<Take<…>>` monomorphization and
+//! `copy_to_bytes` copies of the payload.
 //!
 //! [`DecodeBuf`], [`ScopedBuf`], and [`LimitGuard`] are low-level runtime
-//! helpers used internally by generated `merge_from` implementations. Normal
-//! callers should pass any [`Buf`] (such as `&[u8]`) directly to
-//! [`Message::decode`](crate::Message::decode) or
-//! [`Message::merge_from`](crate::Message::merge_from).
+//! helpers used by generated `merge_from` implementations. Application code
+//! passes a [`Buf`] directly to [`Message::decode`](::puroro::Message::decode)
+//! or [`Message::merge_from`](::puroro::Message::merge_from).
 
 use ::bytes::Buf;
 use ::core::ops::{Deref, DerefMut};
+use ::puroro::DecodeError;
 
-use crate::error::DecodeError;
-
-/// Low-level buffer used by nested decode: a [`Buf`] that can push / pop
-/// length-delimited (LEN) scopes.
+/// Low-level buffer used by nested decode: a [`Buf`] that can push and pop
+/// length-delimited scopes.
 ///
-/// The only implementor is [`ScopedBuf`]. Normal callers pass a plain [`Buf`]
-/// to [`Message::decode`](crate::Message::decode) or
-/// [`Message::merge_from`](crate::Message::merge_from).
+/// Implemented by [`ScopedBuf`] for arbitrary [`Buf`] inputs and by
+/// [`crate::decode::SliceCursor`] for contiguous byte slices.
+/// [`Message::merge_from`](::puroro::Message::merge_from) wraps a multi-chunk
+/// [`Buf`] in [`ScopedBuf`] before calling
+/// [`MessageMerge::merge_from_with_depth`](crate::MessageMerge::merge_from_with_depth).
 pub trait DecodeBuf: Buf {
     /// Restrict subsequent reads to the next `len` bytes of the current scope.
     ///

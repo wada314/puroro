@@ -14,7 +14,9 @@ use ::allocator_api2::alloc::Allocator;
 use ::bytes::{Buf, BufMut};
 use ::hashbrown::hash_map::Iter as HashMapIter;
 use ::hashbrown::{DefaultHashBuilder, Equivalent, HashMap};
-use ::puroro::{DecodeBuf, DecodeError, MapMut, MapRef, ScopedBuf, WireType};
+use ::puroro::{DecodeError, MapMut, MapRef, WireType};
+
+use crate::{DecodeBuf, ScopedBuf};
 use ::unmanaged::{CloneIn, DefaultIn, ToOwnedIn};
 
 use super::MapKey;
@@ -507,6 +509,7 @@ where
 mod tests {
     use super::super::entry::encode_map_entry;
     use super::MapField;
+    use crate::ScopedBuf;
     use crate::decode::decode_tag;
     use crate::encode::{encode_tag, encode_varint, encode_varint_field, field_number_const};
     use crate::fields::shared::field_inspect::FieldEncode;
@@ -518,7 +521,7 @@ mod tests {
     use ::bitvec::order::Lsb0;
     use ::bytes::BytesMut;
     use ::protobuf_core::Varint;
-    use ::puroro::{ScopedBuf, WireType};
+    use ::puroro::WireType;
     use ::unmanaged::UnmanagedString;
 
     #[test]

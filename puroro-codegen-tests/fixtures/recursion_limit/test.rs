@@ -1,8 +1,8 @@
 //! Decode rejects a stack deeper than `RECURSION_LIMIT`.
 
 use crate::recursion_limit::{Holder, Nest, Wrap};
-use ::puroro::{DecodeError, Message, RECURSION_LIMIT, ScopedBuf};
-use ::puroro_rt::MessageMerge;
+use ::puroro::{DecodeError, Message, RECURSION_LIMIT};
+use ::puroro_rt::{MessageMerge, ScopedBuf};
 
 fn encode_nest_levels(levels: usize) -> Vec<u8> {
     let mut payload = Vec::new();

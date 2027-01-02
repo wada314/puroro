@@ -85,7 +85,7 @@ pub(super) fn render_record_fields_impl(
             }
 
             #[allow(unused_variables)]
-            fn merge_known<B: ::puroro::DecodeBuf>(
+            fn merge_known<B: ::puroro_rt::DecodeBuf>(
                 &mut self,
                 common: &mut ::puroro_rt::MessageCommon<Self::Bits, A, Self::Unknown>,
                 field_number: u32,

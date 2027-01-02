@@ -9,10 +9,11 @@ use ::bitvec::array::BitArray;
 use ::bitvec::order::Lsb0;
 use ::core::mem;
 use ::core::ops::{ControlFlow, DerefMut};
-use ::puroro::{DecodeBuf, DecodeError, WireType};
+use ::puroro::{DecodeError, WireType};
 use ::puroro_rt::{
-    FieldCloneIn, FieldDeallocate, FieldPairVisitor, FieldVisitor, FieldVisitorMut, HasField,
-    Implicit, MessageCommon, ProtoInt32, Record, RecordFields, RejectUnknowns, SingularField,
+    DecodeBuf, FieldCloneIn, FieldDeallocate, FieldPairVisitor, FieldVisitor, FieldVisitorMut,
+    HasField, Implicit, MessageCommon, ProtoInt32, Record, RecordFields, RejectUnknowns,
+    SingularField,
 };
 use ::unmanaged::{CloneIn, DeallocateIn, DefaultIn};
 

@@ -6,12 +6,12 @@ use ::bitvec::array::BitArray;
 use ::bitvec::order::Lsb0;
 use ::bytes::{Buf, BufMut};
 use ::protobuf_core::FieldNumber;
-use ::puroro::{DecodeBuf, DecodeError, Message};
+use ::puroro::{DecodeError, Message};
 use ::puroro_rt::decode::{next_tag, skip_field_and_save};
 use ::puroro_rt::{
-    Boxed, EncodeCtx, Explicit, FieldDeallocate, FieldEncode, Implicit, Inline, InlineOrHeap,
-    Message as MessagePresence, MessageCommon, MessageEncode, MessageMerge, Packed, ProtoBytes,
-    ProtoInt32, ProtoMessage, ProtoString, ProtoUInt64, RepeatedField, SingularField,
+    Boxed, DecodeBuf, EncodeCtx, Explicit, FieldDeallocate, FieldEncode, Implicit, Inline,
+    InlineOrHeap, Message as MessagePresence, MessageCommon, MessageEncode, MessageMerge, Packed,
+    ProtoBytes, ProtoInt32, ProtoMessage, ProtoString, ProtoUInt64, RepeatedField, SingularField,
 };
 use ::unmanaged::DefaultIn;
 

@@ -14,7 +14,9 @@ use ::bitvec::{
 use ::bytes::Buf;
 use ::core::ops::{Deref, DerefMut};
 use ::protobuf_core::FieldNumber;
-use ::puroro::{DecodeBuf, DecodeError, WireType};
+use ::puroro::{DecodeError, WireType};
+
+use crate::DecodeBuf;
 use ::unmanaged::{CloneIn, DeallocateIn, UnmanagedBox, UnmanagedString, UnmanagedVec};
 
 use super::{

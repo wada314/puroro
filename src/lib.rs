@@ -81,13 +81,13 @@ pub mod oneof;
 pub mod optional;
 mod protobuf_error;
 pub mod repeated;
-pub mod scoped_buf;
 mod string_mut;
 #[cfg(feature = "tonic")]
 pub mod tonic;
 pub mod unknown;
-pub mod wire_type;
 
+/// Wire type of a protobuf field, re-exported from [`protobuf_core`].
+pub use ::protobuf_core::WireType;
 /// Allocator-aware UTF-8 string buffer used by [`StringMut::set_string`],
 /// [`RepeatedStringMut`], heap-layout singular `string` fields, and `string`
 /// map values.
@@ -100,7 +100,5 @@ pub use message::{Message, RECURSION_LIMIT};
 pub use oneof::{OneofView, OneofViewMut};
 pub use optional::{HasDefault, Optional};
 pub use repeated::{RepeatedBytesMut, RepeatedContainerMut, RepeatedStringMut};
-pub use scoped_buf::{DecodeBuf, LimitGuard, ScopedBuf};
 pub use string_mut::StringMut;
 pub use unknown::{UnknownField, UnknownPayload};
-pub use wire_type::WireType;

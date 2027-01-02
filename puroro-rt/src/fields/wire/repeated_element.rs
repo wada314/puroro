@@ -25,7 +25,9 @@ use ::allocator_api2::alloc::Allocator;
 use ::bytes::{Buf, BufMut};
 use ::core::ops::{Deref, DerefMut};
 
-use ::puroro::{DecodeBuf, DecodeError, Message, WireType};
+use ::puroro::{DecodeError, Message, WireType};
+
+use crate::DecodeBuf;
 
 use crate::DefaultIn;
 use crate::decode;

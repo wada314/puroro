@@ -23,7 +23,9 @@ use ::allocator_api2::alloc::Allocator;
 use ::bytes::BufMut;
 
 use crate::defaults::ProtoDefault;
-use ::puroro::{DecodeBuf, DecodeError, HasDefault, Optional, WireType};
+use ::puroro::{DecodeError, HasDefault, Optional, WireType};
+
+use crate::DecodeBuf;
 
 use crate::encode::field_number_const;
 use crate::fields::shared::FieldDeallocate;
@@ -788,6 +790,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ScopedBuf;
     use crate::fields::shared::FieldDeallocate;
     use crate::fields::shared::MessageCommon;
     use crate::fields::shared::field_presence::{Explicit, Implicit};
@@ -797,7 +800,7 @@ mod tests {
     use ::allocator_api2::alloc::Global;
     use ::bitvec::array::BitArray;
     use ::bitvec::order::Lsb0;
-    use ::puroro::{DecodeError, ScopedBuf, WireType};
+    use ::puroro::{DecodeError, WireType};
 
     type Bits1 = BitArray<[u8; 1], Lsb0>;
     type TestCommon = MessageCommon<Bits1, Global>;

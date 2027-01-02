@@ -15,7 +15,9 @@ use ::allocator_api2::alloc::Allocator;
 use ::core::marker::PhantomData;
 use ::protobuf_core::FieldNumber;
 
-use ::puroro::{DecodeBuf, DecodeError, WireType};
+use ::puroro::{DecodeError, WireType};
+
+use crate::DecodeBuf;
 
 use crate::fields::shared::{
     CloneBound, DeallocateBound, DefaultIn, MessageBindingMut,
@@ -176,12 +178,13 @@ mod tests {
     use crate::message_encode::{EncodeCtx, MessageEncode};
     use crate::message_merge::MessageMerge;
     use crate::{CloneBound, DeallocateBound};
+    use crate::{DecodeBuf, ScopedBuf};
     use ::allocator_api2::alloc::{Allocator, Global};
     use ::bitvec::array::BitArray;
     use ::bitvec::order::Lsb0;
     use ::bytes::{Buf, BufMut};
     use ::protobuf_core::{FieldNumber, Varint};
-    use ::puroro::{DecodeBuf, DecodeError, RECURSION_LIMIT, ScopedBuf, WireType};
+    use ::puroro::{DecodeError, RECURSION_LIMIT, WireType};
     use ::std::vec::Vec;
     use ::unmanaged::{DeallocateIn, DefaultIn};
 
