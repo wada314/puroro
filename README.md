@@ -21,26 +21,26 @@ This repository develops **puroro**, an experimental Protocol Buffers runtime an
 ## Status
 
 - **Experimental / pre-1.0.** Public APIs may change across minor releases.
-- **Rust & toolchain.** `puroro`, `puroro-rt`, `protoc-gen-puroro`, and generated crates target Rust Edition 2024 with no `#![feature]` flags (compile on stable Rust 1.85+). Developing inside this repository checkout uses nightly ([`rust-toolchain.toml`](https://github.com/wada314/puroro/blob/master/rust-toolchain.toml)) for Cargo `-Z bindeps` in workspace tests and `puroro-types`.
-- **Implemented.** Proto2, proto3, and editions (2023 / 2024) wire encode/decode (scalars, SSO/heap strings and bytes, open/closed newtype and native Rust enums, packed/expanded repeated fields, maps, inline/boxed nested messages, groups/`DELIMITED`, field-level `Lazy<M>` for non-`oneof` singular length-delimited messages, oneofs, unknown fields, `Message::FULL_NAME`, opt-in `descriptors::FILE_DESCRIPTOR_SET`), plus `tonic` and experimental allocator-aware `puroro-rpc` gRPC codegen.
+- **Rust & toolchain.** `puroro`, `puroro-rt`, `protoc-gen-puroro`, and generated crates target Rust Edition 2024 with no `#![feature]` flags (compile on stable Rust 1.88+). Developing inside this repository checkout uses nightly ([`rust-toolchain.toml`](https://github.com/wada314/puroro/blob/master/rust-toolchain.toml)) for Cargo `-Z bindeps` in workspace tests and `puroro-types`.
+- **Implemented.** Proto2, proto3, and editions (2023 / 2024) wire encode/decode covering scalars, inline small-string optimization (SSO) and heap strings/bytes, open/closed newtype and native Rust enums, packed and expanded repeated fields, maps, inline and boxed nested messages, groups/`DELIMITED`, field-level `Lazy<M>` for non-`oneof` singular length-delimited messages, oneofs, unknown fields, `Message::FULL_NAME`, and opt-in `descriptors::FILE_DESCRIPTOR_SET`, plus `tonic` and experimental allocator-aware `puroro-rpc` gRPC codegen.
 - **Not yet implemented.** Extensions (`extend` / proto2 extension fields), runtime reflection / `DynamicMessage`, `Lazy<M>` in `oneof` / `repeated` / `map` / `DELIMITED` fields, and crates.io publishing for `puroro-rpc` and `puroro-types` (see [Future work](#future-work)).
 
 ## Design highlights
 
 - Every generated message is generic over one allocator `A: Allocator + Clone` from `allocator-api2` (defaulting to `Global`). When using `Global`, a few convenience shortcuts such as `new()` are provided.
 - proto2, proto3, and editions share one accessor shape; presence, packing, and enum open/closed behavior follow the field's features.
-- The default unknown-field policy (`UNKNOWN_FIELDS_PRESERVE`) preserves unrecognized fields and writes them back. Messages can also opt into `(puroro.unknown_fields) = UNKNOWN_FIELDS_DISCARD` (accept the message and drop unrecognized bytes without storing them) or `UNKNOWN_FIELDS_REJECT` (fail decode with `DecodeError::UnrecognizedField`). Both opt-in policies are outside the protobuf spec, which preserves unknown fields.
+- The default unknown-field policy (`UNKNOWN_FIELDS_PRESERVE`) preserves unrecognized fields and writes them back. Messages can also opt into `(puroro.unknown_fields) = UNKNOWN_FIELDS_DISCARD`, which accepts the message and drops unrecognized bytes without storing them, or `UNKNOWN_FIELDS_REJECT`, which fails decode with `DecodeError::UnrecognizedField`. Both opt-in policies are outside the protobuf spec, which preserves unknown fields.
 - There is no API compatibility with `prost`, `google-protobuf`, or `quick-protobuf`. Bytes on the wire still follow the standard Protocol Buffers encoding.
 
 ## Generate a crate
 
-`protoc` is required (on `PATH`, or invoke it by path). Install the plugin binary with stable Cargo (edition 2024, Rust 1.85 or newer):
+`protoc` is required (on `PATH`, or invoke it by path). Install the plugin binary with stable Cargo (edition 2024, Rust 1.88 or newer):
 
 ```shell
 cargo install protoc-gen-puroro
 ```
 
-`cargo install` builds `protoc-gen-puroro` and installs it into Cargo's bin directory (typically `~/.cargo/bin`). When that directory is on `PATH`, `protoc` runs it automatically when it sees `--puroro_out` (otherwise, pass `--plugin=protoc-gen-puroro=/path/to/protoc-gen-puroro`).
+`cargo install` builds `protoc-gen-puroro` and installs it into Cargo's bin directory (typically `~/.cargo/bin`). When that directory is on `PATH`, `protoc` runs it automatically when it sees `--puroro_out`; otherwise, pass `--plugin=protoc-gen-puroro=/path/to/protoc-gen-puroro`.
 
 The example message is `Shelf`. It is an editions message with one string, `title`.
 
@@ -54,7 +54,7 @@ message Shelf {
 }
 ```
 
-In the command below, `--puroro_out=bookstore` specifies the output directory where the generated Rust crate (`Cargo.toml` and `lib.rs`) will be written (create it first). `--puroro_opt=crate_name=bookstore` sets the generated crate's `[package] name` in `bookstore/Cargo.toml` (defaults to `generated` if omitted). A hyphen in the crate name becomes an underscore in Rust (`demo-proto` becomes `demo_proto`).
+In the command below, `--puroro_out=bookstore` specifies the output directory where the generated `Cargo.toml` and `lib.rs` are written; create that directory first. `--puroro_opt=crate_name=bookstore` sets the generated crate's `[package] name` in `bookstore/Cargo.toml`, defaulting to `generated` if omitted. Hyphens in the crate name become underscores in Rust (`demo-proto` becomes `demo_proto`).
 
 ```shell
 mkdir -p bookstore
@@ -92,7 +92,7 @@ from code in bookstore:   use demo::Shelf;
 
 The `[dependencies]` in that `Cargo.toml` are the crates `lib.rs` calls, with versions pinned by the plugin. The root `puroro` re-export gives application code access to runtime traits without adding a direct `puroro` dependency. For reserved crate-root names (`puroro`, `descriptors`) and Rust keyword escaping rules, see [`docs/generated-code.md`](docs/generated-code.md#naming-and-identifier-rules).
 
-## proto2
+### proto2 strings
 
 A proto2 `string` is `&[u8]` unless you pass `--puroro_opt=proto2_utf8=verify`. Combine it with the crate name as `--puroro_opt=crate_name=bookstore,proto2_utf8=verify`.
 
@@ -105,7 +105,7 @@ The application crate depends on the generated crate at the `--puroro_out` direc
 bookstore = { path = "../bookstore" }
 ```
 
-`Shelf::new`, `title`, `get`, `unwrap_or_default`, `is_some`, and `is_none` are inherent methods on `Shelf` / `Optional`, while `encode_to_vec`, `decode`, and `set` come from traits re-exported under `bookstore::puroro` (`Message` and `StringMut` in the example below). Explicit-presence fields whose effective default equals `T::default()` return `Option<T>`. Because `title` declares `[default = "foo"]` (which differs from `""`), `title()` returns [`Optional<&str, …>`](https://github.com/wada314/puroro/blob/master/src/optional.rs). Unlike `std::option::Option<T>`—where an absent value is just `None` with no value—an unset protobuf field still has a default value (`"foo"` here), so `Optional` intentionally does not convert to `Option<T>` because `Option::None` cannot carry that default value. `is_some()`, `is_none()`, and `unwrap_or_default()` work across `Option` ↔ `Optional` switches; `get()` exists only on `Optional` so callers relying specifically on a custom default fail to compile if `[default = …]` is removed.
+`Shelf::new`, `title`, `get`, `unwrap_or_default`, `is_some`, and `is_none` are inherent methods on `Shelf` / `Optional`, while `encode_to_vec`, `decode`, and `set` come from traits re-exported under `bookstore::puroro` (`Message` and `StringMut` in the example below). Explicit-presence fields whose effective default equals `T::default()` return `Option<T>`. Because `title` declares `[default = "foo"]` (which differs from `""`), `title()` returns [`Optional<&str, …>`](https://docs.rs/puroro/latest/puroro/optional/struct.Optional.html). Unlike `std::option::Option<T>`—where an absent value is just `None` with no value—an unset protobuf field still has a default value (`"foo"` here), so `Optional` intentionally does not convert to `Option<T>` because `Option::None` cannot carry that default value. `is_some()`, `is_none()`, and `unwrap_or_default()` work across `Option` ↔ `Optional` switches; `get()` exists only on `Optional` so callers relying specifically on a custom default fail to compile if `[default = …]` is removed.
 
 Note that each generated crate re-exports the version of `puroro` recorded when it was generated. When using multiple generated crates together, make sure they resolve to the same `puroro` version; otherwise traits like `Message` from one crate will not apply to messages from another. Once they share one version, import `Message` from just one of them.
 
@@ -137,19 +137,19 @@ Every generated `Cargo.toml` defines an opt-in `descriptors` feature (off by def
 bookstore = { path = "../bookstore", features = ["descriptors"] }
 ```
 
-```rust,ignore
+```rust
 let raw_fds: &[u8] = bookstore::descriptors::FILE_DESCRIPTOR_SET;
 ```
 
 You can pass those bytes directly to tools that expect an encoded `FileDescriptorSet` (for example, a gRPC reflection service), or decode them with the sibling [`puroro-types`](puroro-types/) crate:
 
-```rust,ignore
+```rust
 use bookstore::puroro::Message;
 use puroro_types::google::protobuf::FileDescriptorSet;
 
 let fds: FileDescriptorSet =
     FileDescriptorSet::decode(bookstore::descriptors::FILE_DESCRIPTOR_SET)?;
-assert_eq!(fds.file()[0].name(), Some(b"shelf.proto".as_slice()));
+assert_eq!(fds.file()[0].name(), Some(b"shelf.proto".as_slice())); // descriptor.proto is proto2
 ```
 
 ## gRPC stubs (tonic)
@@ -188,6 +188,11 @@ Stub emission is on by default when services exist, and requires
 `tonic_server=false` to emit only client or server stubs. Option table:
 [`protoc-gen-puroro` README](protoc-gen-puroro/README.md#options---puroro_opt).
 
+Generated stubs live inside `pub mod tonic`, so avoid defining a package-level
+message or subpackage named `tonic`, or two services in the same package whose
+stub module names normalize to the same identifier (for example `Greeter` and
+`greeter`). Both collisions are rejected at codegen time.
+
 ### Depend on the generated crate
 
 Enable the generated crate's optional `tonic` feature (it also turns on
@@ -212,7 +217,9 @@ Without `features = ["tonic"]`, message types still compile; the
 
 Stubs live under `helloworld::tonic::{greeter_client, greeter_server}` and are
 also glob-imported into the package module, so short names work when only the
-`tonic` feature is on. For `package helloworld` and `service Greeter`:
+`tonic` feature is on; if both `tonic` and `rpc` features are enabled, use the
+qualified `helloworld::tonic::…` / `helloworld::rpc::…` paths. For
+`package helloworld` and `service Greeter`:
 
 ```text
 greeter::helloworld::HelloRequest
@@ -222,7 +229,7 @@ greeter::helloworld::tonic::greeter_server::{Greeter, GreeterServer}
 greeter::helloworld::tonic::greeter_client::GreeterClient
 ```
 
-```rust,ignore
+```rust
 use greeter::helloworld::{Greeter, GreeterServer, HelloReply, HelloRequest};
 use greeter::puroro::StringMut;
 use tonic::{Request, Response, Status};
@@ -249,7 +256,7 @@ tonic::transport::Server::builder()
     .await?;
 ```
 
-```rust,ignore
+```rust
 use greeter::helloworld::{GreeterClient, HelloRequest};
 use greeter::puroro::StringMut;
 use tonic::Request;
@@ -261,19 +268,13 @@ let reply = client.say_hello(Request::new(req)).await?.into_inner();
 assert_eq!(reply.message(), "Hello world");
 ```
 
-Stub modules live inside `pub mod tonic` / `pub mod rpc`, so avoid defining a
-package-level message (whose generated `snake_case` submodule would be
-`mod tonic` or `mod rpc`) or subpackage named `tonic` / `rpc` in the same
-package. Likewise, avoid defining two services in the same package whose stub
-module names normalize to the same identifier (for example `Greeter` and
-`greeter` → `greeter_server` / `greeter_client`). Both collisions are rejected
-at codegen time.
-
 ## Allocator-aware gRPC with `puroro-rpc` (experimental)
 
 `puroro-rpc` is an experimental, allocator-aware gRPC runtime that replaces
 `tonic` when you need custom allocators (such as `&bumpalo::Bump`) for request
 and response messages.
+
+### Generate and depend
 
 To emit `puroro-rpc` client and server stubs, build `protoc-gen-puroro` with
 `--features puroro-rpc` and pass `--puroro_opt=rpc=true`. To emit only client
@@ -287,6 +288,10 @@ Generated stubs live under `helloworld::rpc::{greeter_client, greeter_server}`
 and are also glob-imported into the package module with the same short names as
 `tonic`. Unary, server-streaming, client-streaming, and bidirectional streaming
 RPCs are supported.
+
+As with `tonic`, avoid defining a package-level message or subpackage named
+`rpc`, or two services in the same package whose stub module names normalize to
+the same identifier; both collisions are rejected at codegen time.
 
 Generated `Cargo.toml` feature layout:
 
@@ -307,15 +312,11 @@ from git, which would make traits such as `Message` incompatible—add a
 add `[patch."https://github.com/wada314/puroro"]` for `puroro-rpc` so every
 dependency resolves to that checkout.
 
-Application-facing types (`Request`, `Response`, `Status`, `Code`, `Metadata`,
-`Streaming`, `Stream`, `Server`, and the per-RPC arena pools `ArenaPool` and
-`LocalArenaPool`) live at the `puroro_rpc` crate root. Enabling Cargo feature
-`h2` adds `puroro_rpc::h2`, the Tokio + HTTP/2 client and server adapter
-(`serve*`, `Channel`, and bidirectional streaming helpers). Lower-level
-generated-code hooks and custom-transport framing helpers live under
-`puroro_rpc::codegen` and `puroro_rpc::transport`; see
-[`puroro-rpc/README.md`](puroro-rpc/README.md) for the complete module
-inventory.
+See [`puroro-rpc/README.md`](puroro-rpc/README.md) for the full module and
+feature inventory (`puroro_rpc::h2`, custom-transport framing, and crate-root
+types).
+
+### Server with per-RPC arena pools
 
 Generated `puroro-rpc` service traits are generic over the request and response
 allocators (`Greeter<AReq, AResp = AReq>`). For long-lived connections,
@@ -332,7 +333,7 @@ the example below implements both on a per-RPC `&Bump` arena, using
 `bumpalo` requires `bumpalo = { version = "3", features = ["allocator-api2"] }`
 so `&Bump` implements `allocator_api2::alloc::Allocator`:
 
-```rust,ignore
+```rust
 use std::sync::Arc;
 use bumpalo::Bump;
 use greeter::helloworld::{Greeter, GreeterServer, HelloReply, HelloRequest};
@@ -408,14 +409,16 @@ h2::serve_io_with_shutdown(&local_server, stream, async move {
 .await?;
 ```
 
+### Client with custom allocators
+
 With the generated crate's `rpc-h2` feature enabled, unary calls take a
 response allocator (such as `&resp_bump`) alongside the request message. For
-client-streaming and bidirectional RPCs, the generated client also provides
+bidirectional streaming RPCs, the generated client also provides
 `open_<method>` (`open_chat` below). Its outbound sender encodes each message
 immediately during `send(&msg)` without holding a borrow of the request arena
 across sends, so you can drop `msg` and reset `req_bump` after every send:
 
-```rust,ignore
+```rust
 use bumpalo::Bump;
 use greeter::helloworld::{GreeterClient, HelloRequest};
 use greeter::puroro::StringMut;

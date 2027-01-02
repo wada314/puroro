@@ -25,6 +25,10 @@ pub trait OneofView {
 /// Prefer per-variant `_mut` accessors on the message when switching or
 /// initializing a variant. [`as_mut`](Self::as_mut) only projects the
 /// *currently* active variant (no switch); [`clear`](Self::clear) drops it.
+/// Generated `group_mut()` methods leave [`Mut`](Self::Mut) opaque
+/// (`impl OneofViewMut<Case = …>`), so callers of generated messages cannot
+/// match on `as_mut()` and should use per-variant `*_mut()` methods to mutate
+/// a variant.
 pub trait OneofViewMut {
     /// Payload-less discriminant of the active variant.
     type Case;
@@ -52,7 +56,9 @@ pub trait OneofViewMut {
     ///
     /// Consumes `self` so the mutable borrow of the parent message can be
     /// projected into the returned variant mutator. Returns `None` when no
-    /// variant is active.
+    /// variant is active. Generated `group_mut()` methods leave [`Mut`](Self::Mut)
+    /// opaque; use per-variant `*_mut()` methods on the message to mutate a
+    /// variant.
     #[allow(clippy::wrong_self_convention)]
     fn as_mut(self) -> Option<Self::Mut>;
 

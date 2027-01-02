@@ -39,12 +39,17 @@ Comma-separated `key=value` pairs:
 |---|---|---|
 | `crate_name` | `generated` | `[package] name` in the generated `Cargo.toml` |
 | `proto2_utf8` | `none` | proto2 string views: `none` → `&[u8]`, `verify` → `&str` |
-| `tonic` | on when services exist | Emit `pub mod tonic` stubs + package glob re-exports (requires Cargo feature `tonic`; generated `tonic` dep uses `default-features = false`, `codegen` + `transport`, or `codegen` only when `tonic_client=false`); `false` suppresses |
+| `tonic` | on when services exist | Emit `pub mod tonic` stubs + package glob re-exports; `false` suppresses |
 | `tonic_client` | on | Emit `{service}_client` under `tonic` when `tonic` is on |
 | `tonic_server` | on | Emit `{service}_server` under `tonic` when `tonic` is on |
-| `rpc` | off | Emit `pub mod rpc` (`puroro-rpc`) stubs + package globs (bare `rpc` is shorthand for `rpc=true`; requires Cargo feature `puroro-rpc`; `false` suppresses even if `rpc_client` / `rpc_server` are set; pair with `tonic=false` if built without `--features tonic`) |
-| `rpc_client` | follows `rpc` (`false` if `rpc` unset) | Emit `{service}_client` under `rpc` (gated on generated feature `rpc-h2`, which enables `puroro-rpc/h2`) |
-| `rpc_server` | follows `rpc` (`false` if `rpc` unset) | Emit `{service}_server` under `rpc` (gated on generated feature `rpc`, with no `h2` / `tokio` dependency) |
+| `rpc` | off | Emit `pub mod rpc` (`puroro-rpc`) stubs + package globs; `false` suppresses |
+| `rpc_client` | follows `rpc` (`false` if `rpc` unset) | Emit `{service}_client` under `rpc` (gated on generated feature `rpc-h2`) |
+| `rpc_server` | follows `rpc` (`false` if `rpc` unset) | Emit `{service}_server` under `rpc` (gated on generated feature `rpc`) |
+
+Notes:
+- `tonic` requires Cargo feature `tonic`. The generated `tonic` dependency uses `default-features = false` with `codegen` + `transport`, or `codegen` only when `tonic_client=false`.
+- `rpc` requires Cargo feature `puroro-rpc`. Bare `rpc` is shorthand for `rpc=true`. Setting `rpc=false` suppresses `puroro-rpc` stubs even if `rpc_client` or `rpc_server` is set. Pair with `tonic=false` when the plugin was built without `--features tonic`.
+- Generated feature `rpc-h2` enables `puroro-rpc/h2`; generated feature `rpc` has no `h2` or `tokio` dependency.
 
 Generated `Cargo.toml` feature layout for `puroro-rpc`:
 - Both client and server (`rpc=true`): `rpc = ["dep:puroro-rpc"]` gates server traits and `{Service}Server` without pulling in `h2` or `tokio`; `rpc-h2 = ["rpc", "puroro-rpc/h2"]` gates `{service}_client`.

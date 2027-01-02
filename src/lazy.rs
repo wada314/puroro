@@ -357,8 +357,8 @@ where
     /// Returns `&M`, decoding the buffered wire bytes on first access.
     ///
     /// Concurrent callers synchronize so decoding succeeds at most once. If
-    /// decoding fails with `Err` (or panics), the error is returned without
-    /// caching a broken state, and the raw bytes remain intact.
+    /// decoding returns `Err` or panics, no broken state is cached and the raw
+    /// bytes remain intact.
     #[inline]
     pub fn get(&self) -> Result<&M, DecodeError> {
         self.pair.try_left()

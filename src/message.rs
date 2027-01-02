@@ -16,7 +16,7 @@ use crate::unknown::UnknownField;
 /// [`DecodeError::RecursionLimitExceeded`].
 pub const RECURSION_LIMIT: usize = 100;
 
-/// Implemented by every generated message type (C++ `MessageLite`-like surface).
+/// Implemented by every generated message type.
 ///
 /// Field accessors stay as inherent methods on the generated struct so that
 /// proto field names do not collide with these helpers. If a proto field is
@@ -28,15 +28,17 @@ pub const RECURSION_LIMIT: usize = 100;
 /// [`validate`](Self::validate) are provided defaults on top of
 /// [`encode_to_vec`](Self::encode_to_vec) and
 /// [`merge_from`](Self::merge_from). [`validate`](Self::validate) returns
-/// [`Ok`] unless this message or a present nested message declares proto2
-/// `required` (`LEGACY_REQUIRED`) fields.
+/// `Ok(())` unless a proto2 `required` (`LEGACY_REQUIRED`) field is missing on
+/// this message or a present nested message (or a present [`Lazy`](crate::Lazy)
+/// child with [`MAY_HAVE_REQUIRED`](Self::MAY_HAVE_REQUIRED) fails to decode).
 ///
 /// Every generated message is generic over one allocator [`Alloc`](Self::Alloc),
 /// defaulting to [`Global`]. Construction and wire merge
-/// ([`new_in`](Self::new_in), [`merge_from`](Self::merge_from)) clone
-/// [`Alloc`](Self::Alloc) into the message and use it for nested allocations;
-/// read-only inspection ([`validate`](Self::validate),
-/// [`unknown_fields`](Self::unknown_fields)) does not. Concrete generated
+/// ([`new_in`](Self::new_in), [`merge_from`](Self::merge_from)) store
+/// [`Alloc`](Self::Alloc) in the message and clone it for nested allocations;
+/// [`unknown_fields`](Self::unknown_fields) never allocates, and
+/// [`validate`](Self::validate) only allocates when it must decode a present
+/// unparsed [`Lazy`](crate::Lazy) child whose `MAY_HAVE_REQUIRED` is `true`. Concrete generated
 /// messages also implement `unmanaged::{CloneIn, DefaultIn, DeallocateIn}` for
 /// allocator-aware cloning, initialization, and teardown, and provide an
 /// inherent `new()` when using [`Global`].
@@ -64,7 +66,7 @@ pub trait Message: Sized {
     /// Creates an empty message with the given allocator.
     ///
     /// Typically forwards to the inherent `new_in`; [`DefaultIn::default_in`](::unmanaged::DefaultIn::default_in)
-    /// should do the same so nested `UnmanagedBox` construction stays consistent.
+    /// should do the same so nested allocations use the same allocator consistently.
     fn new_in(alloc: Self::Alloc) -> Self
     where
         Self::Alloc: Clone;
@@ -121,7 +123,9 @@ pub trait Message: Sized {
     /// - Singular scalar: last value seen wins.
     /// - Singular message: recursively merged.
     /// - Repeated: each occurrence appends to the list.
-    /// - Unknown fields: accumulated for round-trip preservation.
+    /// - Unknown fields: accumulated for round-trip preservation by default
+    ///   (messages opting into `UNKNOWN_FIELDS_DISCARD` or `UNKNOWN_FIELDS_REJECT`
+    ///   drop or reject them instead).
     fn merge_from<B: Buf>(&mut self, buf: &mut B) -> Result<(), DecodeError>
     where
         Self::Alloc: Clone;

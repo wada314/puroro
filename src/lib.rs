@@ -11,11 +11,10 @@
 //!
 //! - [`Message`] — encode / decode / merge / validate / unknown fields /
 //!   [`Message::FULL_NAME`]
-//! - [`Lazy`] — deferred-parsing wrapper for nested message fields when
-//!   explicitly specified per field in a protobuf message
-//! - [`Optional`] / [`HasDefault`] — explicit-presence / oneof accessors with
-//!   a custom `[default = …]` (other explicit fields return `Option<T>`, and
-//!   `IMPLICIT` fields including open enums return bare `T`)
+//! - [`Lazy`] — deferred-parsing wrapper for singular message fields when
+//!   explicitly enabled on a field or message in a protobuf schema
+//! - [`Optional`] / [`HasDefault`] — explicit-presence and oneof accessors
+//!   with a custom `[default = …]`
 //! - [`StringMut`] / [`BytesMut`] — singular `string` / `bytes` mutators
 //! - [`MapRef`] / [`MapMut`], [`RepeatedContainerMut`] / [`RepeatedStringMut`] /
 //!   [`RepeatedBytesMut`] — map and repeated mutators
@@ -58,11 +57,12 @@
 //! # Example
 //!
 //! ```ignore
-//! // Assuming `my_proto` was generated from a schema defining `package example; message Task`:
+//! // Assuming `my_proto` was generated from a schema defining `package example; message Task`
+//! // and `bytes: Vec<u8>` holds an encoded `Task`:
 //! use my_proto::example::Task;
 //! use my_proto::puroro::{Message, StringMut};
 //!
-//! let mut task = Task::decode(bytes.as_slice())?;
+//! let mut task: Task = Task::decode(bytes.as_slice())?;
 //! task.title_mut().push_str("hello");
 //! assert_eq!(task.title(), Some("hello"));
 //! let out = task.encode_to_vec();
