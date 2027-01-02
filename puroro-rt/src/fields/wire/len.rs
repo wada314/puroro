@@ -23,7 +23,9 @@ use ::unmanaged::string::StringGuard;
 use ::unmanaged::vec::VecGuard;
 use ::unmanaged::{DeallocateIn, DefaultIn, UnmanagedString, UnmanagedVec};
 
-use ::puroro::{DecodeBuf, DecodeError};
+use ::puroro::DecodeError;
+
+use crate::DecodeBuf;
 
 use crate::decode;
 use crate::fields::shared::value_slot::AddressableSlot;

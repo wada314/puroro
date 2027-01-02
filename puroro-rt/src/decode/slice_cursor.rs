@@ -7,7 +7,9 @@
 //! [`protobuf_core::AsRefExtProtobuf`] stays the reference reader.
 
 use ::bytes::Buf;
-use ::puroro::{DecodeBuf, DecodeError};
+use ::puroro::DecodeError;
+
+use crate::DecodeBuf;
 use ::std::vec::Vec;
 
 /// Remaining bytes of one contiguous message body.
@@ -97,10 +99,11 @@ pub fn contiguous_remaining<B: Buf>(buf: &B) -> Option<&[u8]> {
 #[cfg(test)]
 mod tests {
     use super::SliceCursor;
+    use crate::DecodeBuf;
     use crate::decode::{decode_tag, decode_varint};
     use ::bytes::Buf;
     use ::protobuf_core::{AsRefExtProtobuf, FieldValue};
-    use ::puroro::{DecodeBuf, DecodeError, WireType};
+    use ::puroro::{DecodeError, WireType};
 
     fn assert_matches_core(bytes: &[u8]) {
         let mut cursor = SliceCursor::new(bytes);

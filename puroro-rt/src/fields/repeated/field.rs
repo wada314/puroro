@@ -9,7 +9,9 @@ use ::core::mem::ManuallyDrop;
 
 use ::allocator_api2::alloc::Allocator;
 use ::bytes::BufMut;
-use ::puroro::{DecodeBuf, DecodeError, WireType};
+use ::puroro::{DecodeError, WireType};
+
+use crate::DecodeBuf;
 use ::unmanaged::CloneIn;
 use ::unmanaged::DeallocateIn;
 use ::unmanaged::DefaultIn;

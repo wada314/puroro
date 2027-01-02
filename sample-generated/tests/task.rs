@@ -7,11 +7,11 @@
 use ::allocator_api2::alloc::Global;
 use ::bytes::Buf;
 use ::puroro::{
-    BytesMut, MapMut, MapRef, Message, OneofView, OneofViewMut, RepeatedStringMut, ScopedBuf,
+    BytesMut, MapMut, MapRef, Message, OneofView, OneofViewMut, RepeatedStringMut,
     String as AllocString, StringMut, UnknownPayload,
 };
 use ::puroro_rt::encode::{encode_varint_field, field_number_const};
-use ::puroro_rt::{INLINE_CAP, MessageMerge, Varint};
+use ::puroro_rt::{INLINE_CAP, MessageMerge, ScopedBuf, Varint};
 use ::puroro_sample_generated::task::{FIELD_SCORE, Notification, NotificationCase};
 use ::puroro_sample_generated::{Address, Point, Priority, Status, Task};
 

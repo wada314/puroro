@@ -15,7 +15,9 @@ use ::allocator_api2::alloc::Allocator;
 use ::core::marker::PhantomData;
 use ::protobuf_core::FieldNumber;
 
-use ::puroro::{DecodeBuf, DecodeError, WireType};
+use ::puroro::{DecodeError, WireType};
+
+use crate::DecodeBuf;
 
 use crate::decode;
 use crate::fields::shared::{

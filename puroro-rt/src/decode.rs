@@ -20,13 +20,18 @@ pub use self::varint::{
 use ::allocator_api2::alloc::Allocator;
 use ::bytes::Buf;
 use ::protobuf_core::{FieldNumber, MAX_VARINT_BYTES, Varint};
-use ::puroro::wire_type;
-use ::puroro::{DecodeBuf, DecodeError, UnknownField, UnknownPayload, WireType};
+use ::puroro::{DecodeError, UnknownField, UnknownPayload, WireType};
 use ::unmanaged::{UnmanagedString, UnmanagedVec};
 
+use crate::DecodeBuf;
+use crate::encode;
 use crate::unknown_fields::{UnknownFields, UnknownStore};
 
-use crate::encode;
+/// Decodes a raw 3-bit value from a tag into a [`WireType`].
+#[inline]
+pub(crate) fn wire_type_from_raw(raw: u8) -> Result<WireType, DecodeError> {
+    WireType::try_from(raw).map_err(Into::into)
+}
 
 /// Decodes a base-128 varint and returns the decoded value plus its wire bytes.
 ///
@@ -64,7 +69,7 @@ pub fn decode_varint_with<D: VarintDecoder, B: Buf>(buf: &mut B) -> Result<u64, 
 ///
 /// Uses [`ChunkScanLikely1`] for the tag varint (mostly 1-byte field numbers).
 /// Field-number range is validated via [`FieldNumber::try_new`]; wire type via
-/// [`wire_type::from_raw`]. Does not build a [`protobuf_core::Tag`] intermediate.
+/// [`WireType::try_from`]. Does not build a [`protobuf_core::Tag`] intermediate.
 #[inline]
 pub fn decode_tag<B: Buf>(buf: &mut B) -> Result<(FieldNumber, WireType), DecodeError> {
     let raw = decode_varint_with::<ChunkScanLikely1, _>(buf)?;
@@ -75,7 +80,7 @@ pub fn decode_tag<B: Buf>(buf: &mut B) -> Result<(FieldNumber, WireType), Decode
     }
     let raw = raw as u32;
     let field_number = FieldNumber::try_new(raw >> 3).map_err(|_| DecodeError::InvalidTag)?;
-    let wire_type = wire_type::from_raw((raw & 0b111) as u8)?;
+    let wire_type = wire_type_from_raw((raw & 0b111) as u8)?;
     Ok((field_number, wire_type))
 }
 
@@ -444,8 +449,9 @@ impl<'a> Iterator for UnknownFieldsIter<'a> {
 #[cfg(test)]
 mod tests {
     use super::{LenBody, read_len_body};
+    use crate::ScopedBuf;
     use ::bytes::Buf;
-    use ::puroro::{DecodeError, ScopedBuf, WireType};
+    use ::puroro::{DecodeError, WireType};
 
     /// [`Buf`] whose [`chunk`](Buf::chunk) is at most `max_chunk` bytes.
     struct Chunked<'a> {

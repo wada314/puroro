@@ -12,15 +12,14 @@ use ::bitvec::order::Lsb0;
 use ::core::mem;
 use ::core::ops::{ControlFlow, Deref, DerefMut};
 use ::puroro::{
-    DecodeBuf, DecodeError, HasDefault, MapMut, OneofView, OneofViewMut, Optional,
-    RepeatedStringMut, WireType,
+    DecodeError, HasDefault, MapMut, OneofView, OneofViewMut, Optional, RepeatedStringMut, WireType,
 };
 use ::puroro_rt::{
-    BitPacked, Boxed, Closed, Expanded, Explicit, FieldCloneIn, FieldDeallocate, FieldPairVisitor,
-    FieldVisitor, FieldVisitorMut, HasField, Implicit, Inline, InlineOrHeap, LegacyRequired,
-    MapField, Message as MessagePresence, MessageCommon, OneofFieldMut, OneofFieldRef, OneofSlot,
-    Open, Packed, ProtoBool, ProtoBytes, ProtoEnum, ProtoInt32, ProtoMessage, ProtoString, Record,
-    RecordFields, RepeatedField, SingularField, UnknownFields,
+    BitPacked, Boxed, Closed, DecodeBuf, Expanded, Explicit, FieldCloneIn, FieldDeallocate,
+    FieldPairVisitor, FieldVisitor, FieldVisitorMut, HasField, Implicit, Inline, InlineOrHeap,
+    LegacyRequired, MapField, Message as MessagePresence, MessageCommon, OneofFieldMut,
+    OneofFieldRef, OneofSlot, Open, Packed, ProtoBool, ProtoBytes, ProtoEnum, ProtoInt32,
+    ProtoMessage, ProtoString, Record, RecordFields, RepeatedField, SingularField, UnknownFields,
 };
 use ::unmanaged::{CloneIn, DeallocateIn, DefaultIn};
 

@@ -26,10 +26,10 @@ use ::core::time::Duration;
 use ::criterion::measurement::WallTime;
 use ::criterion::{BenchmarkGroup, BenchmarkId, Criterion, Throughput, black_box, criterion_group};
 use ::protobuf_core::FieldNumber;
-use ::puroro::{DecodeBuf, DecodeError, Message, String as AllocString};
+use ::puroro::{DecodeError, Message, String as AllocString};
 use ::puroro_rt::decode::{next_tag, skip_field_and_save};
 use ::puroro_rt::{
-    EncodeCtx, Explicit, FieldDeallocate, FieldEncode, INLINE_CAP, Inline, InlineOrHeap,
+    DecodeBuf, EncodeCtx, Explicit, FieldDeallocate, FieldEncode, INLINE_CAP, Inline, InlineOrHeap,
     MessageCommon, MessageEncode, MessageMerge, ProtoString, SingularField,
 };
 use ::unmanaged::DefaultIn;

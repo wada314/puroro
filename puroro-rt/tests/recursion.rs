@@ -11,7 +11,8 @@ use ::bitvec::order::Lsb0;
 use ::bytes::Buf;
 use ::bytes::BufMut;
 use ::protobuf_core::FieldNumber;
-use ::puroro::{DecodeBuf, DecodeError, Message, RECURSION_LIMIT};
+use ::puroro::{DecodeError, Message, RECURSION_LIMIT};
+use ::puroro_rt::DecodeBuf;
 use ::puroro_rt::decode::{next_tag, skip_field_and_save};
 use ::puroro_rt::{
     Boxed, EncodeCtx, FieldCloneIn, FieldDeallocate, FieldEncode, Message as MessagePresence,

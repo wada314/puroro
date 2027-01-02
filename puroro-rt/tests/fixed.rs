@@ -6,7 +6,8 @@ use ::bitvec::array::BitArray;
 use ::bitvec::order::Lsb0;
 use ::bytes::{Buf, BufMut};
 use ::protobuf_core::FieldNumber;
-use ::puroro::{DecodeBuf, DecodeError, Message};
+use ::puroro::{DecodeError, Message};
+use ::puroro_rt::DecodeBuf;
 use ::puroro_rt::decode::{next_tag, skip_field_and_save};
 use ::puroro_rt::{
     EncodeCtx, Expanded, Explicit, FieldDeallocate, FieldEncode, MessageCommon, MessageEncode,

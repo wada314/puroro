@@ -6,9 +6,10 @@
 
 use ::bytes::Buf;
 use ::protobuf_core::FieldNumber;
-use ::puroro::{DecodeBuf, DecodeError, ScopedBuf};
+use ::puroro::DecodeError;
 
 use crate::decode::{SliceCursor, contiguous_remaining};
+use crate::{DecodeBuf, ScopedBuf};
 
 /// Wire merge for a message body (depth-aware nested decode).
 ///

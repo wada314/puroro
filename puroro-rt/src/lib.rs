@@ -21,6 +21,7 @@ mod lazy;
 pub mod message_encode;
 pub mod message_merge;
 pub mod message_record;
+pub mod scoped_buf;
 pub(crate) mod unknown_fields;
 
 pub use ::protobuf_core::{Field, FieldNumber, Varint};
@@ -62,3 +63,4 @@ pub use message_encode::{
 };
 pub use message_merge::{MessageMerge, merge_message};
 pub use message_record::{Record, RecordFields};
+pub use scoped_buf::{DecodeBuf, LimitGuard, ScopedBuf};

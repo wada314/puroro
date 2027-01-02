@@ -15,7 +15,6 @@
 
 use ::bytes::Buf;
 use ::protobuf_core::{FieldNumber, MAX_VARINT_BYTES};
-use ::puroro::wire_type;
 use ::puroro::{DecodeError, RECURSION_LIMIT, WireType};
 
 /// Byte sizes of one group after its start tag has been consumed.
@@ -199,7 +198,7 @@ fn split_tag(raw: u64) -> Result<(u32, WireType), DecodeError> {
     }
     let raw = raw as u32;
     let number = FieldNumber::try_new(raw >> 3).map_err(|_| DecodeError::InvalidTag)?;
-    let wire = wire_type::from_raw((raw & 0b111) as u8)?;
+    let wire = super::wire_type_from_raw((raw & 0b111) as u8)?;
     Ok((number.as_u32(), wire))
 }
 

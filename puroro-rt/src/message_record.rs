@@ -10,8 +10,9 @@ use ::core::fmt::{self, Debug};
 use ::core::mem;
 use ::core::ops::ControlFlow;
 use ::protobuf_core::FieldNumber;
-use ::puroro::{DecodeBuf, DecodeError, Message, RECURSION_LIMIT, WireType};
+use ::puroro::{DecodeError, Message, RECURSION_LIMIT, WireType};
 
+use crate::DecodeBuf;
 use crate::decode::{next_tag, skip_field_and_save_in};
 use crate::fields::shared::{
     BitStorage, CloneBound, DeallocateBound, DebugStructVisitor, EncodeRawVisitor,
@@ -543,7 +544,7 @@ macro_rules! forward_record {
             for $name<A>
         {
             #[inline]
-            fn merge_from_with_depth<In: ::puroro::DecodeBuf>(
+            fn merge_from_with_depth<In: $crate::DecodeBuf>(
                 &mut self,
                 buf: &mut In,
                 depth: usize,
