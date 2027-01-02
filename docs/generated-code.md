@@ -94,31 +94,34 @@ pub struct Name<A: ::allocator_api2::alloc::Allocator + Clone = ::allocator_api2
 
 Generated messages do **not** emit `has_*` methods. Check presence with `Option::is_some()` / `Option::is_none()`, [`Optional::is_some()` / `Optional::is_none()`](https://docs.rs/puroro/latest/puroro/optional/struct.Optional.html), or [`OneofView::case()`](https://docs.rs/puroro/latest/puroro/oneof/trait.OneofView.html).
 
-**Explicit-presence fields**—editions fields by default, proto3 `optional`, and proto2 `optional` or `required` (`LEGACY_REQUIRED`)—and `oneof` non-message variants return `Option<T>` whenever their effective default equals `T::default()`, including redundant defaults such as `[default = 0]`, `false`, `""`, `+0.0`, or an alias of the first enumerator. They return [`Optional<T, impl HasDefault<T> + use<…>>`](https://docs.rs/puroro/latest/puroro/optional/struct.Optional.html) only when `[default = …]` differs from `T::default()`. **Implicit-presence fields**—proto3 singular non-`optional` scalars, strings, bytes, and open enums, as well as editions fields with `features.field_presence = IMPLICIT`—return bare `T` and reject `[default = …]` at codegen time. `Optional` provides `is_some()`, `is_none()`, and `unwrap_or_default()` to match `Option`; `get()` exists only on `Optional` so callers relying specifically on a custom default fail to compile if `[default = …]` is removed.
+**Explicit-presence fields**—editions singular fields by default (including required fields configured with `features.field_presence = LEGACY_REQUIRED`), proto3 `optional` fields, and proto2 `optional` and `required` fields—as well as `oneof` non-message variants return `Option<T>` whenever their effective default equals `T::default()`, including redundant defaults such as `[default = 0]`, `false`, `""`, `+0.0`, or an alias of the first enumerator. They return [`Optional<T, impl HasDefault<T> + use<…>>`](https://docs.rs/puroro/latest/puroro/optional/struct.Optional.html) only when `[default = …]` differs from `T::default()`. `Optional` provides `is_some()`, `is_none()`, and `unwrap_or_default()` to match `Option`; `get()` exists only on `Optional` so callers relying specifically on a custom default fail to compile if `[default = …]` is removed.
 
-In the table below, `Vec<T, A>` refers to `::allocator_api2::vec::Vec<T, A>`. Singular `string` and `bytes` fields use inline small-string optimization (SSO) by default, storing short values inside the message struct before allocating from `A`, unless pinned to heap storage with `STRING_LAYOUT_HEAP` or `BYTES_LAYOUT_HEAP`. Singular length-delimited message fields parse eagerly by default, or use `Lazy<Child<A>>` when configured with `CHILD_PARSE_LAZY`. See [Custom `.proto` options](#custom-proto-options-purorooptionsproto) for these options.
+**Implicit-presence fields**—proto3 singular non-`optional` scalars, strings, bytes, and open enums, as well as editions fields with `features.field_presence = IMPLICIT`—return bare `T` and reject `[default = …]` at codegen time.
+
+In the table below, `Vec<T, A>` refers to `::allocator_api2::vec::Vec<T, A>`. Singular `string` and `bytes` fields use inline small-string optimization (SSO) by default, storing short values inside the message struct before allocating from `A`, unless pinned to heap storage with `(puroro.string_layout) = STRING_LAYOUT_HEAP` or `(puroro.bytes_layout) = BYTES_LAYOUT_HEAP`. Singular length-delimited message fields parse eagerly by default, or use `Lazy<Child<A>>` when configured with `(puroro.child_parse) = CHILD_PARSE_LAZY`. See [Custom `.proto` options](#custom-proto-options-purorooptionsproto) for these options.
 
 | Field kind | Getter | Mutator | Clear / Set |
 |---|---|---|---|
-| Implicit-presence scalar or open enum | `field(&self) -> T` | `field_mut(&mut self) -> impl DerefMut<Target = T> + '_` | `clear_field(&mut self)` |
-| Explicit-presence or `LEGACY_REQUIRED` scalar or enum, default equals `T::default()` | `field(&self) -> Option<T>` | `field_mut(&mut self) -> impl DerefMut<Target = T> + '_` | `clear_field(&mut self)` |
-| Explicit-presence or `LEGACY_REQUIRED` scalar or enum, custom `[default = …]` | `field(&self) -> Optional<T, impl HasDefault<T> + use<A>>` | `field_mut(&mut self) -> impl DerefMut<Target = T> + '_` | `clear_field(&mut self)` |
-| Singular `string` with `utf8_validation = VERIFY` or proto2 `proto2_utf8=verify` | `&str` if implicit; `Option<&str>` if explicit or `LEGACY_REQUIRED` with default `""`; `Optional<&'a str, impl HasDefault<&'a str> + use<'a, A>>` with non-empty `[default = …]` | `impl StringMut<A> + '_` by default; `impl DerefMut<Target = puroro::String<A>> + '_` with `STRING_LAYOUT_HEAP` | `clear_field(&mut self)` |
-| Singular `bytes`, or `string` with `utf8_validation = NONE` (the proto2 default) | `&[u8]` if implicit; `Option<&[u8]>` if explicit or `LEGACY_REQUIRED` with default `&[]`; `Optional<&'a [u8], impl HasDefault<&'a [u8]> + use<'a, A>>` with non-empty `[default = …]` | `impl BytesMut<A> + '_` by default; `impl DerefMut<Target = Vec<u8, A>> + '_` with `BYTES_LAYOUT_HEAP` or `STRING_LAYOUT_HEAP` | `clear_field(&mut self)` |
-| Singular nested message, eager | `field(&self) -> Option<&Child<A>>` | `field_mut(&mut self) -> &mut Child<A>` | `set_field(&mut self, src: Child<A>)`, `clear_field(&mut self)` |
-| Singular nested message, `CHILD_PARSE_LAZY` | `field(&self) -> Option<&Lazy<Child<A>>>` | `field_mut(&mut self) -> &mut Lazy<Child<A>>` | `set_field(&mut self, src: Child<A>)`, `clear_field(&mut self)` |
+| Singular scalar or open enum (implicit presence) | `field(&self) -> T` | `field_mut(&mut self) -> impl DerefMut<Target = T> + '_` | `clear_field(&mut self)` |
+| Singular scalar or enum (explicit presence, effective default == `T::default()`) | `field(&self) -> Option<T>` | `field_mut(&mut self) -> impl DerefMut<Target = T> + '_` | `clear_field(&mut self)` |
+| Singular scalar or enum (explicit presence, custom `[default = …]` != `T::default()`) | `field(&self) -> Optional<T, impl HasDefault<T> + use<A>>` | `field_mut(&mut self) -> impl DerefMut<Target = T> + '_` | `clear_field(&mut self)` |
+| Singular `string` (`features.utf8_validation = VERIFY`, or proto2 with `proto2_utf8=verify`) | `&str` (implicit presence); `Option<&str>` (explicit presence, default `""`); `Optional<&'a str, impl HasDefault<&'a str> + use<'a, A>>` (explicit presence, non-empty `[default = …]`) | `impl StringMut<A> + '_` (default SSO); `impl DerefMut<Target = puroro::String<A>> + '_` (`(puroro.string_layout) = STRING_LAYOUT_HEAP`) | `clear_field(&mut self)` |
+| Singular `bytes`, or singular `string` (`features.utf8_validation = NONE`, the proto2 default) | `&[u8]` (implicit presence); `Option<&[u8]>` (explicit presence, default `&[]`); `Optional<&'a [u8], impl HasDefault<&'a [u8]> + use<'a, A>>` (explicit presence, non-empty `[default = …]`) | `impl BytesMut<A> + '_` (default SSO); `impl DerefMut<Target = Vec<u8, A>> + '_` (`(puroro.bytes_layout) = BYTES_LAYOUT_HEAP` or `(puroro.string_layout) = STRING_LAYOUT_HEAP`) | `clear_field(&mut self)` |
+| Singular nested message (eager, the default) | `field(&self) -> Option<&Child<A>>` | `field_mut(&mut self) -> &mut Child<A>` | `set_field(&mut self, src: Child<A>)`, `clear_field(&mut self)` |
+| Singular nested message (lazy: `(puroro.child_parse) = CHILD_PARSE_LAZY`) | `field(&self) -> Option<&Lazy<Child<A>>>` | `field_mut(&mut self) -> &mut Lazy<Child<A>>` | `set_field(&mut self, src: Child<A>)`, `clear_field(&mut self)` |
 | Repeated scalar, enum, or message | `field(&self) -> &[T]` | `field_mut(&mut self) -> impl DerefMut<Target = Vec<T, A>> + '_` | `clear_field(&mut self)` |
-| Repeated `string` with `VERIFY`, or `bytes` / unchecked `string` | `&[impl Deref<Target = str>]` / `&[impl Deref<Target = [u8]>]` | `impl RepeatedStringMut<A> + '_` / `impl RepeatedBytesMut<A> + '_` | `clear_field(&mut self)` |
-| Map `map<K, V>` | `field(&self) -> impl MapRef<KView, VView> + '_` | `field_mut(&mut self) -> impl MapMut<KView, VView, MutTarget = VMut> + '_` | `clear_field(&mut self)` |
-| Oneof group | `group(&self) -> impl OneofView<Case = companion::GroupCase, Ref = companion::Group<...>> + '_` | `group_mut(&mut self) -> impl OneofViewMut<Case = companion::GroupCase> + '_` | `clear_group(&mut self)` |
-| Oneof value variant | `Option<T>` if default equals `T::default()`; `Optional<T, impl HasDefault<T> + use<…>>` with custom `[default = …]` | `variant_mut(&mut self)` switches active variant; same mutator shape as singular | `clear_group(&mut self)` |
-| Oneof message variant | `variant(&self) -> Option<&Child<A>>` | `variant_mut(&mut self) -> &mut Child<A>` switches active variant | `clear_group(&mut self)` |
+| Repeated `string` (`features.utf8_validation = VERIFY`, or proto2 with `proto2_utf8=verify`) | `field(&self) -> &[impl Deref<Target = str>]` | `field_mut(&mut self) -> impl RepeatedStringMut<A> + '_` | `clear_field(&mut self)` |
+| Repeated `bytes`, or repeated `string` (`features.utf8_validation = NONE`, the proto2 default) | `field(&self) -> &[impl Deref<Target = [u8]>]` | `field_mut(&mut self) -> impl RepeatedBytesMut<A> + '_` | `clear_field(&mut self)` |
+| Map (`map<K, V>`) | `field(&self) -> impl MapRef<KView, VView> + '_` | `field_mut(&mut self) -> impl MapMut<KView, VView, MutTarget = VMut> + '_` | `clear_field(&mut self)` |
+| Oneof group (`oneof <oneof> { … }`) | `<oneof>(&self) -> impl OneofView<Case = companion::<Oneof>Case, Ref = companion::<Oneof><...>> + '_` | `<oneof>_mut(&mut self) -> impl OneofViewMut<Case = companion::<Oneof>Case> + '_` | `clear_<oneof>(&mut self)` |
+| Oneof value variant (scalar, enum, `string`, or `bytes`) | `Option<T>` (effective default == `T::default()`); `Optional<T, impl HasDefault<T> + use<…>>` (custom `[default = …]` != `T::default()`) | `variant_mut(&mut self)` (switches active variant; same mutator shape as singular) | `clear_<oneof>(&mut self)` |
+| Oneof message variant | `variant(&self) -> Option<&Child<A>>` | `variant_mut(&mut self) -> &mut Child<A>` (switches active variant) | `clear_<oneof>(&mut self)` |
 
 Notes on generated accessors:
 
 - Calling `field_mut()` on an unset singular nested message field, whether eager or `Lazy`, initializes it to its empty default value and marks the field present.
-- Proto2 `group` fields and editions `DELIMITED` message fields expose the same Rust accessors as length-delimited message fields. They differ only in wire framing and do not support `CHILD_PARSE_LAZY`.
-- Generated `oneof` `group_mut()` methods leave `OneofViewMut::Mut` opaque, so callers cannot match on `as_mut()`. Use per-variant `variant_mut()` methods to initialize or switch variants, and `clear_<group>()` to clear the group. Oneof message variants do not emit `set_<variant>()`.
+- Proto2 `group` fields and editions message fields with `features.message_encoding = DELIMITED` expose the same Rust accessors as length-delimited message fields. They differ only in wire framing and do not support lazy parsing.
+- For a oneof declaration `oneof <oneof> { … }`, `<oneof>().as_ref()` returns `Option<companion::<Oneof><…>>` so you can match on the active variant by shared reference. By contrast, `<oneof>_mut()` returns `impl OneofViewMut<Case = companion::<Oneof>Case>` without binding `OneofViewMut::Mut` to a concrete enum, so you cannot match on `<oneof>_mut().as_mut()`—use `<oneof>_mut()` only for group-level operations such as `case()` or `clear()`. To initialize, switch, or mutate a variant, call its per-variant `<variant>_mut()` method on the message; to clear the active variant, call `clear_<oneof>()`. Oneof message variants do not emit `set_<variant>()`.
 - Map key and value view types use unsized views such as `str` and `[u8]` for strings and bytes, and concrete types for scalars, enums, and messages. For `string` and `bytes` map values, `MutTarget` is `puroro::String<A>` and `Vec<u8, A>`.
 
 Links to the runtime trait docs: [`Optional`](https://docs.rs/puroro/latest/puroro/optional/struct.Optional.html), [`HasDefault`](https://docs.rs/puroro/latest/puroro/optional/trait.HasDefault.html), [`StringMut`](https://docs.rs/puroro/latest/puroro/trait.StringMut.html), [`BytesMut`](https://docs.rs/puroro/latest/puroro/trait.BytesMut.html), [`RepeatedStringMut`](https://docs.rs/puroro/latest/puroro/repeated/trait.RepeatedStringMut.html), [`RepeatedBytesMut`](https://docs.rs/puroro/latest/puroro/repeated/trait.RepeatedBytesMut.html), [`MapRef`](https://docs.rs/puroro/latest/puroro/map/trait.MapRef.html), [`MapMut`](https://docs.rs/puroro/latest/puroro/map/trait.MapMut.html), [`OneofView`](https://docs.rs/puroro/latest/puroro/oneof/trait.OneofView.html), [`OneofViewMut`](https://docs.rs/puroro/latest/puroro/oneof/trait.OneofViewMut.html), [`Lazy`](https://docs.rs/puroro/latest/puroro/lazy/struct.Lazy.html), and [`DecodeError`](https://docs.rs/puroro/latest/puroro/error/enum.DecodeError.html).
@@ -136,6 +139,24 @@ Links to the runtime trait docs: [`Optional`](https://docs.rs/puroro/latest/puro
 | `double` | `f64` | I64 |
 
 ### Example usage
+
+Given the following `.proto` schema compiled into crate `my_crate`:
+
+```text
+edition = "2023";
+
+package example;
+
+message Task {
+  string title = 1;
+  int32 max_retries = 2 [default = 3];
+  repeated string labels = 3;
+  map<string, int32> attributes = 4;
+  oneof notification {
+    string email_address = 5;
+  }
+}
+```
 
 ```rust,ignore
 use my_crate::puroro::{MapMut, MapRef, OneofView, RepeatedStringMut, StringMut};
@@ -171,8 +192,8 @@ if let Some(Notification::EmailAddress(addr)) = task.notification().as_ref() {
 ## Enums
 
 - **Default newtype representation** — `#[repr(transparent)] pub struct Name(i32)` with associated `pub const` values for each enumerator. `Default` returns the first defined enumerator; for open enums, Protocol Buffers requires that first value to have wire number `0`.
-- **Open enums** — the default in proto3 and editions, `enum_type = OPEN`. Construct from any `i32` via `From<i32>`. Converting back via `TryFrom<Name> for i32` with `Error = i32` returns `Ok(n)` when `n` matches a declared enumerator, and `Err(n)` carrying the raw `i32` when `n` is unrecognized. Unrecognized wire values are preserved in the field.
-- **Closed enums** — the default in proto2, `enum_type = CLOSED`. Construct fallibly via `TryFrom<i32>` with `Error = i32`, which returns `Err(n)` for unknown numbers, and convert back infallibly via `From<Name> for i32`. Unrecognized wire values are diverted into the message's unknown-field set on decode.
+- **Open enums** — the default in proto3 and editions, `features.enum_type = OPEN`. Construct from any `i32` via `From<i32>`. Converting back via `TryFrom<Name> for i32` with `Error = i32` returns `Ok(n)` when `n` matches a declared enumerator, and `Err(n)` carrying the raw `i32` when `n` is unrecognized. Unrecognized wire values are preserved in the field.
+- **Closed enums** — the default in proto2, `features.enum_type = CLOSED`. Construct fallibly via `TryFrom<i32>` with `Error = i32`, which returns `Err(n)` for unknown numbers, and convert back infallibly via `From<Name> for i32`. Unrecognized wire values are diverted into the message's unknown-field set on decode.
 - **Native Rust `enum` opt-in** — setting `option (puroro.enum_repr) = ENUM_REPR_RUST_ENUM;` emits a Rust `enum` with `UPPER_SNAKE_CASE` variants so you can match exhaustively. Open enums add an `_Unknown(i32)` variant; closed enums contain only the declared variants. Enums where multiple enumerators share the same wire number—that is, `allow_alias = true` with duplicate numbers—are rejected when `ENUM_REPR_RUST_ENUM` is set.
 
 ## Custom `.proto` options (`puroro/options.proto`)

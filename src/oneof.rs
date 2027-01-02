@@ -2,9 +2,9 @@
 
 /// Shared view of a oneof group.
 ///
-/// Returned by a generated oneof group getter such as `msg.target()` even when
-/// no variant is currently active. [`Ref`](Self::Ref) borrows from this view
-/// with the lifetime of the parent message borrow.
+/// Returned by a generated `<oneof>()` group getter even when no variant is
+/// currently active. [`Ref`](Self::Ref) borrows from this view with the
+/// lifetime of the parent message borrow.
 pub trait OneofView {
     /// Payload-less discriminant of the active variant.
     type Case;
@@ -19,16 +19,17 @@ pub trait OneofView {
     fn as_ref(&self) -> Option<Self::Ref>;
 }
 
-/// Mutable view of a oneof group, returned by a generated oneof group mutator
-/// such as `msg.target_mut()` even when no variant is currently active.
+/// Mutable view of a oneof group, returned by a generated `<oneof>_mut()` group
+/// mutator even when no variant is currently active.
 ///
-/// Prefer per-variant `_mut` accessors on the message when switching or
-/// initializing a variant. [`as_mut`](Self::as_mut) only projects the
+/// Prefer per-variant `<variant>_mut()` accessors on the message when switching
+/// or initializing a variant. [`as_mut`](Self::as_mut) only projects the
 /// *currently* active variant without switching; [`clear`](Self::clear) drops
-/// it. Generated `group_mut()` methods leave [`Mut`](Self::Mut) opaque as
-/// `impl OneofViewMut<Case = …>`, so callers of generated messages cannot match
-/// on `as_mut()` and should use per-variant `*_mut()` methods to mutate a
-/// variant.
+/// it. Generated `<oneof>_mut()` methods return
+/// `impl OneofViewMut<Case = …>` without binding [`Mut`](Self::Mut) to a
+/// concrete enum, so callers of generated messages cannot match on `as_mut()`;
+/// call per-variant `<variant>_mut()` methods on the message to initialize,
+/// switch, or mutate a variant.
 pub trait OneofViewMut {
     /// Payload-less discriminant of the active variant.
     type Case;
@@ -57,9 +58,11 @@ pub trait OneofViewMut {
     ///
     /// Consumes `self` so the mutable borrow of the parent message can be
     /// projected into the returned variant mutator. Returns `None` when no
-    /// variant is active. Generated `group_mut()` methods leave [`Mut`](Self::Mut)
-    /// opaque; use per-variant `*_mut()` methods on the message to mutate a
-    /// variant.
+    /// variant is active. Generated `<oneof>_mut()` methods return
+    /// `impl OneofViewMut<Case = …>` without binding [`Mut`](Self::Mut) to a
+    /// concrete enum, so callers of generated messages cannot match on
+    /// `as_mut()`; call per-variant `<variant>_mut()` methods on the message to
+    /// initialize, switch, or mutate a variant.
     #[allow(clippy::wrong_self_convention)]
     fn as_mut(self) -> Option<Self::Mut>;
 

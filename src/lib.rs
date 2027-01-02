@@ -13,17 +13,20 @@
 //! traits and types through `<generated_crate>::puroro` and does not need to
 //! depend on `puroro` or `puroro-rt` directly.
 //!
-//! Generated messages expose `.proto` fields as inherent methods such as
-//! `title()`, `title_mut()`, and `clear_title()`, and do not emit `has_*`
-//! methods. Fields that track explicit presence—editions fields by default,
-//! proto3 `optional`, and proto2 `optional` or `required`—and `oneof`
-//! non-message variants return `Option<T>` when their effective protobuf
-//! default equals `T::default()`, or [`Optional`] when a custom `[default = …]`
-//! differs from `T::default()`. Implicit-presence fields—such as proto3
-//! singular scalars, strings, bytes, and open enums—return bare `T`. Codec and
-//! validation helpers stay on [`Message`] so proto field names do not collide;
-//! call them with fully qualified syntax when needed, such as
-//! `Message::validate(&msg)`.
+//! Generated messages expose `.proto` fields as inherent methods—for example,
+//! `title()`, `title_mut()`, and `clear_title()` for a field named `title`.
+//! Fields that track explicit presence—editions fields by default, proto3
+//! `optional`, and proto2 `optional` or `required`—and `oneof` non-message
+//! variants return `Option<T>` when their effective protobuf default equals
+//! `T::default()`, or [`Optional`] when a custom `[default = …]` differs from
+//! `T::default()`; singular message fields return `Option<&M>` (or
+//! `Option<&Lazy<M>>`). Implicit-presence fields—such as proto3 singular
+//! scalars, strings, bytes, and open enums—return bare `T`. Generated messages
+//! do not emit `has_*` methods; check presence with `.is_some()` or
+//! `.is_none()` on the `Option` or [`Optional`] returned by the field getter,
+//! or with [`OneofView::case`] on a `oneof` group. Codec and validation
+//! helpers stay on [`Message`] so proto field names do not collide; call them
+//! with fully qualified syntax when needed, such as `Message::validate(&msg)`.
 //!
 //! See [`generated_code`] for the complete mapping from `.proto` schemas to
 //! generated Rust types, methods, constants, and custom options, or browse
@@ -63,7 +66,7 @@
 //! # Example
 //!
 //! ```ignore
-//! // Assuming `my_proto` was generated from a schema defining `package example; message Task`
+//! // Assuming `my_proto` was generated from `package example; message Task { string title = 1; }`
 //! // and `bytes: Vec<u8>` holds an encoded `Task`:
 //! use my_proto::example::Task;
 //! use my_proto::puroro::{Message, StringMut};

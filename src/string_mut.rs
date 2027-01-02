@@ -4,7 +4,7 @@ use ::allocator_api2::alloc::Allocator;
 use ::core::ops::Deref;
 use ::unmanaged::String as AllocString;
 
-/// Mutator API for a singular `string` field, such as `title_mut()`.
+/// Mutator API for a singular `string` field, returned by generated `<field>_mut()` accessors.
 ///
 /// Default singular `string` `_mut()` accessors return an implementation of
 /// this trait that stores short values inline and promotes longer values to

@@ -4,7 +4,7 @@ use ::allocator_api2::alloc::Allocator;
 use ::allocator_api2::vec::Vec as AllocVec;
 use ::core::ops::Deref;
 
-/// Mutator API for a singular `bytes` field, such as `payload_mut()`.
+/// Mutator API for a singular `bytes` field, returned by generated `<field>_mut()` accessors.
 ///
 /// Default singular `bytes` `_mut()` accessors return an implementation of
 /// this trait that stores short values inline and promotes longer values to

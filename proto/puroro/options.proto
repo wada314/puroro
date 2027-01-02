@@ -71,10 +71,12 @@ enum UnknownFieldsPolicy {
 // layouts work; when `message_layout` is unspecified, lazy fields default to
 // boxed so unset slots stay pointer-sized.
 //
-// Codegen rejects `CHILD_PARSE_LAZY`—whether explicit or inherited—on `oneof`,
-// `repeated`, `map` message values, and `DELIMITED` or group fields unless
-// overridden to `CHILD_PARSE_EAGER`. Explicit `CHILD_PARSE_LAZY` on non-message
-// fields is also rejected.
+// Due to current implementation limitations, codegen rejects `CHILD_PARSE_LAZY`
+// (whether explicit or inherited) on `oneof` variants, `repeated` message
+// fields, `map` message values, proto2 `group` fields, and editions
+// `features.message_encoding = DELIMITED` fields unless overridden to
+// `CHILD_PARSE_EAGER`. Explicit `CHILD_PARSE_LAZY` on non-message fields is
+// always rejected.
 //
 // On a message, this option sets the default for fields declared directly on
 // that message. It does not affect other messages embedding that type. A field

@@ -52,7 +52,8 @@ pub trait Message: Sized {
 
     /// Absolute protobuf type name without a leading `.`.
     ///
-    /// Examples: `example.Task`, `example.Task.Inner`, or `Task` when the file
+    /// For example, `"example.Task"` for `message Task` in `package example`,
+    /// `"example.Task.Inner"` for a nested message, or `"Task"` when the file
     /// has no `package`. Matches the name used in `type.googleapis.com/…` URLs.
     const FULL_NAME: &'static str;
 

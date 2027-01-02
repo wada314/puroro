@@ -22,8 +22,8 @@ This repository develops **puroro**, an experimental Protocol Buffers runtime an
 
 - **Experimental / pre-1.0.** Public APIs may change across minor releases.
 - **Rust & toolchain.** `puroro`, `puroro-rt`, `protoc-gen-puroro`, and generated crates target Rust Edition 2024 with no `#![feature]` flags and compile on stable Rust 1.88 or newer. Only developing inside this repository requires nightly Rust.
-- **Implemented.** Proto2, proto3, and editions 2023 and 2024 wire encoding and decoding: scalars, strings and bytes, open and closed enums, packed and unpacked repeated fields, maps, nested messages, groups and `DELIMITED` messages, oneofs, unknown-field preservation, deferred parsing for singular length-delimited message fields, message type names, optional embedded `FileDescriptorSet` bytes, and gRPC stub generation for `tonic` and `puroro-rpc`.
-- **Not yet implemented.** Proto2 extensions, runtime reflection and dynamic messages, deferred parsing inside `oneof`, `repeated`, `map`, or `DELIMITED` fields, and crates.io releases for `puroro-rpc` and `puroro-types`. See [Future work](#future-work).
+- **Implemented.** Proto2, proto3, and editions 2023 and 2024 wire encoding and decoding: scalars, strings and bytes, open and closed enums, packed and unpacked repeated fields, maps, nested messages, proto2 groups and editions `features.message_encoding = DELIMITED` messages, oneofs, unknown-field preservation, deferred parsing for singular length-delimited message fields, message type names, optional embedded `FileDescriptorSet` bytes, and gRPC stub generation for `tonic` and `puroro-rpc`.
+- **Not yet implemented.** Proto2 extensions, runtime reflection and dynamic messages, deferred parsing inside `oneof`, `repeated`, `map`, proto2 `group`, or editions `features.message_encoding = DELIMITED` fields, and crates.io releases for `puroro-rpc` and `puroro-types`. See [Future work](#future-work).
 
 ## Design highlights
 
@@ -126,7 +126,7 @@ let decoded: Shelf = Shelf::decode(&bytes[..]).unwrap();
 assert_eq!(decoded.title().get(), "Shore");
 ```
 
-In the example above, `Shelf::new()` and `Shelf::decode` use the default `Global` allocator; to allocate inside a custom allocator `alloc`, construct with `Shelf::new_in(alloc)` and decode with `Message::merge_from`. `StringMut` has to be in scope to call `set`. Generated messages do not emit `has_title()`. For the full mapping of `.proto` types, fields, enums, oneofs, companion constants, and custom options, see [`docs/generated-code.md`](docs/generated-code.md), which is also published under `puroro::generated_code` on docs.rs, or browse live generated rustdoc in [`puroro-types`](https://wada314.github.io/puroro/puroro_types/index.html).
+In the example above, `Shelf::new()` and `Shelf::decode` use the default `Global` allocator; to allocate inside a custom allocator `alloc`, construct with `Shelf::new_in(alloc)` and decode with `Message::merge_from`. `StringMut` has to be in scope to call `set`. Generated messages do not emit `has_title()`; check presence with `shelf.title().is_some()` or `shelf.title().is_none()` instead. For the full mapping of `.proto` types, fields, enums, oneofs, companion constants, and custom options, see [`docs/generated-code.md`](docs/generated-code.md), which is also published under `puroro::generated_code` on docs.rs, or browse live generated rustdoc in [`puroro-types`](https://wada314.github.io/puroro/puroro_types/index.html).
 
 ## Embedded descriptors
 
@@ -486,7 +486,7 @@ protoc --plugin=protoc-gen-puroro=$PWD/target/debug/protoc-gen-puroro --puroro_o
 Items open for future work, in contrast to the non-goals below:
 
 - Stabilizing and publishing `puroro-rpc` and `puroro-types` to crates.io. Generated `tonic` stubs remain `Global`-only because `tonic` does not support custom allocators; see [gRPC stubs (tonic)](#grpc-stubs-tonic) and [Allocator-aware gRPC with `puroro-rpc`](#allocator-aware-grpc-with-puroro-rpc-experimental).
-- Field-level deferred parsing with `Lazy<M>`, currently supported on singular length-delimited message fields, for `oneof` variants, `repeated` message fields, `map` message values, and `DELIMITED` or group-encoded fields.
+- Field-level deferred parsing with `Lazy<M>`, currently supported on singular length-delimited message fields, for `oneof` variants, `repeated` message fields, `map` message values, proto2 `group` fields, and editions `features.message_encoding = DELIMITED` fields.
 - Richer packing for `Any` on well-known types. `Timestamp` ↔ `SystemTime` and `Duration` ↔ `std::time::Duration` helpers already live in [`puroro-types`](puroro-types/).
 - Full runtime reflection, `DynamicMessage`, and parsed descriptor object graphs. Message type names via `Message::FULL_NAME` are always available, and encoded `FileDescriptorSet` bytes are available through the opt-in `descriptors` feature described in [Embedded descriptors](#embedded-descriptors).
 - Proto2 extensions using `extend`.

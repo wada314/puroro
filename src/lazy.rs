@@ -220,9 +220,10 @@ type LazyPair<M, A> = Pair<M, RawWire<A>, LazyConverter<A>>;
 ///   `(puroro.message_layout) = MESSAGE_LAYOUT_INLINE` layouts work;
 ///   when `message_layout` is unspecified, lazy fields default to boxed so
 ///   unset slots remain pointer-sized.
-/// - `oneof` variants, `repeated` message fields, `map` message values, and
-///   `DELIMITED` / group-encoded fields reject `CHILD_PARSE_LAZY` at codegen
-///   time. When the enclosing message sets
+/// - Due to current implementation limitations, `oneof` variants, `repeated`
+///   message fields, `map` message values, proto2 `group` fields, and editions
+///   `features.message_encoding = DELIMITED` fields reject `CHILD_PARSE_LAZY`
+///   at codegen time. When the enclosing message sets
 ///   `option (puroro.message_child_parse) = CHILD_PARSE_LAZY;`, override those
 ///   fields with `[(puroro.child_parse) = CHILD_PARSE_EAGER]`.
 /// - Non-message fields reject an explicit `CHILD_PARSE_LAZY` option and
