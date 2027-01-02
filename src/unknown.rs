@@ -1,15 +1,13 @@
 //! Unknown field view types for the stable public API.
 //!
-//! Generated messages expose unknown fields as an iterator of [`UnknownField`],
-//! not as a raw wire blob. Internal storage may still be a contiguous partial
-//! protobuf stream; that representation is an implementation detail.
+//! Generated messages expose unknown fields as an iterator of [`UnknownField`].
 
 use crate::WireType;
 
 /// One unknown field occurrence as seen on the wire.
 ///
-/// The same field number may appear more than once (e.g. repeated unknowns or
-/// multiple closed-enum unknowns diverted into the unknown set).
+/// The same field number may appear more than once—for example, repeated
+/// unknowns or multiple closed-enum unknowns diverted into the unknown set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnknownField<'a> {
     number: u32,
@@ -56,13 +54,13 @@ impl<'a> UnknownField<'a> {
 pub enum UnknownPayload<'a> {
     /// Wire type VARINT.
     Varint(u64),
-    /// Wire type I64 (fixed64 / sfixed64 / double bit pattern).
+    /// Wire type I64, holding the raw bit pattern of `fixed64`, `sfixed64`, or `double`.
     Fixed64(u64),
-    /// Wire type LEN — payload bytes only (length prefix not included).
+    /// Wire type LEN, holding only the payload bytes without the length prefix.
     Bytes(&'a [u8]),
-    /// Wire type I32 (fixed32 / sfixed32 / float bit pattern).
+    /// Wire type I32, holding the raw bit pattern of `fixed32`, `sfixed32`, or `float`.
     Fixed32(u32),
-    /// Interior of a group (start tag and matching end tag not included).
+    /// Interior bytes of a group, excluding the start and matching end tags.
     Group(&'a [u8]),
 }
 

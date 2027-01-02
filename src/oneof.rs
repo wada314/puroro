@@ -2,9 +2,9 @@
 
 /// Shared view of a oneof group.
 ///
-/// Returned by a generated oneof group getter (such as `msg.target()`) even
-/// when no variant is currently active. [`Ref`](Self::Ref) borrows from this
-/// view with the lifetime of the parent message borrow.
+/// Returned by a generated oneof group getter such as `msg.target()` even when
+/// no variant is currently active. [`Ref`](Self::Ref) borrows from this view
+/// with the lifetime of the parent message borrow.
 pub trait OneofView {
     /// Payload-less discriminant of the active variant.
     type Case;
@@ -12,7 +12,7 @@ pub trait OneofView {
     /// Projected read view of the active variant.
     type Ref;
 
-    /// Which variant is set (`None` when the group is unset).
+    /// Active variant discriminant, or `None` when the group is unset.
     fn case(&self) -> Option<Self::Case>;
 
     /// Projected read view of the active variant, if any.
@@ -20,20 +20,20 @@ pub trait OneofView {
 }
 
 /// Mutable view of a oneof group, returned by a generated oneof group mutator
-/// (such as `msg.target_mut()`) even when no variant is currently active.
+/// such as `msg.target_mut()` even when no variant is currently active.
 ///
 /// Prefer per-variant `_mut` accessors on the message when switching or
 /// initializing a variant. [`as_mut`](Self::as_mut) only projects the
-/// *currently* active variant (no switch); [`clear`](Self::clear) drops it.
-/// Generated `group_mut()` methods leave [`Mut`](Self::Mut) opaque
-/// (`impl OneofViewMut<Case = …>`), so callers of generated messages cannot
-/// match on `as_mut()` and should use per-variant `*_mut()` methods to mutate
-/// a variant.
+/// *currently* active variant without switching; [`clear`](Self::clear) drops
+/// it. Generated `group_mut()` methods leave [`Mut`](Self::Mut) opaque as
+/// `impl OneofViewMut<Case = …>`, so callers of generated messages cannot match
+/// on `as_mut()` and should use per-variant `*_mut()` methods to mutate a
+/// variant.
 pub trait OneofViewMut {
     /// Payload-less discriminant of the active variant.
     type Case;
 
-    /// Projected read view from a shared reborrow ([`as_view`](Self::as_view)).
+    /// Projected read view from a shared reborrow via [`as_view`](Self::as_view).
     type Ref<'a>
     where
         Self: 'a;
@@ -49,10 +49,11 @@ pub trait OneofViewMut {
     /// Reborrow as a shared view.
     fn as_view(&self) -> Self::Shared<'_>;
 
-    /// Which variant is set (`None` when the group is unset).
+    /// Active variant discriminant, or `None` when the group is unset.
     fn case(&self) -> Option<Self::Case>;
 
-    /// Projected mutable view of the *currently active* variant (no switch).
+    /// Projected mutable view of the *currently active* variant, without
+    /// switching variants.
     ///
     /// Consumes `self` so the mutable borrow of the parent message can be
     /// projected into the returned variant mutator. Returns `None` when no

@@ -4,20 +4,19 @@ use ::allocator_api2::alloc::Allocator;
 use ::allocator_api2::vec::Vec as AllocVec;
 use ::core::ops::Deref;
 
-/// Mutator API for a singular `bytes` field (`payload_mut()`, …).
+/// Mutator API for a singular `bytes` field, such as `payload_mut()`.
 ///
-/// Generated accessors return a concrete mutator that implements this trait.
-/// Short values may be stored inline. Bytes past the current length in that
-/// slot are uninitialized and are not part of the dereferenced `[u8]`.
-/// Methods promote to the heap when the result no longer fits.
+/// Default singular `bytes` `_mut()` accessors return an implementation of
+/// this trait that stores short values inline and promotes longer values to
+/// allocator `A`.
 pub trait BytesMut<A: Allocator>: Deref<Target = [u8]> {
     /// Replaces the contents by copying from `bytes`.
     fn set(&mut self, bytes: &[u8]);
 
     /// Replaces the contents by taking ownership of `v`.
     ///
-    /// Long values keep `v`'s heap buffer; short values may be stored inline
-    /// (in which case `v`'s buffer is released).
+    /// Long values keep `v`'s heap buffer; short values may be stored inline,
+    /// releasing `v`'s buffer.
     fn set_vec(&mut self, v: AllocVec<u8, A>);
 
     /// Clears to empty bytes.

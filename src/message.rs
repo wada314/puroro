@@ -22,26 +22,28 @@ pub const RECURSION_LIMIT: usize = 100;
 /// proto field names do not collide with these helpers. If a proto field is
 /// named `validate`, `unknown_fields`, `encode_to_vec`, etc., the inherent
 /// getter wins method resolution; call the trait method with fully qualified
-/// syntax (such as [`Message::validate`]`(&msg)`).
+/// syntax, such as [`Message::validate`]`(&msg)`.
 ///
 /// [`encode_to_bytes`](Self::encode_to_bytes), [`decode`](Self::decode), and
 /// [`validate`](Self::validate) are provided defaults on top of
 /// [`encode_to_vec`](Self::encode_to_vec) and
 /// [`merge_from`](Self::merge_from). [`validate`](Self::validate) returns
-/// `Ok(())` unless a proto2 `required` (`LEGACY_REQUIRED`) field is missing on
-/// this message or a present nested message (or a present [`Lazy`](crate::Lazy)
-/// child with [`MAY_HAVE_REQUIRED`](Self::MAY_HAVE_REQUIRED) fails to decode).
+/// `Ok(())` unless a required field—proto2 `required` or editions
+/// `features.field_presence = LEGACY_REQUIRED`—is missing on this message or a
+/// present nested message, or a present [`Lazy`](crate::Lazy) child whose
+/// [`MAY_HAVE_REQUIRED`](Self::MAY_HAVE_REQUIRED) is `true` fails to decode.
 ///
 /// Every generated message is generic over one allocator [`Alloc`](Self::Alloc),
-/// defaulting to [`Global`]. Construction and wire merge
-/// ([`new_in`](Self::new_in), [`merge_from`](Self::merge_from)) store
-/// [`Alloc`](Self::Alloc) in the message and clone it for nested allocations;
+/// defaulting to [`Global`]. Construction via [`new_in`](Self::new_in) and wire
+/// merge via [`merge_from`](Self::merge_from) store [`Alloc`](Self::Alloc) in
+/// the message and clone it for nested allocations.
 /// [`unknown_fields`](Self::unknown_fields) never allocates, and
 /// [`validate`](Self::validate) only allocates when it must decode a present
-/// unparsed [`Lazy`](crate::Lazy) child whose `MAY_HAVE_REQUIRED` is `true`. Concrete generated
-/// messages also implement `unmanaged::{CloneIn, DefaultIn, DeallocateIn}` for
-/// allocator-aware cloning, initialization, and teardown, and provide an
-/// inherent `new()` when using [`Global`].
+/// unparsed [`Lazy`](crate::Lazy) child whose `MAY_HAVE_REQUIRED` is `true`.
+/// Concrete generated messages also implement
+/// `unmanaged::{CloneIn, DefaultIn, DeallocateIn}` for allocator-aware cloning,
+/// initialization, and teardown, and provide an inherent `new()` when using
+/// [`Global`].
 ///
 /// [`Global`]: allocator_api2::alloc::Global
 pub trait Message: Sized {
@@ -51,12 +53,12 @@ pub trait Message: Sized {
     /// Absolute protobuf type name without a leading `.`.
     ///
     /// Examples: `example.Task`, `example.Task.Inner`, or `Task` when the file
-    /// has no `package`. Matches the name used in `type.googleapis.com/…` URLs
-    /// (not the descriptor FQN's leading-dot form).
+    /// has no `package`. Matches the name used in `type.googleapis.com/…` URLs.
     const FULL_NAME: &'static str;
 
     /// Whether this message or any transitively nested message reachable from it
-    /// declares a `LEGACY_REQUIRED` (`required`) field.
+    /// declares a required field, meaning proto2 `required` or editions
+    /// `features.field_presence = LEGACY_REQUIRED`.
     ///
     /// Statically computed by `protoc-gen-puroro`. [`Lazy::validate`](crate::Lazy::validate)
     /// uses this flag to skip parsing lazy submessages that cannot contain
@@ -64,9 +66,6 @@ pub trait Message: Sized {
     const MAY_HAVE_REQUIRED: bool = false;
 
     /// Creates an empty message with the given allocator.
-    ///
-    /// Typically forwards to the inherent `new_in`; [`DefaultIn::default_in`](::unmanaged::DefaultIn::default_in)
-    /// should do the same so nested allocations use the same allocator consistently.
     fn new_in(alloc: Self::Alloc) -> Self
     where
         Self::Alloc: Clone;
@@ -80,10 +79,9 @@ pub trait Message: Sized {
     ///
     /// The caller owns the destination buffer and its capacity strategy.
     /// Encoding length-delimited nested messages precomputes their byte lengths
-    /// in a temporary scratch buffer; `encode` allocates that temporary scratch
-    /// buffer (when needed) from [`Global`]. Prefer [`encode_in`](Self::encode_in)
-    /// when encoding should avoid the global heap and use the message's
-    /// allocator instead.
+    /// in a temporary scratch buffer, which `encode` allocates from [`Global`]
+    /// when needed. Prefer [`encode_in`](Self::encode_in) when encoding should
+    /// avoid the global heap and use the message's allocator instead.
     ///
     /// [`Global`]: allocator_api2::alloc::Global
     fn encode<B: BufMut>(&self, buf: &mut B);
@@ -119,13 +117,13 @@ pub trait Message: Sized {
 
     /// Reads fields from `buf` and merges them into `self`.
     ///
-    /// Merge semantics (identical across proto2, proto3, editions):
+    /// Merge semantics are identical across proto2, proto3, and editions:
     /// - Singular scalar: last value seen wins.
     /// - Singular message: recursively merged.
     /// - Repeated: each occurrence appends to the list.
-    /// - Unknown fields: accumulated for round-trip preservation by default
-    ///   (messages opting into `UNKNOWN_FIELDS_DISCARD` or `UNKNOWN_FIELDS_REJECT`
-    ///   drop or reject them instead).
+    /// - Unknown fields: accumulated for round-trip preservation by default.
+    ///   Messages opting into `UNKNOWN_FIELDS_DISCARD` or
+    ///   `UNKNOWN_FIELDS_REJECT` drop or reject them instead.
     fn merge_from<B: Buf>(&mut self, buf: &mut B) -> Result<(), DecodeError>
     where
         Self::Alloc: Clone;
@@ -160,15 +158,17 @@ pub trait Message: Sized {
 
     // -- infrastructure -----------------------------------------------------
 
-    /// Iterates preserved unknown fields (and closed-enum unknowns diverted
-    /// into the unknown set).
+    /// Iterates preserved unknown fields, including closed-enum unknowns
+    /// diverted into the unknown set.
     fn unknown_fields(&self) -> impl Iterator<Item = UnknownField<'_>> + '_;
 
-    /// Checks `LEGACY_REQUIRED` fields across this message and present nested messages.
+    /// Checks required fields across this message and present nested messages.
     ///
-    /// The default is [`Ok`]. A message whose [`MAY_HAVE_REQUIRED`](Self::MAY_HAVE_REQUIRED)
-    /// is `true` checks its own required fields and recursively validates present
-    /// child messages (skipping lazy children whose own `MAY_HAVE_REQUIRED` is `false`).
+    /// The default returns `Ok(())`. A message whose
+    /// [`MAY_HAVE_REQUIRED`](Self::MAY_HAVE_REQUIRED) is `true` checks its own
+    /// required fields and recursively validates present child messages. Lazy
+    /// children whose own `MAY_HAVE_REQUIRED` is `false` are skipped without
+    /// decoding.
     fn validate(&self) -> Result<(), DecodeError> {
         Ok(())
     }

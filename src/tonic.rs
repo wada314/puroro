@@ -6,26 +6,28 @@
 //!
 //! # Using gRPC with generated stubs
 //!
-//! `protoc-gen-puroro` (built with `--features tonic`) emits tonic
-//! client/server modules when the `.proto` has `service` / `rpc`. Enable the
-//! generated crate's `tonic` feature, implement the service trait, then serve
-//! or connect with `tonic`.
+//! `protoc-gen-puroro`, when built with `--features tonic`, emits tonic client
+//! and server modules for `.proto` files that declare `service` or `rpc`.
+//! Enable the generated crate's `tonic` feature, implement the service trait,
+//! then serve or connect with `tonic`.
 //!
 //! Custom allocators are not supported on that path: tonic constructs the codec
-//! via [`Default`] (so decode uses [`allocator_api2::alloc::Global`]) and
-//! [`Codec`] requires `Encode` / `Decode: Send + 'static`. Use the experimental
-//! `puroro-rpc` crate for allocator-aware gRPC (including `&Bump`) — see
+//! via [`Default`], so decode uses [`allocator_api2::alloc::Global`], and
+//! [`Codec`] requires `Encode` and `Decode` to be `Send + 'static`. Use the
+//! experimental `puroro-rpc` crate for allocator-aware gRPC including `&Bump`
+//! — see
 //! [puroro README — Allocator-aware gRPC with `puroro-rpc`](https://github.com/wada314/puroro/blob/master/README.md#allocator-aware-grpc-with-puroro-rpc-experimental)
 //! — or message APIs such as [`Message::new_in`] outside gRPC.
 //!
-//! Full walkthrough (generate, depend, implement, call):
+//! For the full walkthrough covering generation, dependencies, implementation,
+//! and calls, see
 //! [puroro README — gRPC stubs (tonic)](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic).
 //!
-//! # `with_alloc`
+//! # Custom allocators in hand-rolled codecs
 //!
-//! [`PuroroCodec::with_alloc`] / [`PuroroDecoder::with_alloc`] exist for
-//! hand-rolled tonic wiring. They still need `U::Alloc: Clone + Send +
-//! 'static` because of tonic’s [`Codec`] bounds, and generated stubs do not
+//! [`PuroroCodec::with_alloc`] and [`PuroroDecoder::with_alloc`] exist for
+//! hand-rolled tonic wiring. They still require `U::Alloc: Clone + Send +
+//! 'static` because of tonic's [`Codec`] bounds, and generated stubs do not
 //! call them.
 //!
 //! [`tonic::codec::Codec`]: https://docs.rs/tonic/latest/tonic/codec/trait.Codec.html
@@ -43,9 +45,9 @@ use crate::message::Message;
 
 /// A [`tonic::codec::Codec`] that implements `application/grpc+proto` via this crate.
 ///
-/// `T` is the outbound message type; `U` is the inbound message type. For a
-/// unary RPC those are usually the response and request types respectively on
-/// the server side (tonic wires encode/decode that way around the handler).
+/// `T` is the outbound message type and `U` is the inbound message type. On a
+/// server for a unary RPC, `T` is typically the response type and `U` is the
+/// request type; on a client, the roles are reversed.
 ///
 /// Generated `tonic` stubs construct this codec with [`Default`], and
 /// [`tonic::codec::Codec`] requires `Send + 'static` message types, so inbound

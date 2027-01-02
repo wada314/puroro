@@ -1,6 +1,5 @@
-//! Wire types for protobuf fields.
-//!
-//! Re-exported from [`protobuf_core`] — puroro does not define its own copy.
+//! Protocol Buffers wire type tags ([`WireType`]), as reported by
+//! [`UnknownField::wire_type`](crate::UnknownField::wire_type).
 
 pub use ::protobuf_core::WireType;
 

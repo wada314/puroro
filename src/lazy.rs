@@ -1,7 +1,7 @@
 //! Field-level deferred-parsing wrapper [`Lazy<M>`].
 //!
-//! See [`Lazy`] for `.proto` configuration (`puroro/options.proto`), supported
-//! field kinds, generated accessors, and wire / lifecycle semantics.
+//! See [`Lazy`] for `.proto` configuration in `puroro/options.proto`, supported
+//! field kinds, generated accessors, and wire and lifecycle semantics.
 
 use ::allocator_api2::alloc::Allocator;
 use ::allocator_api2::vec::Vec as AllocVec;
@@ -147,8 +147,8 @@ type LazyPair<M, A> = Pair<M, RawWire<A>, LazyConverter<A>>;
 /// # Wire decode, encode, and lifecycle
 ///
 /// During wire decode, bytes for a `Lazy<M>` field are buffered in `M::Alloc`
-/// without parsing the inner fields, deferring inner decode errors (such as
-/// invalid UTF-8) until [`get`](Self::get), [`get_mut`](Self::get_mut),
+/// without parsing the inner fields, deferring inner decode errors such as
+/// invalid UTF-8 until [`get`](Self::get), [`get_mut`](Self::get_mut),
 /// [`materialize`](Self::materialize), or [`into_inner`](Self::into_inner).
 /// Multiple wire occurrences preserve length-delimited frame boundaries and
 /// merge in wire order when decoded while enforcing [`RECURSION_LIMIT`].
@@ -164,20 +164,21 @@ type LazyPair<M, A> = Pair<M, RawWire<A>, LazyConverter<A>>;
 /// [`materialize`](Self::materialize) decodes `M` if necessary and releases the
 /// buffered wire bytes.
 ///
-/// [`Message::validate`] checks proto2 `required` (`LEGACY_REQUIRED`) fields
-/// transitively via [`validate`](Self::validate), skipping decode altogether
-/// when `!M::MAY_HAVE_REQUIRED`. [`PartialEq`] parses both sides via
+/// [`Message::validate`] checks required fields—proto2 `required` or editions
+/// `features.field_presence = LEGACY_REQUIRED`—transitively via
+/// [`validate`](Self::validate), skipping decode altogether when
+/// `!M::MAY_HAVE_REQUIRED`. [`PartialEq`] parses both sides via
 /// [`get`](Self::get) rather than comparing raw bytes so protobuf equality
-/// rules (such as `NaN != NaN` and non-canonical wire encodings) hold; decode
-/// errors compare unequal (`false`).
+/// rules such as `NaN != NaN` and non-canonical wire encodings hold; decode
+/// errors compare unequal and return `false`.
 ///
 /// # Configuring in `.proto`
 ///
 /// Nested message fields parse eagerly by default. To wrap a field in
 /// [`Lazy<M>`], add the directory containing
 /// [`proto/puroro/options.proto`](https://github.com/wada314/puroro/blob/master/proto/puroro/options.proto)
-/// from the puroro repository (or a vendored copy preserving the
-/// `puroro/options.proto` path) to `protoc`'s `-I` include path, import
+/// from the puroro repository, or a vendored copy preserving the
+/// `puroro/options.proto` path, to `protoc`'s `-I` include path, import
 /// `puroro/options.proto`, and set `[(puroro.child_parse) = CHILD_PARSE_LAZY]`
 /// on a singular length-delimited message field.
 ///
@@ -233,8 +234,8 @@ type LazyPair<M, A> = Pair<M, RawWire<A>, LazyConverter<A>>;
 /// parameterized by allocator `A`:
 ///
 /// - `payload(&self) -> Option<&Lazy<Payload<A>>>`
-/// - `payload_mut(&mut self) -> &mut Lazy<Payload<A>>` (initializes the field
-///   to an empty [`Lazy`] if unset)
+/// - `payload_mut(&mut self) -> &mut Lazy<Payload<A>>`, which initializes the
+///   field to an empty [`Lazy`] if unset
 /// - `set_payload(&mut self, src: Payload<A>)`
 /// - `clear_payload(&mut self)`
 ///
@@ -281,8 +282,8 @@ impl<M: Message> Lazy<M>
 where
     M::Alloc: Clone,
 {
-    /// Creates an unparsed empty [`Lazy`] with allocator `alloc` (empty wire
-    /// buffer; zero heap allocation).
+    /// Creates an unparsed empty [`Lazy`] with allocator `alloc` and an empty
+    /// wire buffer, performing no heap allocation.
     #[inline]
     pub fn new_in(alloc: M::Alloc) -> Self {
         Self {
@@ -427,7 +428,8 @@ where
         self.pair.left_opt().is_some()
     }
 
-    /// Validates proto2 `required` (`LEGACY_REQUIRED`) fields inside `M`.
+    /// Validates required fields inside `M`, meaning proto2 `required` or
+    /// editions `features.field_presence = LEGACY_REQUIRED`.
     ///
     /// When `M::MAY_HAVE_REQUIRED` is `false`, returns `Ok(())` immediately
     /// without parsing the buffered bytes. When `M::MAY_HAVE_REQUIRED` is
@@ -533,8 +535,8 @@ where
 {
     /// Clones this [`Lazy`] wrapper into `alloc`.
     ///
-    /// When raw wire bytes are still retained (including after [`Lazy::get`] has
-    /// populated the cached parse), the clone copies the raw bytes, frame
+    /// When raw wire bytes are still retained—even after [`Lazy::get`] has
+    /// populated the cached parse—the clone copies the raw bytes, frame
     /// boundaries, and recorded recursion depth without decoding or cloning `M`.
     fn clone_in(&self, alloc: M::Alloc) -> Self {
         if let Some(raw) = self.pair.right_opt() {
@@ -569,8 +571,8 @@ where
 {
     /// Clones this [`Lazy`] wrapper.
     ///
-    /// Like [`CloneIn::clone_in`], prefers cloning retained raw bytes (keeping
-    /// the clone unparsed) when raw bytes are still available.
+    /// Like [`CloneIn::clone_in`], prefers cloning retained raw bytes so the
+    /// clone stays unparsed when raw bytes are still available.
     #[inline]
     fn clone(&self) -> Self {
         CloneIn::clone_in(self, self.allocator().clone())

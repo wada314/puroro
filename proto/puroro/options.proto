@@ -6,9 +6,10 @@ import "google/protobuf/descriptor.proto";
 
 // Layout of a singular `string` field in generated Rust.
 //
-// Unset and `STRING_LAYOUT_UNSPECIFIED` let the generator pick the default
-// (currently SSO / `InlineOrHeap`). `STRING_LAYOUT_SSO` and
-// `STRING_LAYOUT_HEAP` pin the layout. Non-`string` fields ignore this option.
+// Unset and `STRING_LAYOUT_UNSPECIFIED` let the generator pick the default,
+// which is small-string optimization (SSO) storing short strings inline before
+// allocating on the heap. `STRING_LAYOUT_SSO` and `STRING_LAYOUT_HEAP` pin the
+// layout. Non-`string` fields ignore this option.
 enum StringLayout {
   STRING_LAYOUT_UNSPECIFIED = 0;
   STRING_LAYOUT_SSO = 1;
@@ -17,9 +18,10 @@ enum StringLayout {
 
 // Layout of a singular `bytes` field in generated Rust.
 //
-// Unset and `BYTES_LAYOUT_UNSPECIFIED` let the generator pick the default
-// (currently SSO / `InlineOrHeap`). `BYTES_LAYOUT_SSO` and
-// `BYTES_LAYOUT_HEAP` pin the layout. Non-`bytes` fields ignore this option.
+// Unset and `BYTES_LAYOUT_UNSPECIFIED` let the generator pick the default,
+// which is small-string optimization (SSO) storing short byte slices inline
+// before allocating on the heap. `BYTES_LAYOUT_SSO` and `BYTES_LAYOUT_HEAP`
+// pin the layout. Non-`bytes` fields ignore this option.
 enum BytesLayout {
   BYTES_LAYOUT_UNSPECIFIED = 0;
   BYTES_LAYOUT_SSO = 1;
@@ -28,12 +30,13 @@ enum BytesLayout {
 
 // Layout of a singular nested message field in generated Rust.
 //
-// Unset and `MESSAGE_LAYOUT_UNSPECIFIED` let the generator pick (auto-inline
-// a tiny scalar-only child, otherwise boxed; `CHILD_PARSE_LAZY` defaults
-// unspecified layout to boxed). `MESSAGE_LAYOUT_INLINE` requests
-// embedding; `MESSAGE_LAYOUT_BOXED` pins a heap box. Repeated / map /
-// same-SCC (recursive) fields always box and ignore INLINE. Oneof message
-// variants use the same boxed-vs-inline rules as ordinary singular messages.
+// Unset and `MESSAGE_LAYOUT_UNSPECIFIED` let the generator choose: small
+// scalar-only eager messages are embedded directly in the parent struct, while
+// other messages and `CHILD_PARSE_LAZY` fields default to boxed storage.
+// `MESSAGE_LAYOUT_INLINE` requests embedding; `MESSAGE_LAYOUT_BOXED` pins a
+// heap box. Repeated, map, and recursive message fields are always boxed and
+// ignore `MESSAGE_LAYOUT_INLINE`. Oneof message variants use the same
+// boxed-vs-inline rules as ordinary singular messages.
 enum MessageLayout {
   MESSAGE_LAYOUT_UNSPECIFIED = 0;
   MESSAGE_LAYOUT_INLINE = 1;
@@ -42,18 +45,17 @@ enum MessageLayout {
 
 // Unknown-field policy for a generated message.
 //
-// The protobuf spec accepts an unknown field number and preserves it
-// (proto2, proto3 since 3.5, Editions). Unset, `UNKNOWN_FIELDS_UNSPECIFIED`,
-// and `UNKNOWN_FIELDS_PRESERVE` do that (`UnknownFields` blob).
+// The protobuf specification requires parsers to accept unknown field numbers
+// and preserve them across re-encoding. Unset, `UNKNOWN_FIELDS_UNSPECIFIED`,
+// and `UNKNOWN_FIELDS_PRESERVE` follow that rule.
 //
-// `UNKNOWN_FIELDS_DISCARD` and `UNKNOWN_FIELDS_REJECT` are puroro options,
-// not protobuf features. Discard still accepts the message and drops the
-// bytes. Reject bakes `RejectUnknowns` and fails decode with
-// `UnrecognizedField`. A conforming parser must not do that. Closed-enum
-// unknowns are not unrecognized tags: they still take the divert path, which
-// retains nothing when the store is a ZST.
-// Nested children keep their own option; a parent policy does not apply to a
-// child's unknowns.
+// `UNKNOWN_FIELDS_DISCARD` and `UNKNOWN_FIELDS_REJECT` are puroro options, not
+// protobuf features. Discard still accepts the message and drops unknown bytes.
+// Reject fails decode with `DecodeError::UnrecognizedField`, which a conforming
+// parser must not do. Unrecognized closed-enum values are not unknown tags:
+// they still divert rather than failing decode, and are dropped when unknown
+// fields are not preserved. Nested children keep their own option; a parent
+// policy does not apply to a child's unknowns.
 enum UnknownFieldsPolicy {
   UNKNOWN_FIELDS_UNSPECIFIED = 0;
   UNKNOWN_FIELDS_PRESERVE = 1;
@@ -65,19 +67,18 @@ enum UnknownFieldsPolicy {
 //
 // Unset, `CHILD_PARSE_UNSPECIFIED`, and `CHILD_PARSE_EAGER` parse the child
 // eagerly. `CHILD_PARSE_LAZY` wraps non-`oneof` singular length-delimited
-// message fields in `::puroro::Lazy<M>` (supporting both boxed and
-// `MESSAGE_LAYOUT_INLINE`, defaulting to boxed when `message_layout` is
-// unspecified). Orthogonal to `message_layout`, except that unspecified
-// layout picks boxed for lazy fields so unset slots stay pointer-sized.
+// message fields in `::puroro::Lazy<M>`. Both boxed and `MESSAGE_LAYOUT_INLINE`
+// layouts work; when `message_layout` is unspecified, lazy fields default to
+// boxed so unset slots stay pointer-sized.
 //
-// Codegen currently rejects `CHILD_PARSE_LAZY` (explicit or inherited) on
-// `oneof`, `repeated`, `map` message values, and `DELIMITED` / group fields
-// unless overridden to `CHILD_PARSE_EAGER`, as well as explicit
-// `CHILD_PARSE_LAZY` on non-message fields.
+// Codegen rejects `CHILD_PARSE_LAZY`—whether explicit or inherited—on `oneof`,
+// `repeated`, `map` message values, and `DELIMITED` or group fields unless
+// overridden to `CHILD_PARSE_EAGER`. Explicit `CHILD_PARSE_LAZY` on non-message
+// fields is also rejected.
 //
-// On a message, this is the default for fields declared on that message.
-// It does not force every embedding of that type elsewhere. A field option
-// wins over the enclosing message option.
+// On a message, this option sets the default for fields declared directly on
+// that message. It does not affect other messages embedding that type. A field
+// option overrides the enclosing message option.
 enum ChildParse {
   CHILD_PARSE_UNSPECIFIED = 0;
   CHILD_PARSE_EAGER = 1;
@@ -86,12 +87,11 @@ enum ChildParse {
 
 // Rust representation of a generated protobuf enum.
 //
-// Unset and `ENUM_REPR_UNSPECIFIED` emit the default newtype-over-`i32`
-// (official protobuf Rust). `ENUM_REPR_NEWTYPE` pins that.
-// `ENUM_REPR_RUST_ENUM` emits a native Rust `enum`. That form cannot
-// represent two names that share a wire number: if the proto actually
-// aliases a number, codegen fails. `allow_alias = true` with no duplicate
-// numbers is fine.
+// Unset and `ENUM_REPR_UNSPECIFIED` emit the default newtype over `i32`, and
+// `ENUM_REPR_NEWTYPE` pins that representation. `ENUM_REPR_RUST_ENUM` emits a
+// native Rust `enum`, which cannot represent two names sharing the same wire
+// number: if the proto actually aliases a number, codegen fails.
+// `allow_alias = true` with no duplicate numbers is accepted.
 enum EnumRepr {
   ENUM_REPR_UNSPECIFIED = 0;
   ENUM_REPR_NEWTYPE = 1;
@@ -99,7 +99,7 @@ enum EnumRepr {
 }
 
 extend google.protobuf.FieldOptions {
-  // Custom-option numbers 50000–99999 are for internal use.
+  // Custom-option numbers 50000–99999 are reserved for internal use.
   optional StringLayout string_layout = 51400;
   optional BytesLayout bytes_layout = 51401;
   optional MessageLayout message_layout = 51402;
@@ -112,8 +112,7 @@ extend google.protobuf.EnumOptions {
 
 extend google.protobuf.MessageOptions {
   optional UnknownFieldsPolicy unknown_fields = 51403;
-  // Same field number as `FieldOptions.child_parse`. Extension names are
-  // unique in a package, so the message-level default cannot reuse that name.
-  // Proto syntax: `(puroro.message_child_parse)`.
+  // Message-level default for `ChildParse`; written as
+  // `option (puroro.message_child_parse) = ...;`.
   optional ChildParse message_child_parse = 51404;
 }
