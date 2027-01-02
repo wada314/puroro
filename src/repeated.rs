@@ -6,16 +6,17 @@ use ::core::ops::DerefMut;
 
 use crate::String;
 
-/// Minimal mutator API for a repeated field container.
+/// Common element-by-element mutator interface for repeated field containers.
 ///
-/// Generated repeated `_mut` accessors may return `impl RepeatedContainerMut`
-/// when the element mutator target is a Rust scalar / `Vec` (known without
-/// naming catalog types). For `repeated string` / `repeated bytes`, see
-/// [`RepeatedStringMut`] / [`RepeatedBytesMut`].
+/// Generated `_mut` accessors for `repeated string` and `repeated bytes` return
+/// `impl RepeatedStringMut` and `impl RepeatedBytesMut` so callers can mutate
+/// elements without exposing internal `puroro-rt` storage types in public
+/// signatures. Generated accessors for repeated scalars, enums, and messages
+/// dereference directly to `allocator_api2::vec::Vec<T, A>` instead.
 ///
-/// No `IndexMut`: out-of-range access goes through [`get_mut`](Self::get_mut).
-/// [`push`](Self::push) appends a type-default empty element and returns a
-/// mutable handle to it (C++ `add_foo()` style).
+/// Out-of-range element access goes through [`get_mut`](Self::get_mut) rather
+/// than `IndexMut`. [`push`](Self::push) appends a default empty element and
+/// returns a mutable handle to it.
 pub trait RepeatedContainerMut {
     /// Mutable handle for one element (`&mut i32`, …).
     type Mut<'a>: DerefMut
@@ -37,17 +38,17 @@ pub trait RepeatedContainerMut {
     /// Mutable handle for the element at `index`, or `None` if out of range.
     fn get_mut(&mut self, index: usize) -> Option<Self::Mut<'_>>;
 
-    /// Removes all elements (heap payloads are released).
+    /// Removes all elements and releases their heap allocations.
     fn clear(&mut self);
 
-    /// Removes the last element (and releases it). Returns whether one existed.
+    /// Removes and releases the last element, returning `true` if one existed.
     fn pop(&mut self) -> bool;
 }
 
 /// Mutator API for a `repeated string` field.
 ///
 /// [`Mut`](Self::Mut) is constrained to [`String`] so callers get `push_str`
-/// without naming runtime catalog types.
+/// without exposing internal `puroro-rt` storage types in generated signatures.
 pub trait RepeatedStringMut<A: Allocator> {
     /// Mutable string handle (`DerefMut<Target = String<A>>`).
     type Mut<'a>: DerefMut<Target = String<A>>
@@ -69,17 +70,18 @@ pub trait RepeatedStringMut<A: Allocator> {
     /// Mutable handle for the element at `index`, or `None` if out of range.
     fn get_mut(&mut self, index: usize) -> Option<Self::Mut<'_>>;
 
-    /// Removes all elements (heap payloads are released).
+    /// Removes all elements and releases their heap allocations.
     fn clear(&mut self);
 
-    /// Removes the last element (and releases it). Returns whether one existed.
+    /// Removes and releases the last element, returning `true` if one existed.
     fn pop(&mut self) -> bool;
 }
 
 /// Mutator API for a `repeated bytes` field.
 ///
 /// [`Mut`](Self::Mut) is constrained to [`Vec`]`<u8, A>` so callers get
-/// `extend_from_slice` without naming runtime catalog types.
+/// `extend_from_slice` without exposing internal `puroro-rt` storage types in
+/// generated signatures.
 pub trait RepeatedBytesMut<A: Allocator> {
     /// Mutable bytes handle (`DerefMut<Target = Vec<u8, A>>`).
     type Mut<'a>: DerefMut<Target = Vec<u8, A>>
@@ -101,9 +103,9 @@ pub trait RepeatedBytesMut<A: Allocator> {
     /// Mutable handle for the element at `index`, or `None` if out of range.
     fn get_mut(&mut self, index: usize) -> Option<Self::Mut<'_>>;
 
-    /// Removes all elements (heap payloads are released).
+    /// Removes all elements and releases their heap allocations.
     fn clear(&mut self);
 
-    /// Removes the last element (and releases it). Returns whether one existed.
+    /// Removes and releases the last element, returning `true` if one existed.
     fn pop(&mut self) -> bool;
 }

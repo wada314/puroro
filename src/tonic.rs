@@ -14,8 +14,8 @@
 //! Custom allocators are not supported on that path: tonic constructs the codec
 //! via [`Default`] (so decode uses [`allocator_api2::alloc::Global`]) and
 //! [`Codec`] requires `Encode` / `Decode: Send + 'static`. Use the experimental
-//! `puroro-rpc` companion for allocator-aware gRPC (including `&Bump`) — see
-//! [puroro README — Allocator-aware companion](https://github.com/wada314/puroro/blob/master/README.md#allocator-aware-companion-experimental)
+//! `puroro-rpc` crate for allocator-aware gRPC (including `&Bump`) — see
+//! [puroro README — Allocator-aware gRPC with `puroro-rpc`](https://github.com/wada314/puroro/blob/master/README.md#allocator-aware-grpc-with-puroro-rpc-experimental)
 //! — or message APIs such as [`Message::new_in`] outside gRPC.
 //!
 //! Full walkthrough (generate, depend, implement, call):
@@ -47,10 +47,11 @@ use crate::message::Message;
 /// unary RPC those are usually the response and request types respectively on
 /// the server side (tonic wires encode/decode that way around the handler).
 ///
-/// Generated stubs construct this type with [`Default`], so inbound decode uses
-/// [`allocator_api2::alloc::Global`]. Custom allocators are not available on
-/// that path (tonic’s [`Default`] construction and `Send + 'static` [`Codec`]
-/// bounds). Walkthrough:
+/// Generated `tonic` stubs construct this codec with [`Default`], and
+/// [`tonic::codec::Codec`] requires `Send + 'static` message types, so inbound
+/// decode on that path always uses [`allocator_api2::alloc::Global`]. For
+/// custom-allocator gRPC, see `puroro-rpc` in the repository README.
+/// Walkthrough:
 /// [gRPC stubs (tonic)](https://github.com/wada314/puroro/blob/master/README.md#grpc-stubs-tonic).
 ///
 /// The decode allocator is cloned for each inbound message.

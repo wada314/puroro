@@ -1,4 +1,4 @@
-//! User-facing map field views (no catalog markers).
+//! User-facing views for `map<K, V>` fields.
 
 use ::core::borrow::Borrow;
 use ::core::ops::DerefMut;
@@ -61,9 +61,9 @@ pub trait MapMut<K: ?Sized, V: ?Sized> {
     /// Inserts a type-default value if `key` is absent, then returns a mut handle.
     fn entry_mut(&mut self, key: impl Borrow<K>) -> Self::Mut<'_>;
 
-    /// Removes the entry for `key` if present (heap payloads are released).
+    /// Removes the entry for `key` if present and releases its heap allocation.
     fn remove(&mut self, key: impl Borrow<K>);
 
-    /// Removes all entries (heap payloads are released).
+    /// Removes all entries and releases their heap allocations.
     fn clear(&mut self);
 }

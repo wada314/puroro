@@ -1,9 +1,10 @@
 //! User-facing oneof group views.
 
-/// Shared bound view of a oneof group (available even when unset).
+/// Shared view of a oneof group.
 ///
-/// [`Ref`](Self::Ref) is tied to the view value's lifetime (same as generated
-/// `notification()` holding a borrow of the message).
+/// Returned by a generated oneof group getter (such as `msg.target()`) even
+/// when no variant is currently active. [`Ref`](Self::Ref) borrows from this
+/// view with the lifetime of the parent message borrow.
 pub trait OneofView {
     /// Payload-less discriminant of the active variant.
     type Case;
@@ -18,7 +19,8 @@ pub trait OneofView {
     fn as_ref(&self) -> Option<Self::Ref>;
 }
 
-/// Mutable bound view of a oneof group (available even when unset).
+/// Mutable view of a oneof group, returned by a generated oneof group mutator
+/// (such as `msg.target_mut()`) even when no variant is currently active.
 ///
 /// Prefer per-variant `_mut` accessors on the message when switching or
 /// initializing a variant. [`as_mut`](Self::as_mut) only projects the
@@ -40,7 +42,7 @@ pub trait OneofViewMut {
     where
         Self: 'a;
 
-    /// Reborrow as a shared bound view.
+    /// Reborrow as a shared view.
     fn as_view(&self) -> Self::Shared<'_>;
 
     /// Which variant is set (`None` when the group is unset).
@@ -48,9 +50,9 @@ pub trait OneofViewMut {
 
     /// Projected mutable view of the *currently active* variant (no switch).
     ///
-    /// Consumes this bound view (same as the runtime `OneofViewMut` API) so the
-    /// message borrow can be re-used for the projected mutator. Returns `None`
-    /// when the group is unset.
+    /// Consumes `self` so the mutable borrow of the parent message can be
+    /// projected into the returned variant mutator. Returns `None` when no
+    /// variant is active.
     #[allow(clippy::wrong_self_convention)]
     fn as_mut(self) -> Option<Self::Mut>;
 

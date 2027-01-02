@@ -18,7 +18,19 @@ readme = "README.md"
 # Cargo would otherwise treat `benches/` as targets of this package. Those
 # sources live in `puroro-benches` so publishing `puroro` does not need `puroro-rt`.
 autobenches = false
-exclude = ["puroro-benches"]
+exclude = [
+    "/.cargo",
+    "/.cursor",
+    "/.github",
+    "/.gitignore",
+    "/.gitmodules",
+    "/.vscode",
+    "/AGENTS.md",
+    "/DESIGN.md",
+    "/IMPLEMENTATION.md",
+    "/puroro-benches",
+    "/rust-toolchain.toml",
+]
 
 [lints]
 workspace = true

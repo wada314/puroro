@@ -1,7 +1,7 @@
-//! Field-level lazy parsing wrapper [`Lazy<M>`].
+//! Field-level deferred-parsing wrapper [`Lazy<M>`].
 //!
-//! Used by generated message fields annotated with `(puroro.child_parse) = LAZY`
-//! (or inherited via `(puroro.message_child_parse) = LAZY`).
+//! See [`Lazy`] for `.proto` configuration (`puroro/options.proto`), supported
+//! field kinds, generated accessors, and wire / lifecycle semantics.
 
 use ::allocator_api2::alloc::Allocator;
 use ::allocator_api2::vec::Vec as AllocVec;
@@ -144,16 +144,108 @@ type LazyPair<M, A> = Pair<M, RawWire<A>, LazyConverter<A>>;
 
 /// Deferred-parse wrapper around a nested protobuf message `M`.
 ///
-/// During wire decode, bytes for a `Lazy<M>` field are buffered in `M::Alloc`
-/// without parsing the inner fields. Calling [`get`](Self::get) decodes and
-/// caches `&M` once (thread-safely via [`std::sync::OnceLock`]
-/// when `M` and `M::Alloc` are `Send + Sync`, while also allowing `!Send`/`!Sync`
-/// allocators on a single thread).
+/// # Wire decode, encode, and lifecycle
 ///
-/// Re-encoding an untouched [`Lazy<M>`] writes back the buffered wire bytes
-/// directly without decoding or re-encoding `M`. Mutating via
-/// [`get_mut`](Self::get_mut) (or [`materialize`](Self::materialize)) decodes
-/// if necessary and releases the buffered wire bytes.
+/// During wire decode, bytes for a `Lazy<M>` field are buffered in `M::Alloc`
+/// without parsing the inner fields, deferring inner decode errors (such as
+/// invalid UTF-8) until [`get`](Self::get), [`get_mut`](Self::get_mut),
+/// [`materialize`](Self::materialize), or [`into_inner`](Self::into_inner).
+/// Multiple wire occurrences preserve length-delimited frame boundaries and
+/// merge in wire order when decoded while enforcing [`RECURSION_LIMIT`].
+///
+/// Calling [`get`](Self::get) decodes and caches `&M` on first access. When
+/// `M` and `M::Alloc` are `Send + Sync`, concurrent calls to [`get`](Self::get)
+/// synchronize safely across threads so decoding succeeds at most once;
+/// single-threaded `!Send` / `!Sync` allocators are also supported.
+///
+/// Re-encoding an untouched [`Lazy<M>`], or one only inspected via
+/// [`get`](Self::get), writes back the buffered wire bytes directly without
+/// re-encoding `M`. Mutating via [`get_mut`](Self::get_mut) or calling
+/// [`materialize`](Self::materialize) decodes `M` if necessary and releases the
+/// buffered wire bytes.
+///
+/// [`Message::validate`] checks proto2 `required` (`LEGACY_REQUIRED`) fields
+/// transitively via [`validate`](Self::validate), skipping decode altogether
+/// when `!M::MAY_HAVE_REQUIRED`. [`PartialEq`] parses both sides via
+/// [`get`](Self::get) rather than comparing raw bytes so protobuf equality
+/// rules (such as `NaN != NaN` and non-canonical wire encodings) hold; decode
+/// errors compare unequal (`false`).
+///
+/// # Configuring in `.proto`
+///
+/// Nested message fields parse eagerly by default. To wrap a field in
+/// [`Lazy<M>`], add the directory containing
+/// [`proto/puroro/options.proto`](https://github.com/wada314/puroro/blob/master/proto/puroro/options.proto)
+/// from the puroro repository (or a vendored copy preserving the
+/// `puroro/options.proto` path) to `protoc`'s `-I` include path, import
+/// `puroro/options.proto`, and set `[(puroro.child_parse) = CHILD_PARSE_LAZY]`
+/// on a singular length-delimited message field.
+///
+/// An enclosing message may also set a default for its own singular message
+/// fields with `option (puroro.message_child_parse) = CHILD_PARSE_LAZY;`.
+/// Individual fields can opt back into eager parsing with
+/// `[(puroro.child_parse) = CHILD_PARSE_EAGER]`. `message_child_parse` applies
+/// only to fields declared directly inside that message; it does not force
+/// other messages embedding that type to parse it lazily.
+///
+/// ```text
+/// edition = "2023";
+///
+/// import "puroro/options.proto";
+///
+/// message Envelope {
+///   Payload payload = 1 [(puroro.child_parse) = CHILD_PARSE_LAZY];
+///   SmallPoint inline_point = 2 [
+///     (puroro.child_parse) = CHILD_PARSE_LAZY,
+///     (puroro.message_layout) = MESSAGE_LAYOUT_INLINE
+///   ];
+///   Payload eager = 3;
+/// }
+///
+/// message MessageDefaultLazy {
+///   option (puroro.message_child_parse) = CHILD_PARSE_LAZY;
+///
+///   string id = 1;
+///   Payload lazy_by_default = 2;
+///   Payload eager_override = 3 [(puroro.child_parse) = CHILD_PARSE_EAGER];
+///   repeated Payload list = 4 [(puroro.child_parse) = CHILD_PARSE_EAGER];
+/// }
+/// ```
+///
+/// ## Supported positions and layout
+///
+/// - Supported on non-`oneof` singular length-delimited message fields. Both
+///   `(puroro.message_layout) = MESSAGE_LAYOUT_BOXED` and
+///   `(puroro.message_layout) = MESSAGE_LAYOUT_INLINE` layouts work;
+///   when `message_layout` is unspecified, lazy fields default to boxed so
+///   unset slots remain pointer-sized.
+/// - `oneof` variants, `repeated` message fields, `map` message values, and
+///   `DELIMITED` / group-encoded fields reject `CHILD_PARSE_LAZY` at codegen
+///   time. When the enclosing message sets
+///   `option (puroro.message_child_parse) = CHILD_PARSE_LAZY;`, override those
+///   fields with `[(puroro.child_parse) = CHILD_PARSE_EAGER]`.
+/// - Non-message fields reject an explicit `CHILD_PARSE_LAZY` option and
+///   ignore an enclosing `message_child_parse`.
+///
+/// # Generated accessors
+///
+/// For a lazy field `payload` of message type `Payload` on a generated message
+/// parameterized by allocator `A`:
+///
+/// - `payload(&self) -> Option<&Lazy<Payload<A>>>`
+/// - `payload_mut(&mut self) -> &mut Lazy<Payload<A>>` (initializes the field
+///   to an empty [`Lazy`] if unset)
+/// - `set_payload(&mut self, src: Payload<A>)`
+/// - `clear_payload(&mut self)`
+///
+/// ```ignore
+/// if let Some(lazy) = msg.payload() {
+///     let payload = lazy.get()?;
+///     let _ = payload;
+/// }
+/// msg.payload_mut().get_mut()?;
+/// msg.set_payload(new_payload);
+/// ```
 pub struct Lazy<M: Message>
 where
     M::Alloc: Clone,
@@ -335,7 +427,7 @@ where
         self.pair.left_opt().is_some()
     }
 
-    /// Validates `LEGACY_REQUIRED` fields inside `M`.
+    /// Validates proto2 `required` (`LEGACY_REQUIRED`) fields inside `M`.
     ///
     /// When `M::MAY_HAVE_REQUIRED` is `false`, returns `Ok(())` immediately
     /// without parsing the buffered bytes. When `M::MAY_HAVE_REQUIRED` is

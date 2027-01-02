@@ -21,39 +21,34 @@ pub const RECURSION_LIMIT: usize = 100;
 /// Field accessors stay as inherent methods on the generated struct so that
 /// proto field names do not collide with these helpers. If a proto field is
 /// named `validate`, `unknown_fields`, `encode_to_vec`, etc., the inherent
-/// getter wins method resolution; call the trait method via UFCS
-/// (e.g. [`Message::validate`]).
+/// getter wins method resolution; call the trait method with fully qualified
+/// syntax (such as [`Message::validate`]`(&msg)`).
 ///
-/// [`FULL_NAME`](Self::FULL_NAME) is always present. Encoded `FileDescriptorSet`
-/// bytes are an opt-in feature on generated crates (see `DESIGN.md` §3.1).
+/// [`encode_to_bytes`](Self::encode_to_bytes), [`decode`](Self::decode), and
+/// [`validate`](Self::validate) are provided defaults on top of
+/// [`encode_to_vec`](Self::encode_to_vec) and
+/// [`merge_from`](Self::merge_from). [`validate`](Self::validate) returns
+/// [`Ok`] unless this message or a present nested message declares proto2
+/// `required` (`LEGACY_REQUIRED`) fields.
 ///
-/// Wire body sizing / writing (`encoded_len` / `encode_raw` with an encode
-/// context) lives on `puroro_rt::MessageEncode` — not on this trait. Depth-aware
-/// merge lives on `puroro_rt::MessageMerge`. Generated code implements
-/// [`encode`](Self::encode) / [`encode_to_vec`](Self::encode_to_vec) /
-/// [`merge_from`](Self::merge_from) as thin wrappers;
-/// [`encode_to_bytes`](Self::encode_to_bytes) / [`decode`](Self::decode) /
-/// [`validate`](Self::validate) are convenience defaults on top of that.
-/// [`validate`](Self::validate) stays [`Ok`] unless the message or a nested
-/// message reachable from it has `LEGACY_REQUIRED` fields.
+/// Every generated message is generic over one allocator [`Alloc`](Self::Alloc),
+/// defaulting to [`Global`]. Construction and wire merge
+/// ([`new_in`](Self::new_in), [`merge_from`](Self::merge_from)) clone
+/// [`Alloc`](Self::Alloc) into the message and use it for nested allocations;
+/// read-only inspection ([`validate`](Self::validate),
+/// [`unknown_fields`](Self::unknown_fields)) does not. Concrete generated
+/// messages also implement `unmanaged::{CloneIn, DefaultIn, DeallocateIn}` for
+/// allocator-aware cloning, initialization, and teardown, and provide an
+/// inherent `new()` when using [`Global`].
 ///
-/// The associated [`Alloc`](Self::Alloc) is the message's single allocator type
-/// parameter. Construction / merge clone it ([`new_in`](Self::new_in) /
-/// [`merge_from`](Self::merge_from)); encode / validate do not.
-/// Nested fields construct children with [`new_in`](Self::new_in) /
-/// [`DefaultIn`](::unmanaged::DefaultIn) using the parent allocator
-/// (`M: Message<Alloc = A> + unmanaged::DeallocateIn<A>` at catalog use sites).
-/// Each concrete message must implement [`unmanaged::DeallocateIn`] and, when
-/// `Alloc: Clone`, [`DefaultIn`](::unmanaged::DefaultIn)`<Self::Alloc>` (orphan rules forbid blanket
-/// impls on this trait). An inherent `new()` for `Global` may still be provided
-/// on the concrete type.
+/// [`Global`]: allocator_api2::alloc::Global
 pub trait Message: Sized {
     /// Allocator that owns this message's heap allocations.
     type Alloc: Allocator;
 
     /// Absolute protobuf type name without a leading `.`.
     ///
-    /// Examples: `example.Task`, `example.Task.Inner`, or `Empty` when the file
+    /// Examples: `example.Task`, `example.Task.Inner`, or `Task` when the file
     /// has no `package`. Matches the name used in `type.googleapis.com/…` URLs
     /// (not the descriptor FQN's leading-dot form).
     const FULL_NAME: &'static str;
@@ -81,33 +76,36 @@ pub trait Message: Sized {
 
     /// Appends the encoded message body to `buf`.
     ///
-    /// The caller owns the destination buffer (and thus its allocator /
-    /// capacity strategy). Nested LEN length caching uses the [`Global`]
-    /// allocator. Generated impls forward to `puroro_rt::encode_message`.
-    /// Prefer [`encode_in`](Self::encode_in) when the encode scratch should use
-    /// the same allocator as the message.
+    /// The caller owns the destination buffer and its capacity strategy.
+    /// Encoding length-delimited nested messages precomputes their byte lengths
+    /// in a temporary scratch buffer; `encode` allocates that temporary scratch
+    /// buffer (when needed) from [`Global`]. Prefer [`encode_in`](Self::encode_in)
+    /// when encoding should avoid the global heap and use the message's
+    /// allocator instead.
     ///
     /// [`Global`]: allocator_api2::alloc::Global
     fn encode<B: BufMut>(&self, buf: &mut B);
 
-    /// Like [`encode`](Self::encode), but builds the nested LEN length cache
-    /// with `alloc`. Generated impls forward to `puroro_rt::encode_message_in`.
+    /// Like [`encode`](Self::encode), but allocates the temporary scratch
+    /// buffer for nested message lengths from `alloc` instead of [`Global`].
+    ///
+    /// [`Global`]: allocator_api2::alloc::Global
     fn encode_in<B: BufMut>(&self, alloc: Self::Alloc, buf: &mut B)
     where
         Self::Alloc: Clone;
 
     /// Encodes into a new `Vec<u8>` on the global allocator.
     ///
-    /// Generated impls forward to `puroro_rt::encode_message_to_vec` (pre-sizes
-    /// via `encoded_len`). Prefer this over [`encode`](Self::encode) into an
-    /// empty `Vec` when allocating a fresh buffer. For a custom allocator, use
+    /// Pre-sizes the output vector to the exact encoded byte length. Prefer
+    /// this over [`encode`](Self::encode) into an empty `Vec` when allocating a
+    /// fresh buffer. For a custom allocator, use
     /// [`encode_to_vec_in`](Self::encode_to_vec_in).
     fn encode_to_vec(&self) -> Vec<u8>;
 
     /// Encodes into a new allocator-aware `Vec<u8, Self::Alloc>`.
     ///
-    /// `alloc` is used for the output buffer and for the nested LEN length
-    /// cache. Generated impls forward to `puroro_rt::encode_message_to_vec_in`.
+    /// `alloc` is used for both the output buffer and the temporary scratch
+    /// buffer for nested message lengths.
     fn encode_to_vec_in(&self, alloc: Self::Alloc) -> AllocVec<u8, Self::Alloc>
     where
         Self::Alloc: Clone;
@@ -118,8 +116,6 @@ pub trait Message: Sized {
     }
 
     /// Reads fields from `buf` and merges them into `self`.
-    ///
-    /// Generated impls forward to `puroro_rt::merge_message` (depth `0`).
     ///
     /// Merge semantics (identical across proto2, proto3, editions):
     /// - Singular scalar: last value seen wins.

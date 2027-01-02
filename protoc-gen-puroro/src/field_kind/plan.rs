@@ -107,10 +107,9 @@ impl<'a> PlannedOneof<'a> {
 
 /// Plan catalog kinds and bit indices for `message`.
 ///
-/// Bit assignment matches [`sample-generated`](../../../sample-generated/): one
-/// ascending field-number pass; each field may take a presence bit then a bool
-/// value bit. Struct member order places each oneof group at its lowest field
-/// number; remaining fields keep numeric order.
+/// Bit assignment uses one ascending field-number pass; each field may take a
+/// presence bit followed by a bool value bit. Struct member order places each
+/// oneof group at its lowest field number; remaining fields keep numeric order.
 ///
 /// Map fields become [`FieldKind::Map`]; synthetic map-entry nested messages are
 /// still present on the resolved graph but skipped at emit. Editions

@@ -4,16 +4,16 @@
 
 `puroro-rpc` is the allocator-aware gRPC companion for [`puroro`](https://github.com/wada314/puroro/blob/master/README.md). Generated `tonic` stubs construct codecs with `Default` and require `Send + 'static` messages, so they always decode with `Global`. `puroro-rpc` keeps request and response allocators as independent `Allocator + Clone` parameters (`AReq` / `AResp`) — including `!Send` arenas such as `&bumpalo::Bump` — and leaves handler futures and response streams not bounded by `Send`.
 
-See the root [`README.md`](https://github.com/wada314/puroro/blob/master/README.md) for installing `protoc-gen-puroro`, generating crates with `--puroro_opt=rpc=true`, and workspace git unification. Design specification: [`DESIGN.md`](https://github.com/wada314/puroro/blob/master/DESIGN.md) and [`.cursor/plans/puroro-rpc.md`](https://github.com/wada314/puroro/blob/master/.cursor/plans/puroro-rpc.md).
+See the root [`README.md`](https://github.com/wada314/puroro/blob/master/README.md) for installing `protoc-gen-puroro`, generating crates with `--puroro_opt=rpc=true`, and workspace git unification.
 
 ## Allocator design and arena pools
 
 - **Independent `AReq` / `AResp`.** Service traits (`Greeter<AReq, AResp = AReq>`) and client calls accept any `Allocator + Clone` independently on the request and response sides.
 - **Per-RPC arena checkout.** For long-lived HTTP/2 connections, configure `RequestAllocProvider` on `ServerBuilder` so each inbound RPC checks out an exclusive arena lease and resets/returns it when the RPC finishes, errors, or is dropped:
-  - `LocalArenaPool` (`RefCell`-backed, single-threaded / `!Send` friendly) for `h2::serve_io*` and `h2::serve_connection*` (or custom single-thread transports).
-  - `ArenaPool` (`Mutex`-backed, `Send + Sync` when the arena and callbacks are `Send` / `Sync`) for multi-threaded `h2::serve*` and `h2::serve_listener*`.
-  - Both pools implement `RequestAllocProvider` with `BorrowedAlloc<T>` and retain up to `DEFAULT_MAX_RETAINED_ARENAS` (64) idle arenas by default (configurable with `with_max_retained`).
-  - `reset` runs inside lease `Drop` and must not panic (panicking during unwind aborts). Allocators such as `bumpalo::Bump::reset()` keep their largest chunk, so replace oversized arenas inside `reset` if you need to cap retained memory.
+  - `LocalArenaPool` is `RefCell`-backed for single-threaded or `!Send` servers using `h2::serve_io*`, `h2::serve_connection*`, or custom single-threaded transports.
+  - `ArenaPool` is `Mutex`-backed and implements `Send + Sync` when the arena and callbacks are `Send` / `Sync`, for multi-threaded `h2::serve*` and `h2::serve_listener*`.
+  - Both pools implement `RequestAllocProvider`, lending `&'a T` per RPC via `BorrowedAlloc<T>`, and retain up to `DEFAULT_MAX_RETAINED_ARENAS` (64) idle arenas by default. Use `with_max_retained` to change that cap.
+  - `reset` runs inside the lease's `Drop` implementation and must not panic, because panicking during unwind aborts the process. Allocators such as `bumpalo::Bump::reset()` keep their largest chunk, so replace oversized arenas inside `reset` if you need to cap retained memory.
 - **Response allocator selection.** Generated `{Service}Server<T, Mode>` resolves `AResp` through `puroro_rpc::codegen::ResponseAlloc<AReq>`:
   - `{Service}Server::new(inner)` uses `FixedAlloc<Global>`.
   - `{Service}Server::with_request_alloc(inner)` uses `SameAsRequest` (`AResp = AReq`), keeping both requests and responses inside the per-RPC arena.
@@ -35,7 +35,7 @@ Message payload limits can be configured via `.max_decoding_message_size(limit)`
 
 ## Quick example
 
-Generate a crate with `--puroro_opt=rpc=true` (see root [`README.md`](https://github.com/wada314/puroro/blob/master/README.md#allocator-aware-companion-experimental)). Assuming `service Greeter` defines unary `rpc SayHello(HelloRequest) returns (HelloReply)` and bidi `rpc Chat(stream HelloRequest) returns (stream HelloReply)`:
+Generate a crate with `--puroro_opt=rpc=true` (see root [`README.md`](https://github.com/wada314/puroro/blob/master/README.md#allocator-aware-grpc-with-puroro-rpc-experimental)). Assuming `service Greeter` defines unary `rpc SayHello(HelloRequest) returns (HelloReply)` and bidi `rpc Chat(stream HelloRequest) returns (stream HelloReply)`:
 
 ### Service implementation
 
@@ -136,6 +136,7 @@ let server = Server::builder()
 // Trigger graceful shutdown with `let _ = shutdown_tx.send(());`.
 let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 // Run on a current-thread runtime (or inside a `LocalSet` when spawning local tasks).
+// Assuming `stream` is an accepted TcpStream or custom AsyncRead + AsyncWrite:
 h2::serve_io_with_shutdown(&server, stream, async move {
     let _ = shutdown_rx.await;
 })
@@ -144,7 +145,7 @@ h2::serve_io_with_shutdown(&server, stream, async move {
 
 ### Client (`&Bump` decoding and `open_chat` resets)
 
-Enable the generated crate's `rpc-h2` feature. Unary, server-streaming, and client-streaming accept independent `AReq` / `AResp`. For `!Send` outbound bidi messages, generated `open_<method>` returns a type-safe `TypedBidiSender` carrying no `Req` type parameter or arena lifetime, so you can drop each message and reset `req_bump` between sends without turbofish:
+Enable the generated crate's `rpc-h2` feature. Unary, server-streaming, and client-streaming accept independent `AReq` / `AResp`. For `!Send` outbound bidi messages, generated `open_<method>` returns a `TypedBidiSender` that encodes each message during `send(&msg)` without borrowing the request arena across sends, so you can drop each message and reset `req_bump` immediately after sending:
 
 ```rust,ignore
 use bumpalo::Bump;

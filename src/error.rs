@@ -6,7 +6,7 @@
 //! [`DecodeError::UnknownClosedEnum`] internally and are diverted into the
 //! message unknown-field set rather than aborting `merge_from`.
 //! [`DecodeError::UnrecognizedField`] aborts `merge_from` when the message
-//! bakes the reject policy.
+//! opts into `(puroro.unknown_fields) = UNKNOWN_FIELDS_REJECT`.
 //! [`DecodeError::SizeLimitExceeded`] reports a message or length-delimited
 //! payload larger than the allowed size.
 //!
@@ -33,8 +33,8 @@ pub enum DecodeError {
     RecursionLimitExceeded,
     /// A proto2 `required` field was absent from the wire.
     ///
-    /// This error is only produced by the generated `validate()` method, which
-    /// callers must invoke explicitly after `merge_from` or `decode`.
+    /// This error is only produced by [`Message::validate`](crate::Message::validate),
+    /// which callers invoke explicitly after `merge_from` or `decode`.
     MissingRequiredField { field_number: u32 },
     /// A closed-enum field saw a wire value outside the known set.
     ///
@@ -53,7 +53,7 @@ pub enum DecodeError {
     },
     /// An unrecognized field number on a message that rejects unknown tags.
     ///
-    /// Produced only by puroro's `(puroro.unknown_fields) = REJECT` policy.
+    /// Produced only by puroro's `(puroro.unknown_fields) = UNKNOWN_FIELDS_REJECT` policy.
     /// The protobuf spec does not define this failure: a conforming parser
     /// accepts an unknown field number and preserves it. Preserve and discard
     /// do not return this variant. Closed-enum unknowns are diverted instead.
